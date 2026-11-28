@@ -45,6 +45,9 @@ export type CandidateAuthorityReceipt = {
   status: 'review_only'
   score: 'Unscored'
   binding: AuthorityBinding
+  packet_identity_sha256: string
+  source_authority_sha256: string
+  practitioner_quality_sha256: string
   source_approval_id: string
   practitioner_quality_receipt_id: string
   expires_at: string
@@ -82,7 +85,8 @@ export const AUTHORITY_ACTION_KEYS = [
   'publishing', 'posting', 'outreach', 'notification', 'receipt_activation',
   'evidence_linkage', 'external_execution',
 ] as const
-const validDigest = (value: VersionedDigest | undefined) => !!value?.version?.trim() && /^[a-f0-9]{64}$/.test(value.sha256)
+const validSha256 = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
+const validDigest = (value: VersionedDigest | undefined) => !!value?.version?.trim() && validSha256(value.sha256)
 const validText = (value: string | undefined) => !!value?.trim()
 const exact = (a: unknown, b: unknown) => canonical(a) === canonical(b)
 const validDate = (value: string | undefined) => {
@@ -122,7 +126,11 @@ export function evaluatePractitionerAuthority(input: AuthorityInput): AuthorityR
     && receipt.binding.social_content_id === expected.social_content_id)
   if (priorForBinding.some(previous => {
     const { receipt_sha256, ...payload } = previous
-    return receipt_sha256 !== digest(payload) || previous.status !== 'review_only' || previous.score !== 'Unscored'
+    return !validSha256(previous.packet_identity_sha256)
+      || !validSha256(previous.source_authority_sha256)
+      || !validSha256(previous.practitioner_quality_sha256)
+      || receipt_sha256 !== digest(payload)
+      || previous.status !== 'review_only' || previous.score !== 'Unscored'
   })) add('conflicting_receipt')
   const sameVersion = priorForBinding.filter(receipt => receipt.binding.evidence.version === expected.evidence.version)
   if (sameVersion.some(receipt => !exact(receipt.binding.evidence, expected.evidence))) add('changed_evidence_version')
@@ -131,10 +139,13 @@ export function evaluatePractitionerAuthority(input: AuthorityInput): AuthorityR
       || input.previous_blocked_evidence.sha256 === expected.evidence.sha256)) add('unchanged_evidence')
   if (sameVersion.length) add('unchanged_evidence')
 
-  const candidate = source && quality ? {
+  const candidate = packet && source && quality ? {
     status: 'review_only' as const,
     score: 'Unscored' as const,
     binding: structuredClone(expected),
+    packet_identity_sha256: digest(packet),
+    source_authority_sha256: digest(source),
+    practitioner_quality_sha256: digest(quality),
     source_approval_id: source.approval_id,
     practitioner_quality_receipt_id: quality.receipt_id,
     expires_at: source.expires_at,

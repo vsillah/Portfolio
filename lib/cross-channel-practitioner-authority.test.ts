@@ -37,6 +37,9 @@ describe('cross-channel practitioner authority', () => {
     expect(result).toMatchObject({ status: 'review_only', score: 'Unscored', blockers: [], should_recheck: false })
     expect(result.receipt?.binding).toEqual(input.expected)
     expect(result.receipt?.receipt_sha256).toMatch(/^[a-f0-9]{64}$/)
+    expect(result.receipt?.packet_identity_sha256).toMatch(/^[a-f0-9]{64}$/)
+    expect(result.receipt?.source_authority_sha256).toMatch(/^[a-f0-9]{64}$/)
+    expect(result.receipt?.practitioner_quality_sha256).toMatch(/^[a-f0-9]{64}$/)
     expect(input).toEqual(before)
     expect(evaluatePractitionerAuthority(input)).toEqual(result)
   })
@@ -125,6 +128,60 @@ describe('cross-channel practitioner authority', () => {
       expect(evaluatePractitionerAuthority(changed).blockers).toContain('external_action_enabled')
       delete changed.actions[key]
       expect(evaluatePractitionerAuthority(changed).blockers).toContain('external_action_enabled')
+    }
+  })
+
+  const validRecordChanges: Array<[string, (input: AuthorityInput) => void, keyof NonNullable<ReturnType<typeof evaluatePractitionerAuthority>['receipt']>]> = [
+    ['packet version', input => { input.packet!.version = 'packet-v2' }, 'packet_identity_sha256'],
+    ['packet SHA-256', input => { input.packet!.sha256 = sha('e') }, 'packet_identity_sha256'],
+    ['source provenance', input => { input.source_authority!.provenance = 'Another approved fixture lineage' }, 'source_authority_sha256'],
+    ['claim boundary', input => { input.source_authority!.claim_boundary = 'Only the visible workflow; no quantitative claim' }, 'source_authority_sha256'],
+    ['rollback', input => { input.source_authority!.rollback = 'Withdraw and restart source approval' }, 'source_authority_sha256'],
+    ['source kind', input => { input.source_authority!.kind = 'first_party_proof' }, 'source_authority_sha256'],
+    ['source expiry', input => { input.source_authority!.expires_at = '2026-12-02T00:00:00.000Z' }, 'source_authority_sha256'],
+    ['source approval identity', input => { input.source_authority!.approval_id = 'approved-source-2'; input.practitioner_quality!.source_approval_id = 'approved-source-2' }, 'source_authority_sha256'],
+    ['quality receipt ID', input => { input.practitioner_quality!.receipt_id = 'quality-2' }, 'practitioner_quality_sha256'],
+  ]
+  it.each(validRecordChanges)('binds changed %s to a distinct receipt and flags historical conflict', (_label, change, field) => {
+    const input = fixture('youtube')
+    const old = evaluatePractitionerAuthority(input).receipt!
+    change(input)
+    const current = evaluatePractitionerAuthority(input)
+    expect(current.status).toBe('review_only')
+    expect(current.receipt?.[field]).not.toBe(old[field])
+    expect(current.receipt?.receipt_sha256).not.toBe(old.receipt_sha256)
+    input.historical_receipts = [old]
+    expect(evaluatePractitionerAuthority(input)).toMatchObject({ status: 'blocked', receipt: null })
+    expect(evaluatePractitionerAuthority(input).blockers).toContain('conflicting_receipt')
+  })
+
+  const invalidRecordChanges: Array<[string, (input: AuthorityInput) => void, string]> = [
+    ['privacy decision', input => { input.source_authority!.privacy_decision = 'pending' }, 'privacy_rights_failure'],
+    ['rights decision', input => { input.source_authority!.rights_decision = 'rejected' }, 'privacy_rights_failure'],
+    ['source approval status', input => { input.source_authority!.approval_status = 'pending' }, 'missing_source_authority'],
+    ['source channel', input => { input.source_authority!.channel = 'x' }, 'channel_format_mismatch'],
+    ['source format', input => { input.source_authority!.format = 'short_video' }, 'channel_format_mismatch'],
+    ['quality outcome', input => { input.practitioner_quality!.outcome = 'failed' }, 'failed_practitioner_quality'],
+    ['quality binding', input => { input.practitioner_quality!.binding.content.version = 'content-v2' }, 'failed_practitioner_quality'],
+    ['quality source approval', input => { input.practitioner_quality!.source_approval_id = 'wrong-approval' }, 'failed_practitioner_quality'],
+    ['packet binding', input => { input.packet!.binding.format = 'short_video' }, 'missing_packet_binding'],
+  ]
+  it.each(invalidRecordChanges)('blocks changed %s without issuing a receipt', (_label, change, blocker) => {
+    const input = fixture('youtube')
+    change(input)
+    const result = evaluatePractitionerAuthority(input)
+    expect(result).toMatchObject({ status: 'blocked', receipt: null })
+    expect(result.blockers).toContain(blocker)
+  })
+
+  it('rejects historical receipts without all strengthened digests, including an otherwise valid legacy hash', () => {
+    const input = fixture('linkedin')
+    const current = evaluatePractitionerAuthority(input).receipt!
+    for (const field of ['packet_identity_sha256', 'source_authority_sha256', 'practitioner_quality_sha256'] as const) {
+      const legacy = { ...current }
+      delete (legacy as Partial<typeof legacy>)[field]
+      input.historical_receipts = [legacy as typeof current]
+      expect(evaluatePractitionerAuthority(input).blockers).toContain('conflicting_receipt')
     }
   })
 })
