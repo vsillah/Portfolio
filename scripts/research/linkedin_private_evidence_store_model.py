@@ -216,7 +216,18 @@ def restore(state: State, fixture_id: str, *, role: str, now: int,
     item = next((item for item in state.evidence if item.binding.fixture_id == fixture_id), None)
     if item is None or item.active:
         raise ContractRejected("restore target unavailable")
-    if fixture_id in state.backup_pending:
+    root_id = item.binding.parent_id or fixture_id
+    if not any(entry.kind == "source" and entry.binding.fixture_id == root_id and not entry.active
+               for entry in state.evidence):
+        raise ContractRejected("source lineage unavailable")
+    lineage = {root_id}
+    while True:
+        descendants = {entry.binding.fixture_id for entry in state.evidence
+                       if entry.binding.parent_id in lineage}
+        if descendants <= lineage:
+            break
+        lineage.update(descendants)
+    if fixture_id not in lineage or any(pending in lineage for pending in state.backup_pending):
         raise ContractRejected("backup deletion unverified")
     # Restore never reactivates evidence. The restored copy must be re-deleted.
     return replace(state, audit=_event(state, "restore_redeleted", item.binding, now, redeletion_proof))

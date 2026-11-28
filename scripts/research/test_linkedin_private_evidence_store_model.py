@@ -131,6 +131,46 @@ class ContractTests(unittest.TestCase):
         self.assertFalse(state.evidence[0].active)
         self.assertEqual(state.audit[-1].action, "restore_redeleted")
 
+    def test_restore_requires_exact_lineage_wide_deletion_proofs(self):
+        state = derive(admitted(), derivative(), AUTH, CAPS, role="isolated_service",
+                       now=NOW, access_expires_at=NOW + 10)
+        other_source = source(fixture_id="synthetic-source-b", version="synthetic-version-b",
+                              sha256="c" * 64)
+        state = admit(state, other_source, AUTH, CAPS, role="owner", now=NOW,
+                      access_expires_at=NOW + 10)
+        other_derivative = derivative(fixture_id="synthetic-derivative-b",
+                                      parent_id="synthetic-source-b",
+                                      parent_version="synthetic-version-b",
+                                      parent_sha256="c" * 64)
+        state = derive(state, other_derivative, AUTH, CAPS, role="isolated_service",
+                       now=NOW, access_expires_at=NOW + 10)
+        for fixture_id in ("synthetic-source-a", "synthetic-source-b"):
+            state = invalidate(state, fixture_id, action="delete", role="owner",
+                               now=NOW, access_expires_at=NOW + 10,
+                               proof="synthetic-proof-owner-direction")
+        state = verify_deletion(state, "synthetic-source-a", proof="synthetic-proof-source-a",
+                                role="audit_verifier", now=NOW, access_expires_at=NOW + 10)
+        audit_before = state.audit
+        with self.assertRaisesRegex(ContractRejected, "backup deletion unverified"):
+            restore(state, "synthetic-source-a", role="owner", now=NOW,
+                    access_expires_at=NOW + 10, redeletion_proof="synthetic-proof-redeleted")
+        self.assertEqual(state.audit, audit_before)
+        state = verify_deletion(state, "synthetic-derivative-b", proof="synthetic-proof-other-lineage",
+                                role="audit_verifier", now=NOW, access_expires_at=NOW + 10)
+        with self.assertRaisesRegex(ContractRejected, "backup deletion unverified"):
+            restore(state, "synthetic-source-a", role="owner", now=NOW,
+                    access_expires_at=NOW + 10, redeletion_proof="synthetic-proof-redeleted")
+        state = verify_deletion(state, "synthetic-derivative-a", proof="synthetic-proof-derivative-a",
+                                role="audit_verifier", now=NOW, access_expires_at=NOW + 10)
+        audit_before = state.audit
+        state = restore(state, "synthetic-source-a", role="owner", now=NOW,
+                        access_expires_at=NOW + 10, redeletion_proof="synthetic-proof-redeleted")
+        self.assertEqual(state.audit[:-1], audit_before)
+        self.assertEqual(state.audit[-1].action, "restore_redeleted")
+        self.assertEqual(state.backup_pending, ("synthetic-source-b",))
+        self.assertEqual(state.status, "Unscored")
+        self.assertFalse(any(item.active for item in state.evidence))
+
     def test_independent_zero_artifact_cleanup_preserves_audit(self):
         state = add_run_artifact(admitted(), "synthetic-source-a", role="isolated_service",
                                  now=NOW, access_expires_at=NOW + 10)
