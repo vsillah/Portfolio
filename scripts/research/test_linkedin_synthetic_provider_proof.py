@@ -127,6 +127,11 @@ class ProofTests(unittest.TestCase):
         has(replace(case, restored=restored), "restore re-deletion unverified")
         has(replace(case, tombstones=case.tombstones[:-1]), "tombstone inventory incomplete")
 
+    def test_duplicate_restored_copy_is_deferred(self):
+        case = fixture()
+        has(replace(case, restored=case.restored + (case.restored[0],)),
+            "restored lineage inventory incomplete")
+
     def test_rollback_and_independent_zero_artifact_cleanup(self):
         case = fixture()
         has(replace(case, run_artifacts=("synthetic-run-a",)),
