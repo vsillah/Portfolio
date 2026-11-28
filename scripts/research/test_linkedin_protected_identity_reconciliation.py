@@ -20,11 +20,14 @@ URL = "https://www.linkedin.com/posts/synthetic-ugcPost-1234567890-example"
 URN = "urn:li:ugcPost:1234567890"
 HEADERS = ["synthetic-url", "synthetic-note"]
 SHEET = "synthetic-selected"
+ACTIVITY_URL = "https://www.linkedin.com/feed/update/urn:li:activity:9876543210"
+CANONICAL_URL = URL
 
 
-def schema_bytes(sheet=SHEET, headers=None):
+def schema_bytes(sheet=SHEET, headers=None, header_row=1):
     value = {"version": target.SCHEMA_VERSION, "sheet_name": sheet,
-             "headers": HEADERS if headers is None else headers, "url_header": "synthetic-url"}
+             "headers": HEADERS if headers is None else headers, "url_header": "synthetic-url",
+             "header_row_1based": header_row}
     return json.dumps(value).encode()
 
 
@@ -34,7 +37,8 @@ def schema_hash(data):
 
 
 def workbook(*, header=HEADERS, url=URL, selected_name=SHEET, duplicate_sheet=False,
-             extra_value="synthetic-safe", no_selected=False):
+             extra_value="synthetic-safe", no_selected=False, prefix_rows=None):
+    prefix_rows = [] if prefix_rows is None else prefix_rows
     sheet_names = [selected_name if not no_selected else "synthetic-other"] + [f"synthetic-aggregate-{i}" for i in range(5)]
     if duplicate_sheet:
         sheet_names[1] = selected_name
@@ -57,15 +61,29 @@ def workbook(*, header=HEADERS, url=URL, selected_name=SHEET, duplicate_sheet=Fa
         archive.writestr("xl/workbook.xml", workbook_xml)
         archive.writestr("xl/_rels/workbook.xml.rels", rels)
         for i in range(1, 7):
-            rows = [header, [url, extra_value]] if i == 1 else [["unapproved-private-sentinel"], ["secret-never-parse"]]
+            rows = [*prefix_rows, header, [url, extra_value]] if i == 1 else [["unapproved-private-sentinel"], ["secret-never-parse"]]
             archive.writestr(f"xl/worksheets/sheet{i}.xml", xml_rows(rows))
     return buffer.getvalue()
 
 
 def map_bytes(entries=None):
     if entries is None:
-        entries = [{"export_url": URL, "first_party_url": URL, "entity_urn": URN}]
+        entries = [map_entry()]
     return json.dumps({"schema_version": target.MAP_VERSION, "entries": entries}).encode()
+
+
+def map_entry(export_url=URL, first_party_url=URL, entity_urn=URN,
+              activity_url=None, attestation_sha256=None):
+    return {"export_url": export_url, "first_party_url": first_party_url,
+            "activity_url": activity_url, "entity_urn": entity_urn,
+            "attestation_sha256": attestation_sha256}
+
+
+def attestation_bytes(export_url=ACTIVITY_URL, activity_url=ACTIVITY_URL, entity_urn=URN):
+    return json.dumps({"version": target.ATTESTATION_VERSION,
+                       "provenance_version": "synthetic-operator-attestation-v1",
+                       "entries": [{"export_url": export_url, "activity_url": activity_url,
+                                    "entity_urn": entity_urn}]}).encode()
 
 
 def evaluate(source=None, mapping=None, descriptor=None, **changes):
@@ -109,6 +127,81 @@ class ReconciliationTests(unittest.TestCase):
         self.assertIn("SCHEMA_DRIFT", evaluate(descriptor=schema_bytes(),
                                                expected_schema_sha256="0" * 64)["exclusions"])
 
+    def test_hash_bound_header_offset_and_prefix_drift(self):
+        private = "private-prefix-never-decoded-or-fingerprinted"
+        descriptor = schema_bytes(header_row=3)
+        source = workbook(prefix_rows=[[private], ["private-second-prefix"]])
+        result = evaluate(source=source, descriptor=descriptor)
+        self.assertEqual(result["counts"]["matched"], 1)
+        self.assertEqual(result, evaluate(source=workbook(prefix_rows=[["different-private"],
+                                                          ["different-second"]]), descriptor=descriptor))
+        self.assertNotIn(private, json.dumps(result))
+        self.assertIn("SCHEMA_DRIFT", evaluate(source=source, descriptor=schema_bytes(header_row=2),
+                                                expected_schema_sha256=schema_hash(descriptor))["exclusions"])
+        self.assertIn("HEADER_MISSING", evaluate(descriptor=descriptor)["exclusions"])
+        self.assertIn("SCHEMA_DRIFT", evaluate(descriptor=schema_bytes(header_row=0))["exclusions"])
+        self.assertIn("SCHEMA_DRIFT", evaluate(descriptor=schema_bytes(header_row=101))["exclusions"])
+        self.assertIn("SCHEMA_DRIFT", evaluate(descriptor=schema_bytes(header_row=True))["exclusions"])
+        self.assertIn("HEADER_DUPLICATE", evaluate(source=workbook(prefix_rows=[[private], ["second"]],
+                                                    header=[HEADERS[0]] * 2), descriptor=descriptor)["exclusions"])
+        self.assertIn("PREFIX_SHAPE_DRIFT", evaluate(source=workbook(prefix_rows=[[], ["second"]]),
+                                                      descriptor=descriptor)["exclusions"])
+
+    def test_attested_activity_exact_binding_and_fail_closed_drift(self):
+        packet = attestation_bytes()
+        digest = hashlib.sha256(packet).hexdigest()
+        entry = map_entry(export_url=ACTIVITY_URL, first_party_url=CANONICAL_URL,
+                          activity_url=ACTIVITY_URL, attestation_sha256=digest)
+        source = workbook(url=ACTIVITY_URL)
+        mapping = map_bytes([entry])
+        options = dict(source=source, mapping=mapping, attestation=packet,
+                       expected_attestation_sha256=digest)
+        good = evaluate(**options)
+        self.assertEqual(good["counts"]["matched"], 1)
+        self.assertEqual(good, evaluate(**options))
+        for secret in (ACTIVITY_URL, CANONICAL_URL, URN, "9876543210"):
+            self.assertNotIn(secret, json.dumps(good))
+        self.assertIn("ATTESTATION_HASH_DRIFT", evaluate(**{**options,
+                      "expected_attestation_sha256": "0" * 64})["exclusions"])
+        self.assertIn("MAP_HASH_DRIFT", evaluate(**{**options,
+                      "expected_map_sha256": "0" * 64})["exclusions"])
+        self.assertIn("SOURCE_HASH_DRIFT", evaluate(**{**options,
+                      "expected_source_sha256": "0" * 64})["exclusions"])
+        self.assertIn("SCHEMA_DRIFT", evaluate(**{**options,
+                      "expected_schema_sha256": "0" * 64})["exclusions"])
+        self.assertIn("MAP_IDENTITY_CONFLICT", evaluate(source=source, mapping=mapping)["exclusions"])
+        self.assertIn("MAP_IDENTITY_CONFLICT", evaluate(source=source, mapping=map_bytes([
+            map_entry(export_url=ACTIVITY_URL, first_party_url=CANONICAL_URL,
+                      activity_url=ACTIVITY_URL, attestation_sha256=None)]),
+            attestation=packet, expected_attestation_sha256=digest)["exclusions"])
+        self.assertIn("MAP_IDENTITY_CONFLICT", evaluate(source=source, mapping=map_bytes([
+            map_entry(export_url=ACTIVITY_URL, first_party_url=CANONICAL_URL,
+                      activity_url=ACTIVITY_URL, entity_urn="urn:li:share:9876543210",
+                      attestation_sha256=digest)]), attestation=packet,
+            expected_attestation_sha256=digest)["exclusions"])
+        self.assertIn("DUPLICATE_OR_CONFLICTING_MAP", evaluate(source=source,
+            mapping=map_bytes([entry, entry]), attestation=packet,
+            expected_attestation_sha256=digest)["exclusions"])
+        duplicate_packet = json.dumps({"version": target.ATTESTATION_VERSION,
+            "provenance_version": "synthetic-operator-attestation-v1",
+            "entries": [json.loads(packet)["entries"][0]] * 2}).encode()
+        self.assertIn("ATTESTATION_SCHEMA_DRIFT", evaluate(source=source, mapping=mapping,
+            attestation=duplicate_packet,
+            expected_attestation_sha256=hashlib.sha256(duplicate_packet).hexdigest())["exclusions"])
+        self.assertIn("ATTESTATION_SCHEMA_DRIFT", evaluate(source=source, mapping=mapping,
+            attestation=attestation_bytes(entity_urn="urn:li:activity:9876543210"),
+            expected_attestation_sha256=hashlib.sha256(
+                attestation_bytes(entity_urn="urn:li:activity:9876543210")).hexdigest())["exclusions"])
+        with patch("socket.socket", side_effect=AssertionError("network")), \
+             patch("sqlite3.connect", side_effect=AssertionError("database")), \
+             patch.object(Path, "write_bytes", side_effect=AssertionError("write")), \
+             patch.object(Path, "write_text", side_effect=AssertionError("write")):
+            self.assertEqual(evaluate(**options)["counts"]["matched"], 1)
+        with patch.object(target, "_attestations", side_effect=ValueError("private attestation")):
+            redacted = evaluate(**options)
+        self.assertEqual(redacted["exclusions"], {"ATTESTATION_SCHEMA_DRIFT": 1})
+        self.assertNotIn("private attestation", json.dumps(redacted))
+
     def test_unselected_worksheets_are_not_opened(self):
         original = zipfile.ZipFile.read
         opened = []
@@ -124,12 +217,10 @@ class ReconciliationTests(unittest.TestCase):
 
     def test_missing_duplicate_conflict_and_malformed(self):
         self.assertIn("MISSING_IDENTITY", evaluate(mapping=map_bytes([]))["exclusions"])
-        duplicate = evaluate(mapping=map_bytes([{"export_url": URL, "first_party_url": URL,
-                                                  "entity_urn": URN}] * 2))
+        duplicate = evaluate(mapping=map_bytes([map_entry()] * 2))
         self.assertIn("DUPLICATE_OR_CONFLICTING_MAP", duplicate["exclusions"])
         self.assertEqual(duplicate["counts"]["matched"], 0)
-        conflicting = evaluate(mapping=map_bytes([{"export_url": URL, "first_party_url": URL,
-                                                    "entity_urn": "urn:li:share:1234567890"}]))
+        conflicting = evaluate(mapping=map_bytes([map_entry(entity_urn="urn:li:share:1234567890")]))
         self.assertIn("MAP_IDENTITY_CONFLICT", conflicting["exclusions"])
         self.assertEqual(conflicting["counts"]["matched"], 0)
         malformed = evaluate(source=workbook(url="https://www.linkedin.com/feed/update/urn:li:activity:123"))
