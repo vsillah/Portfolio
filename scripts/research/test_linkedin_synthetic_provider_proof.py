@@ -37,7 +37,9 @@ def fixture() -> DrillCase:
                   for category in COST_CATEGORIES)
     return DrillCase(
         ROOT, "a" * 64, "synthetic-owner-export", NOW + 9, NOW + 10,
-        copies, copies, copies, tuple(copy.identity for copy in copies), (),
+        copies, copies,
+        tuple(replace(copy, proof="synthetic-proof-restored-deleted") for copy in copies),
+        tuple(copy.identity for copy in copies), (),
         OwnerDecisionCandidate(tuple((name, "synthetic-owner-choice") for name in DECISIONS)),
         grants, CostCase(REGION, "synthetic-workload-1gb-30days", Decimal("1"), rates),
         True, True, "synthetic-actor-deletion-verifier",
@@ -131,6 +133,11 @@ class ProofTests(unittest.TestCase):
         case = fixture()
         has(replace(case, tombstones=case.tombstones + (case.tombstones[0],)),
             "tombstone inventory incomplete")
+
+    def test_reused_pre_restore_deletion_proof_is_deferred(self):
+        case = fixture()
+        restored = (replace(case.restored[0], proof=case.observed[0].proof),) + case.restored[1:]
+        has(replace(case, restored=restored), "restore proof reused")
 
     def test_duplicate_restored_copy_is_deferred(self):
         case = fixture()

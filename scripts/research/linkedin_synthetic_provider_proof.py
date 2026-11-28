@@ -227,6 +227,7 @@ def check_deletion(case: DrillCase) -> tuple[str, ...]:
 def check_restore(case: DrillCase) -> tuple[str, ...]:
     blockers = []
     expected = {copy.identity: copy for copy in case.expected}
+    deleted = {copy.identity: copy for copy in case.observed}
     if (len(case.restored) != len(expected) or
             {copy.identity for copy in case.restored} != set(expected)):
         blockers.append("restored lineage inventory incomplete")
@@ -238,6 +239,9 @@ def check_restore(case: DrillCase) -> tuple[str, ...]:
         if (copy.identity not in case.tombstones or copy.present or
                 not copy.deletion_verified or not _synthetic(copy.proof)):
             blockers.append(f"restore re-deletion unverified: {copy.identity}")
+        original_deletion = deleted.get(copy.identity)
+        if original_deletion is None or copy.proof == original_deletion.proof:
+            blockers.append(f"restore proof reused: {copy.identity}")
     return tuple(blockers)
 
 
