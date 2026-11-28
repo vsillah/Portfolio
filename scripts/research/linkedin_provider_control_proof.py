@@ -35,6 +35,8 @@ class Copy:
     present: bool
     deletion_proof: str
     restored_proof: str
+    deletion_proof_at: int | None = None
+    restored_proof_at: int | None = None
     backup_erased_at: int | None = None
 
 
@@ -74,6 +76,7 @@ class Case:
     cleanup_verifier: str
     mutable_artifacts: tuple[str, ...]
     cleanup_verified: tuple[str, ...]
+    cleanup_verified_at: int | None
     audit_events: tuple[tuple[int, str, int, str], ...]
     flags: tuple[tuple[str, bool], ...]
     automatic_renewal: bool = False
@@ -148,6 +151,7 @@ def evaluate(case: Case, *, now: int) -> Result:
     if len(roots) != 1:
         blockers.append("exact raw root absent")
     root = roots[0].identity if len(roots) == 1 else None
+    proof_references: list[str] = []
     for identity, original in expected.items():
         if (not identity.startswith("synthetic-") or not original.version.startswith("synthetic-")
                 or original.source_hash != case.old_hash or original.region != REGION
@@ -164,10 +168,21 @@ def evaluate(case: Case, *, now: int) -> Result:
             proof = observed.deletion_proof if phase == "deletion" else observed.restored_proof
             if not proof.startswith("synthetic-proof-"):
                 blockers.append(f"{phase} proof absent")
+            else:
+                proof_references.append(proof)
+            proof_at = (observed.deletion_proof_at if phase == "deletion"
+                        else observed.restored_proof_at)
+            start = case.deletion_trigger_at if phase == "deletion" else case.restore_at
+            verified_at = (case.deletion_verified_at if phase == "deletion"
+                           else case.restore_verified_at)
+            if (proof_at is None or verified_at is None or proof_at < start
+                    or proof_at > start + DAY or proof_at > verified_at or proof_at > now):
+                blockers.append(f"{phase} per-copy proof time invalid")
             first_deletion = deleted.get(identity)
             if phase == "restore" and (first_deletion is None
                                         or proof == first_deletion.deletion_proof
-                                        or not observed.deletion_proof):
+                                        or observed.deletion_proof != first_deletion.deletion_proof
+                                        or observed.deletion_proof_at != first_deletion.deletion_proof_at):
                 blockers.append("fresh restore re-deletion proof absent")
             if original.kind == "backup":
                 outer = case.deletion_trigger_at + 30 * DAY
@@ -176,13 +191,17 @@ def evaluate(case: Case, *, now: int) -> Result:
                         or (case.observation_at is not None
                             and observed.backup_erased_at > case.observation_at + 30 * DAY)):
                     blockers.append("backup outer erase ceiling conflict")
+    if len(proof_references) != 2 * len(identities) or len(set(proof_references)) != len(proof_references):
+        blockers.append("duplicate or incomplete per-copy proof references")
     if (case.deletion_verified_at is None or case.deletion_verified_at < case.deletion_trigger_at
             or case.deletion_verified_at > case.deletion_trigger_at + DAY
             or case.deletion_verified_at > now):
         blockers.append("24-hour active deletion proof absent or stale")
     if case.deletion_directed_by != ROLES[0][1]:
         blockers.append("owner deletion direction absent")
-    if (case.restore_at < case.deletion_verified_at if case.deletion_verified_at is not None else True):
+    if (case.deletion_trigger_at < case.refresh_at
+            or case.deletion_verified_at is None
+            or case.restore_at < case.deletion_verified_at):
         blockers.append("restore sequence invalid")
     if (case.restore_verified_at is None or case.restore_verified_at < case.restore_at
             or case.restore_verified_at > case.restore_at + DAY
@@ -197,16 +216,30 @@ def evaluate(case: Case, *, now: int) -> Result:
             or len(case.cleanup_verified) != len(case.mutable_artifacts)
             or any(not artifact.startswith("synthetic-") for artifact in case.mutable_artifacts)):
         blockers.append("zero-artifact cleanup unverified")
+    if (case.cleanup_verified_at is None or case.restore_verified_at is None
+            or case.cleanup_verified_at < case.restore_verified_at
+            or case.cleanup_verified_at > now):
+        blockers.append("cleanup verification time invalid")
+    audit_kinds = (
+        "synthetic-admission", "synthetic-invalidation", "synthetic-deletion",
+        "synthetic-restore-redeletion", "synthetic-cleanup",
+    )
+    audit_times = tuple(time for _, _, time, _ in case.audit_events)
     if (tuple(sequence for sequence, _, _, _ in case.audit_events)
             != tuple(range(1, len(case.audit_events) + 1))
-            or tuple(time for _, _, time, _ in case.audit_events)
-            != tuple(sorted(time for _, _, time, _ in case.audit_events))
-            or {kind for _, kind, _, _ in case.audit_events} != {
-                "synthetic-admission", "synthetic-invalidation", "synthetic-deletion",
-                "synthetic-restore-redeletion", "synthetic-cleanup"}
+            or tuple(kind for _, kind, _, _ in case.audit_events) != audit_kinds
+            or audit_times != tuple(sorted(audit_times))
             or any(time > now or actor != ROLES[3][1]
                    for _, _, time, actor in case.audit_events)):
         blockers.append("minimum immutable audit lineage absent")
+    elif (audit_times[0] > case.refresh_at
+          or audit_times[1] != case.refresh_at
+          or case.deletion_verified_at is None
+          or not case.deletion_trigger_at <= audit_times[2] <= case.deletion_verified_at
+          or case.restore_verified_at is None
+          or not case.restore_at <= audit_times[3] <= case.restore_verified_at
+          or audit_times[4] != case.cleanup_verified_at):
+        blockers.append("audit event lifecycle time mismatch")
     flags = dict(case.flags)
     if (len(flags) != len(case.flags) or set(flags) != set(FORBIDDEN_FLAGS)
             or any(flags.values())):

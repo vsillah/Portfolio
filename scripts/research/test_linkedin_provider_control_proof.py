@@ -28,9 +28,11 @@ def fixture():
                            None if kind == "raw" else ROOT, "synthetic-v1",
                            OLD, REGION, True, "", "") for kind in LINEAGE_KINDS)
     deleted = tuple(replace(c, present=False, deletion_proof="synthetic-proof-first-" + c.kind,
+                            deletion_proof_at=NOW - 85,
                             backup_erased_at=NOW - 10 if c.kind == "backup" else None)
                     for c in originals)
-    restored = tuple(replace(c, restored_proof="synthetic-proof-second-" + c.kind)
+    restored = tuple(replace(c, restored_proof="synthetic-proof-second-" + c.kind,
+                             restored_proof_at=NOW - 45)
                      for c in deleted)
     return Case(
         ROLES, tuple((p, REGION) for p in PLANES), False, False, False,
@@ -41,7 +43,7 @@ def fixture():
         originals, deleted, restored, tuple(c.identity for c in originals),
         NOW - 90, ROLES[0][1], NOW - 80, NOW - 50, NOW - 40,
         ROLES[4][1], ROLES[4][1], ("synthetic-cache-run", "synthetic-index-run"),
-        ("synthetic-cache-run", "synthetic-index-run"),
+        ("synthetic-cache-run", "synthetic-index-run"), NOW - 39,
         ((1, "synthetic-admission", NOW - 101, ROLES[3][1]),
          (2, "synthetic-invalidation", NOW - 100, ROLES[3][1]),
          (3, "synthetic-deletion", NOW - 80, ROLES[3][1]),
@@ -56,6 +58,11 @@ def blocked(case, fragment):
     assert result.status == "deferred" and result.score_state == "Unscored"
     assert fragment in " | ".join(result.blockers), result.blockers
     assert result.selected_provider is None and result.receipt is None and not result.actionable
+
+
+def replace_event_time(event, time):
+    sequence, kind, _, actor = event
+    return sequence, kind, time, actor
 
 
 class ProviderControlProofTests(unittest.TestCase):
@@ -115,6 +122,47 @@ class ProviderControlProofTests(unittest.TestCase):
             with self.subTest(name=name):
                 flags = tuple((key, key == name) for key in FORBIDDEN_FLAGS)
                 blocked(replace(case, flags=flags), "downstream action")
+
+    def test_each_copy_has_fresh_bounded_unique_proof(self):
+        case = fixture()
+        for phase, field, start, end in (
+                ("deleted", "deletion_proof_at", case.deletion_trigger_at,
+                 case.deletion_trigger_at + DAY),
+                ("restored", "restored_proof_at", case.restore_at,
+                 case.restore_at + DAY)):
+            copies = getattr(case, phase)
+            for timestamp in (None, start - 1, end + 1):
+                with self.subTest(phase=phase, timestamp=timestamp):
+                    changed = (replace(copies[0], **{field: timestamp}),) + copies[1:]
+                    blocked(replace(case, **{phase: changed}), "per-copy proof time")
+        duplicate_first = (replace(case.deleted[1],
+                                   deletion_proof=case.deleted[0].deletion_proof),)
+        blocked(replace(case, deleted=case.deleted[:1] + duplicate_first + case.deleted[2:]),
+                "duplicate or incomplete")
+        duplicate_phase = (replace(case.restored[0],
+                                   restored_proof=case.deleted[1].deletion_proof),)
+        blocked(replace(case, restored=duplicate_phase + case.restored[1:]),
+                "duplicate or incomplete")
+
+    def test_lifecycle_and_audit_times_are_bound(self):
+        case = fixture()
+        blocked(replace(case, deletion_trigger_at=case.refresh_at - 1), "restore sequence")
+        blocked(replace(case, cleanup_verified_at=case.restore_verified_at - 1),
+                "cleanup verification time")
+        blocked(replace(case, cleanup_verified_at=NOW + 1), "cleanup verification time")
+        events = list(case.audit_events)
+        for index, time in ((0, case.refresh_at + 1),
+                            (1, case.refresh_at + 1),
+                            (2, case.deletion_trigger_at - 1),
+                            (3, case.restore_at - 1),
+                            (4, case.cleanup_verified_at - 1)):
+            with self.subTest(event=index):
+                changed = events.copy()
+                changed[index] = replace_event_time(changed[index], time)
+                blocked(replace(case, audit_events=tuple(changed)), "audit")
+        reordered = list(case.audit_events)
+        reordered[2], reordered[3] = reordered[3], reordered[2]
+        blocked(replace(case, audit_events=tuple(reordered)), "audit")
 
     def test_pure_standard_library_and_no_io(self):
         path = Path(__file__).with_name("linkedin_provider_control_proof.py")
