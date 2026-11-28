@@ -218,7 +218,8 @@ def check_deletion(case: DrillCase) -> tuple[str, ...]:
             blockers.append(f"deletion unverified: {identity}")
         if actual.kind == "backup" and actual.retention_until > case.deadline:
             blockers.append("backup conflicts with deletion deadline")
-    if set(case.tombstones) != set(expected):
+    if (len(case.tombstones) != len(expected) or
+            set(case.tombstones) != set(expected)):
         blockers.append("tombstone inventory incomplete")
     return tuple(blockers)
 
