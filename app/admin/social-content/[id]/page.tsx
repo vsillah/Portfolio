@@ -42,6 +42,10 @@ import {
   FileSearch,
 } from 'lucide-react'
 import { LinkedInReviewSurface, ReviewedVideoPlayer } from '@/components/admin/SocialVideoReview'
+import InstagramHandoffReadinessFixture from '@/components/admin/InstagramHandoffReadinessFixture'
+import { isInstagramHandoffReadinessFixture } from '@/lib/instagram-handoff-readiness-fixture'
+import { isInstagramCarouselCaptureLocked, projectInstagramCarouselPreflight } from '@/lib/instagram-carousel-preflight'
+import { socialContentReviewProjection } from '@/lib/social-content-review-projection'
 import ProtectedRoute from '@/components/ProtectedRoute'
 import Breadcrumbs from '@/components/admin/Breadcrumbs'
 import MobileWorkflowSummary from '@/components/admin/MobileWorkflowSummary'
@@ -3126,6 +3130,15 @@ function SocialContentDetailPage() {
     : agentPilotTopicTriggerCandidates
   const usingDraftTopicFallback = topicBacklogItems.length === 0 && agentPilotTopicTriggerCandidates.length > 0
   const productionAssets = getProductionAssets(ragContext)
+  const reviewProjection = socialContentReviewProjection(item.platform)
+  const instagramPreflightPacket = asRecord(ragContext?.instagram_carousel_preflight) ?? {}
+  const instagramCarouselPreflight = isInstagramCarouselCaptureLocked(item) ? projectInstagramCarouselPreflight({
+    routes: productionAssets?.app_screenshot_carousel.routes ?? [],
+    bindings: instagramPreflightPacket.bindings,
+    postText: postText,
+    sourceCommit: asString(instagramPreflightPacket.source_commit),
+    captureVersion: asString(instagramPreflightPacket.capture_version),
+  }) : null
   const redactionGate = getVideoRedactionGate(productionAssets)
   const socialVideoProduction = item.social_video_production
   const isYouTubeTarget = item.platform === 'youtube' || targetPlatforms.includes('youtube')
@@ -3167,7 +3180,7 @@ function SocialContentDetailPage() {
       ? 'YouTube packaging review: confirm the source-bound hook, storyboard, conclusion, and spoken CTA; final generation remains blocked until every evidence gate passes'
     : channelExperimentReview
       ? 'YouTube experiment review: assess the opening hook and episode outline against the linked evidence and product-proof requirements'
-    : 'LinkedIn optimal: 150-300 words'
+    : reviewProjection.lengthGuidance
   const agentifiedVisualQaPacket = getAgentifiedVisualStrategyQaBySocialContentId(item.id)
   const agentifiedVisualQaReady = Boolean(agentifiedVisualQaPacket?.allQaPassed)
   const agentifiedVisualPrivacyReady = Boolean(agentifiedVisualQaPacket?.privacyRightsFinding?.result === 'pass')
@@ -6147,7 +6160,13 @@ function SocialContentDetailPage() {
                         </>
                       ) : (
                         <>
-                          <button type="button" onClick={handleBuildAppScreenshotCarousel} disabled={capturingAppCarousel || visualAssetsRejected} className="mt-3 inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-lg bg-blue-400 px-3 py-2 text-sm font-semibold text-slate-950 transition-colors hover:bg-blue-300 disabled:opacity-50">{capturingAppCarousel ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <LayoutGrid className="h-3.5 w-3.5" />}{carouselActionLabel}</button>
+                          {instagramCarouselPreflight && <section aria-label="Instagram carousel preflight" className="mt-3 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-sm text-foreground">
+                            <p className="font-semibold">Instagram carousel evidence · {instagramCarouselPreflight.status === 'blocked' ? 'Blocked' : 'Ready for review'}</p>
+                            <p className="mt-1 text-xs text-muted-foreground">Review only. Screenshot capture and upload remain locked.</p>
+                            <ul className="mt-2 space-y-2 text-xs">{instagramCarouselPreflight.routes.map((route) => <li key={route.route} className="rounded border border-border bg-background p-2"><span className="font-medium">{route.label}</span><span className="ml-2 break-all text-muted-foreground">{route.route}</span><p className="mt-1">Claim: {route.claim || 'Missing'}</p><p className="mt-1 text-amber-800 dark:text-amber-200">{route.blockers.length ? route.blockers.join(' ') : 'Evidence binding complete for review.'}</p></li>)}</ul>
+                            {!instagramCarouselPreflight.routes.length && <p className="mt-2 text-xs text-amber-800 dark:text-amber-200">No screenshot routes are proposed.</p>}
+                          </section>}
+                          <button type="button" onClick={handleBuildAppScreenshotCarousel} disabled={capturingAppCarousel || visualAssetsRejected || Boolean(instagramCarouselPreflight)} title={instagramCarouselPreflight ? 'Instagram capture requires a separate approved implementation after evidence review.' : undefined} className="mt-3 inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-lg bg-blue-400 px-3 py-2 text-sm font-semibold text-slate-950 transition-colors hover:bg-blue-300 disabled:opacity-50">{capturingAppCarousel ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <LayoutGrid className="h-3.5 w-3.5" />}{carouselActionLabel}</button>
                           {carouselSlideUrls.length > 0 ? (
                             <div className="mt-3 space-y-3">
                               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -6829,14 +6848,14 @@ function SocialContentDetailPage() {
               <>
                 {campaignReviewPacket?.channel === 'linkedin' ? <SocialCampaignReviewPacket packet={campaignReviewPacket} /> : null}
                 <LinkedInReviewSurface item={item} hasUnsavedChanges={hasUnsavedCopyChanges} onRefresh={() => fetchItem({ silent: true })} />
-                <div data-theme-surface="linkedin-preview-chrome" className="min-w-0 rounded-xl border border-border bg-card p-4 text-card-foreground shadow-sm">
+                <div data-theme-surface={`${item.platform}-preview-chrome`} className="min-w-0 rounded-xl border border-border bg-card p-4 text-card-foreground shadow-sm">
               <h3 className="mb-3 flex flex-wrap items-center gap-2 text-sm font-medium text-muted-foreground">
-	                {id === DARK_CASTLE_VISUAL_QA_ID ? <Youtube className="h-4 w-4 text-red-700 dark:text-red-300" /> : <Linkedin className="h-4 w-4 text-blue-700 dark:text-blue-300" />}{id === DARK_CASTLE_VISUAL_QA_ID ? 'Corrected YouTube copy candidate' : 'LinkedIn Preview'}
+	                {id === DARK_CASTLE_VISUAL_QA_ID ? <Youtube className="h-4 w-4 text-red-700 dark:text-red-300" /> : item.platform === 'instagram' ? <Instagram className="h-4 w-4 text-pink-700 dark:text-pink-300" /> : <Linkedin className="h-4 w-4 text-blue-700 dark:text-blue-300" />}{id === DARK_CASTLE_VISUAL_QA_ID ? 'Corrected YouTube copy candidate' : reviewProjection.previewLabel}
                   <span className="ml-auto rounded-full border border-border bg-muted px-2 py-0.5 text-[10px] font-semibold text-foreground">Follows Portfolio theme</span>
               </h3>
               <div
-                aria-label="LinkedIn post preview"
-                data-media-canvas="linkedin-post-preview"
+                aria-label={reviewProjection.previewAriaLabel}
+                data-media-canvas={reviewProjection.previewCanvas}
                 className="rounded-lg border border-border bg-background p-4 text-foreground shadow-sm"
               >
                 <div className="flex items-center gap-2 mb-3">
@@ -8244,6 +8263,7 @@ function SocialContentDetailPage() {
 function SocialContentDetailAccessGate() {
   const searchParams = useSearchParams()
   const { id } = useParams<{ id: string }>()
+  if (isInstagramHandoffReadinessFixture(id)) return <InstagramHandoffReadinessFixture />
   const readOnlyQaFixture = process.env.NODE_ENV !== 'production'
     && (id === DARK_CASTLE_VISUAL_QA_ID || [YOUTUBE_DESCRIPTION_COMPLETION_FIXTURE, SOCIAL_CAMPAIGN_REVIEW_FIXTURE, 'channel_native_video_v2'].includes(searchParams.get('qa_fixture') ?? '')
       || id === FACEBOOK_COMMENT_REFRESH_QA_ID && searchParams.get('qa_fixture') === FACEBOOK_COMMENT_REFRESH_QA_FIXTURE

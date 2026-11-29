@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1350" viewBox="0 0 1080 1350" role="img" aria-labelledby="title desc">
+  <title id="title">A handoff earns trust when it leaves a receipt</title>
+  <desc id="desc">A single handoff receipt traces what changed, who owns the next step, the human decision, and the publishing lock.</desc>
+  <defs>
+    <linearGradient id="field" x1="0" x2="1" y1="1" y2="0">
+      <stop offset="0" stop-color="#061226"/>
+      <stop offset="0.52" stop-color="#0b2940"/>
+      <stop offset="1" stop-color="#263a3c"/>
+    </linearGradient>
+    <linearGradient id="paper" x1="0" x2="1" y1="0" y2="1">
+      <stop offset="0" stop-color="#18394b"/>
+      <stop offset="0.6" stop-color="#0b2738"/>
+      <stop offset="1" stop-color="#081b2d"/>
+    </linearGradient>
+    <linearGradient id="spine" x1="0" x2="0" y1="0" y2="1">
+      <stop offset="0" stop-color="#5ee2da"/>
+      <stop offset="0.7" stop-color="#c7a354"/>
+      <stop offset="1" stop-color="#725d39"/>
+    </linearGradient>
+    <radialGradient id="humanGlow">
+      <stop offset="0" stop-color="#2d817e" stop-opacity="0.4"/>
+      <stop offset="1" stop-color="#2d817e" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="1080" height="1350" fill="url(#field)"/>
+  <circle cx="882" cy="225" r="181" fill="none" stroke="#d4b45e" stroke-width="2" opacity="0.26"/>
+  <circle cx="882" cy="225" r="145" fill="none" stroke="#58d5cf" stroke-width="2" opacity="0.14"/>
+  <path d="M 58 989 C 266 905 470 903 653 796 S 916 535 1042 517" fill="none" stroke="#c4a456" stroke-width="2" opacity="0.18"/>
+  <rect x="54" y="54" width="972" height="1242" rx="43" fill="none" stroke="#b69a50" stroke-width="2" opacity="0.64"/>
+
+  <g font-family="Arial, Helvetica, sans-serif">
+    <text x="96" y="130" fill="#dfbd62" font-size="25" font-weight="700" letter-spacing="5">AGENTIFIED / OPERATING LAYER</text>
+    <text x="94" y="236" fill="#f4f6f7" font-size="70" font-weight="700">A handoff earns trust</text>
+    <text x="94" y="318" fill="#f4f6f7" font-size="70" font-weight="700">when it leaves</text>
+    <text x="94" y="400" fill="#f4f6f7" font-size="70" font-weight="700">a receipt.</text>
+
+    <path d="M 98 499 L 138 461 H 942 L 982 499 V 1090 L 942 1128 H 138 L 98 1090 Z" fill="#061828" opacity="0.36" stroke="#d3ae5f" stroke-width="3"/>
+    <path d="M 111 505 L 143 474 H 937 L 969 505 V 1084 L 937 1115 H 143 L 111 1084 Z" fill="url(#paper)" stroke="#c2a45a" stroke-width="1.5" opacity="0.96"/>
+    <path d="M 128 536 H 952" fill="none" stroke="#bc9c54" stroke-width="2" opacity="0.55"/>
+    <text x="146" y="516" fill="#68ded4" font-size="27" font-weight="700" letter-spacing="4">HANDOFF RECEIPT</text>
+    <path d="M 927 485 L 947 505 L 927 525" fill="none" stroke="#e6c36f" stroke-width="2" opacity="0.85"/>
+
+    <path d="M 168 580 V 1011" fill="none" stroke="url(#spine)" stroke-width="4" stroke-linecap="round"/>
+    <circle cx="168" cy="610" r="12" fill="#0b293b" stroke="#61ddd2" stroke-width="4"/>
+    <circle cx="168" cy="738" r="12" fill="#0b293b" stroke="#61ddd2" stroke-width="4"/>
+    <circle cx="168" cy="866" r="12" fill="#0b293b" stroke="#e5c46b" stroke-width="4"/>
+    <path d="M 159 991 V 986 A 9 9 0 0 1 177 986 V 991 M 156 991 H 180 V 1009 H 156 Z" fill="#0b293b" stroke="#61ddd2" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <text x="226" y="583" fill="#67d9d2" font-size="27" font-weight="700" letter-spacing="2.4">WHAT CHANGED</text>
+    <text x="226" y="630" fill="#f3f4ef" font-size="39" font-weight="700">The draft moves to review.</text>
+    <path d="M 226 668 H 936" fill="none" stroke="#9bb0ac" stroke-width="1.5" opacity="0.37"/>
+
+    <text x="226" y="711" fill="#67d9d2" font-size="27" font-weight="700" letter-spacing="2.4">WHO OWNS IT</text>
+    <text x="226" y="758" fill="#f3f4ef" font-size="39" font-weight="700">A reviewer is named.</text>
+    <path d="M 226 796 H 936" fill="none" stroke="#9bb0ac" stroke-width="1.5" opacity="0.37"/>
+
+    <ellipse cx="649" cy="864" rx="320" ry="86" fill="url(#humanGlow)"/>
+    <path d="M 205 805 H 938 V 924 H 205 Z" fill="none" stroke="#d2ae61" stroke-width="2" opacity="0.78"/>
+    <text x="226" y="839" fill="#eccb78" font-size="27" font-weight="700" letter-spacing="2.4">WHAT DECISION REMAINS</text>
+    <text x="226" y="886" fill="#f3f4ef" font-size="39" font-weight="700">A human decides.</text>
+    <path d="M 226 924 H 936" fill="none" stroke="#9bb0ac" stroke-width="1.5" opacity="0.37"/>
+
+    <text x="226" y="967" fill="#67d9d2" font-size="27" font-weight="700" letter-spacing="2.4">WHAT STAYS LOCKED</text>
+    <text x="226" y="1014" fill="#f3f4ef" font-size="39" font-weight="700">Publishing stays closed.</text>
+
+    <path d="M 96 1169 H 982" fill="none" stroke="#c9a759" stroke-width="2" opacity="0.52"/>
+    <text x="96" y="1234" fill="#d9b75e" font-size="27" font-weight="700" letter-spacing="4">AMADUTOWN / AGENTIFIED</text>
+  </g>
+</svg>

@@ -96,6 +96,8 @@ describe('POST /api/admin/social-content/[id]/capture-app-carousel', () => {
 
     mocks.single.mockResolvedValue({
       data: {
+        platform: 'linkedin',
+        target_platforms: ['linkedin'],
         post_text: 'A review surface should show what the agent understood.',
         cta_text: 'Build with receipts.',
         hashtags: ['AgentOps', 'AI'],
