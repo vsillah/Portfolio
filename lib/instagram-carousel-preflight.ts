@@ -9,6 +9,8 @@ type Binding = {
   rights_status?: unknown
   capture_version?: unknown
   asset_sha256?: unknown
+  logo_source?: unknown
+  logo_source_sha256?: unknown
   instagram_format?: unknown
   alt_text?: unknown
   rollback?: unknown
@@ -41,6 +43,9 @@ export function projectInstagramCarouselPreflight(input: {
   postText: string
   sourceCommit: string
   captureVersion: string
+  expectedAssetSha256?: string
+  expectedLogoSource?: string
+  expectedLogoSha256?: string
   now?: string
 }): InstagramCarouselPreflight {
   const bindingList: Binding[] = Array.isArray(input.bindings) ? input.bindings : []
@@ -61,6 +66,9 @@ export function projectInstagramCarouselPreflight(input: {
     if (value(binding.rights_status) !== 'cleared') blockers.push('Rights clearance is missing.')
     if (!input.captureVersion || value(binding.capture_version) !== input.captureVersion) blockers.push('Capture version is missing or stale.')
     if (!sha256(value(binding.asset_sha256))) blockers.push('Immutable asset hash is missing or invalid.')
+    if (input.expectedAssetSha256 && value(binding.asset_sha256) !== input.expectedAssetSha256) blockers.push('Asset hash differs from the approved review asset.')
+    if (input.expectedLogoSource && value(binding.logo_source) !== input.expectedLogoSource) blockers.push('Logo source differs from the approved source.')
+    if (input.expectedLogoSha256 && (!sha256(value(binding.logo_source_sha256)) || value(binding.logo_source_sha256) !== input.expectedLogoSha256)) blockers.push('Logo source hash is missing or mismatched.')
     if (!['square', 'portrait_4_5'].includes(value(binding.instagram_format))) blockers.push('Instagram format is missing or unsupported.')
     if (!value(binding.alt_text)) blockers.push('Alt text is missing.')
     if (!value(binding.rollback)) blockers.push('Rollback information is missing.')

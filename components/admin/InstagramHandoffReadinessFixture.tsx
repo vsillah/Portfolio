@@ -7,6 +7,8 @@ import { socialContentReviewProjection } from '@/lib/social-content-review-proje
 import {
   INSTAGRAM_HANDOFF_READINESS_QA_ASSET,
   INSTAGRAM_HANDOFF_READINESS_QA_ASSET_SHA256,
+  INSTAGRAM_HANDOFF_READINESS_QA_LOGO_SOURCE,
+  INSTAGRAM_HANDOFF_READINESS_QA_LOGO_SHA256,
   INSTAGRAM_HANDOFF_READINESS_QA_ROUTE,
 } from '@/lib/instagram-handoff-readiness-fixture'
 
@@ -14,6 +16,7 @@ export const INSTAGRAM_HANDOFF_QA_CLAIM = 'An agent handoff should show what cha
 const CAPTURE_VERSION = 'synthetic-carousel-v1'
 const PRIVACY_RECEIPT = 'synthetic-no-personal-data-v1'
 const ROLLBACK = 'Discard this local fixture; no asset or queue row was changed.'
+const ALT_TEXT = 'AmaduTown handoff receipt: a draft moves to review, a reviewer is named, a human decides, and publishing stays closed.'
 
 export default function InstagramHandoffReadinessFixture() {
   const sourceCommit = process.env.NEXT_PUBLIC_QA_SOURCE_COMMIT || ''
@@ -30,8 +33,10 @@ export default function InstagramHandoffReadinessFixture() {
       rights_status: 'cleared',
       capture_version: CAPTURE_VERSION,
       asset_sha256: INSTAGRAM_HANDOFF_READINESS_QA_ASSET_SHA256,
+      logo_source: INSTAGRAM_HANDOFF_READINESS_QA_LOGO_SOURCE,
+      logo_source_sha256: INSTAGRAM_HANDOFF_READINESS_QA_LOGO_SHA256,
       instagram_format: 'portrait_4_5',
-      alt_text: 'Fictional workflow slide showing what changed, the named reviewer, and the publishing lock.',
+      alt_text: ALT_TEXT,
       rollback: ROLLBACK,
       expires_at: '2099-01-01T00:00:00.000Z',
       approved: true,
@@ -39,6 +44,9 @@ export default function InstagramHandoffReadinessFixture() {
     postText: INSTAGRAM_HANDOFF_QA_CLAIM,
     sourceCommit,
     captureVersion: CAPTURE_VERSION,
+    expectedAssetSha256: INSTAGRAM_HANDOFF_READINESS_QA_ASSET_SHA256,
+    expectedLogoSource: INSTAGRAM_HANDOFF_READINESS_QA_LOGO_SOURCE,
+    expectedLogoSha256: INSTAGRAM_HANDOFF_READINESS_QA_LOGO_SHA256,
   })
 
   return <main className="min-h-screen bg-slate-950 px-4 py-8 text-slate-100 sm:px-6">
@@ -60,7 +68,7 @@ export default function InstagramHandoffReadinessFixture() {
           <div role="region" aria-label={review.previewAriaLabel} data-media-canvas={review.previewCanvas} className="mt-5 rounded-xl border border-slate-600 bg-slate-800 p-4">
             <p className="text-sm font-semibold text-pink-200">{review.previewLabel}</p>
             <p className="mt-3 text-sm leading-6">{INSTAGRAM_HANDOFF_QA_CLAIM}</p>
-            <Image className="mt-4 h-auto w-full max-w-sm rounded-lg" src={INSTAGRAM_HANDOFF_READINESS_QA_ASSET} alt="Synthetic portrait carousel slide about review ownership and the publishing gate" width={1080} height={1350} unoptimized />
+            <Image className="mt-4 h-auto w-full max-w-sm rounded-lg" src={INSTAGRAM_HANDOFF_READINESS_QA_ASSET} alt={ALT_TEXT} width={1080} height={1350} unoptimized />
           </div>
         </section>
 
@@ -78,8 +86,10 @@ export default function InstagramHandoffReadinessFixture() {
             <dt className="text-slate-400">Rights</dt><dd>cleared · locally authored fixture</dd>
             <dt className="text-slate-400">Capture version</dt><dd>{CAPTURE_VERSION}</dd>
             <dt className="text-slate-400">Asset hash</dt><dd className="break-all font-mono text-xs">{INSTAGRAM_HANDOFF_READINESS_QA_ASSET_SHA256}</dd>
+            <dt className="text-slate-400">Logo source</dt><dd className="break-all">{INSTAGRAM_HANDOFF_READINESS_QA_LOGO_SOURCE}</dd>
+            <dt className="text-slate-400">Logo hash</dt><dd className="break-all font-mono text-xs">{INSTAGRAM_HANDOFF_READINESS_QA_LOGO_SHA256}</dd>
             <dt className="text-slate-400">Instagram format</dt><dd>portrait 4:5 · 1080 × 1350</dd>
-            <dt className="text-slate-400">Alt text</dt><dd>Fictional workflow slide showing what changed, the named reviewer, and the publishing lock.</dd>
+            <dt className="text-slate-400">Alt text</dt><dd>{ALT_TEXT}</dd>
             <dt className="text-slate-400">Rollback</dt><dd>{ROLLBACK}</dd>
           </dl>
           {preflight.blockers.length > 0 && <p role="alert" className="mt-4 text-sm text-amber-200">{preflight.blockers.join(' ')}</p>}

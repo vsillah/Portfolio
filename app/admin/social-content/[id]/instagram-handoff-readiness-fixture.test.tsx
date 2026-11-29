@@ -2,11 +2,15 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import { readFileSync } from 'fs'
 import { createHash } from 'crypto'
 import path from 'path'
+import sharp from 'sharp'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import SocialContentDetailRoute from './page'
 import {
   INSTAGRAM_HANDOFF_READINESS_QA_ASSET_SHA256,
+  INSTAGRAM_HANDOFF_READINESS_QA_ASSET,
+  INSTAGRAM_HANDOFF_READINESS_QA_LOGO_SOURCE,
+  INSTAGRAM_HANDOFF_READINESS_QA_LOGO_SHA256,
   INSTAGRAM_HANDOFF_READINESS_QA_ID,
   isInstagramHandoffReadinessFixture,
 } from '@/lib/instagram-handoff-readiness-fixture'
@@ -43,11 +47,14 @@ describe('local Instagram handoff detail fixture', () => {
     expect(screen.getByRole('region', { name: 'Instagram post preview' })).toBeVisible()
     const preflight = screen.getByRole('region', { name: 'Instagram carousel preflight' })
     expect(preflight).toHaveTextContent('Ready for review')
-    for (const binding of ['Source commit', 'Privacy', 'Rights', 'Capture version', 'Asset hash', 'Instagram format', 'Alt text', 'Rollback']) {
+    for (const binding of ['Source commit', 'Privacy', 'Rights', 'Capture version', 'Asset hash', 'Logo source', 'Logo hash', 'Instagram format', 'Alt text', 'Rollback']) {
       expect(preflight).toHaveTextContent(binding)
     }
     expect(preflight).toHaveTextContent('a'.repeat(40))
     expect(preflight).toHaveTextContent(INSTAGRAM_HANDOFF_READINESS_QA_ASSET_SHA256)
+    expect(preflight).toHaveTextContent(INSTAGRAM_HANDOFF_READINESS_QA_LOGO_SOURCE)
+    expect(preflight).toHaveTextContent(INSTAGRAM_HANDOFF_READINESS_QA_LOGO_SHA256)
+    expect(screen.getByRole('img', { name: /AmaduTown handoff receipt/ })).toHaveAttribute('src', INSTAGRAM_HANDOFF_READINESS_QA_ASSET)
     expect(mocks.protectedRoute).not.toHaveBeenCalled()
     expect(fetch).not.toHaveBeenCalled()
   })
@@ -64,9 +71,23 @@ describe('local Instagram handoff detail fixture', () => {
     expect(fetch).not.toHaveBeenCalled()
   })
 
-  it('uses the exact hash of the committed synthetic slide', () => {
-    const asset = readFileSync(path.join(process.cwd(), 'public/review-assets/social-content/instagram-handoff-readiness/synthetic-handoff-slide.svg'))
+  it('uses the exact hashes of the self-contained slide and approved logo', async () => {
+    const asset = readFileSync(path.join(process.cwd(), 'public', INSTAGRAM_HANDOFF_READINESS_QA_ASSET))
+    const logo = readFileSync(path.join(process.cwd(), 'public', INSTAGRAM_HANDOFF_READINESS_QA_LOGO_SOURCE))
     expect(`sha256:${createHash('sha256').update(asset).digest('hex')}`).toBe(INSTAGRAM_HANDOFF_READINESS_QA_ASSET_SHA256)
+    expect(`sha256:${createHash('sha256').update(logo).digest('hex')}`).toBe(INSTAGRAM_HANDOFF_READINESS_QA_LOGO_SHA256)
+    expect(await sharp(asset).metadata()).toMatchObject({ width: 1080, height: 1350 })
+    const logoMeta = await sharp(logo).metadata()
+    expect(logoMeta).toMatchObject({ width: 2048, height: 2556, hasAlpha: true })
+    expect(Math.round(104 * logoMeta.height! / logoMeta.width!)).toBe(130)
+  })
+
+  it('keeps the slide copy audience-facing and the human gate explicit', () => {
+    const source = readFileSync(path.join(process.cwd(), 'public/review-assets/social-content/instagram-handoff-readiness/handoff-receipt-source.svg'), 'utf8')
+    for (const phrase of ['A handoff earns trust', 'WHAT CHANGED', 'WHO OWNS IT', 'WHAT DECISION REMAINS', 'HUMAN DECIDES', 'WHAT STAYS LOCKED', 'Publishing stays closed.']) {
+      expect(source).toContain(phrase)
+    }
+    expect(source).not.toMatch(/synthetic|fixture|QA|source commit|sha256|screenshot|redaction|production note|worktree/i)
   })
 
   it('excludes the fixture from production and unrelated record IDs', () => {

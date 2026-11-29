@@ -3,17 +3,20 @@ import { isInstagramCarouselCaptureLocked, projectInstagramCarouselPreflight } f
 
 const commit = 'a'.repeat(40)
 const hash = `sha256:${'b'.repeat(64)}`
+const logoHash = `sha256:${'d'.repeat(64)}`
+const logoSource = '/amadutown-logo-upscaled.png'
 const route = '/admin/social-content/synthetic-item'
 const claim = 'An agent handoff should show the next owner.'
 const binding = {
   route, public_claim: claim, source_commit: commit,
   privacy_fixture: 'synthetic', privacy_receipt: 'synthetic-fixture-v1',
   rights_status: 'cleared', capture_version: 'capture-v1', asset_sha256: hash,
+  logo_source: logoSource, logo_source_sha256: logoHash,
   instagram_format: 'portrait_4_5', alt_text: 'Synthetic review dashboard with a handoff row.',
   rollback: 'Discard the candidate and restore the previous asset version.',
   expires_at: '2026-12-31T00:00:00.000Z', approved: true,
 }
-const input = { routes: [{ route, label: 'Synthetic review' }], bindings: [binding], postText: claim, sourceCommit: commit, captureVersion: 'capture-v1', now: '2026-11-29T00:00:00.000Z' }
+const input = { routes: [{ route, label: 'Synthetic review' }], bindings: [binding], postText: claim, sourceCommit: commit, captureVersion: 'capture-v1', expectedAssetSha256: hash, expectedLogoSource: logoSource, expectedLogoSha256: logoHash, now: '2026-11-29T00:00:00.000Z' }
 
 describe('Instagram carousel review-only preflight', () => {
   it.each([
@@ -36,6 +39,11 @@ describe('Instagram carousel review-only preflight', () => {
     ['mismatched claim', { postText: 'A different claim.' }],
     ['source drift', { sourceCommit: 'c'.repeat(40) }],
     ['hash drift', { bindings: [{ ...binding, asset_sha256: 'sha256:old' }] }],
+    ['valid but mismatched hash', { bindings: [{ ...binding, asset_sha256: `sha256:${'c'.repeat(64)}` }] }],
+    ['missing logo source', { bindings: [{ ...binding, logo_source: '' }] }],
+    ['wrong logo source', { bindings: [{ ...binding, logo_source: '/other.png' }] }],
+    ['missing logo hash', { bindings: [{ ...binding, logo_source_sha256: '' }] }],
+    ['logo hash drift', { bindings: [{ ...binding, logo_source_sha256: `sha256:${'e'.repeat(64)}` }] }],
     ['version drift', { captureVersion: 'capture-v2' }],
     ['private fixture', { bindings: [{ ...binding, privacy_fixture: 'production' }] }],
     ['missing privacy receipt', { bindings: [{ ...binding, privacy_receipt: '' }] }],
