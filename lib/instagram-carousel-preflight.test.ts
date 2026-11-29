@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { projectInstagramCarouselPreflight } from './instagram-carousel-preflight'
+import { isInstagramCarouselCaptureLocked, projectInstagramCarouselPreflight } from './instagram-carousel-preflight'
 
 const commit = 'a'.repeat(40)
 const hash = `sha256:${'b'.repeat(64)}`
@@ -16,6 +16,14 @@ const binding = {
 const input = { routes: [{ route, label: 'Synthetic review' }], bindings: [binding], postText: claim, sourceCommit: commit, captureVersion: 'capture-v1', now: '2026-11-29T00:00:00.000Z' }
 
 describe('Instagram carousel review-only preflight', () => {
+  it.each([
+    ['primary Instagram', { platform: 'instagram', target_platforms: ['instagram'] }, true],
+    ['secondary Instagram', { platform: 'linkedin', target_platforms: ['linkedin', 'instagram'] }, true],
+    ['non-Instagram', { platform: 'linkedin', target_platforms: ['linkedin'] }, false],
+  ])('uses the shared capture lock for %s records', (_, item, locked) => {
+    expect(isInstagramCarouselCaptureLocked(item)).toBe(locked)
+  })
+
   it('projects a complete synthetic evidence binding without enabling capture', () => {
     expect(projectInstagramCarouselPreflight(input)).toMatchObject({ status: 'ready_for_review', captureEnabled: false, blockers: [] })
   })

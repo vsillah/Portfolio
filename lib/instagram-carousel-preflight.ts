@@ -29,6 +29,11 @@ const commit = (input: string) => /^[a-f0-9]{40}$/i.test(input)
 const safeRoute = (input: string) => /^\/(?:admin\/social-content|admin\/agents)(?:\/|$)/.test(input)
   && !input.startsWith('//') && !/[\\#?]/.test(input)
 
+export function isInstagramCarouselCaptureLocked(item: { platform?: unknown; target_platforms?: unknown }): boolean {
+  return item.platform === 'instagram'
+    || (Array.isArray(item.target_platforms) && item.target_platforms.includes('instagram'))
+}
+
 /** Read-only evidence projection. No return value grants capture or upload authority. */
 export function projectInstagramCarouselPreflight(input: {
   routes: Route[]

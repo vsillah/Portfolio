@@ -9,6 +9,7 @@ import { captureBroll, type RouteConfig } from '@/lib/playtest-broll'
 import { getProductionAssets } from '@/lib/social-production-assets'
 import { supabaseAdmin } from '@/lib/supabase'
 import type { CarouselSlide } from '@/lib/social-content'
+import { isInstagramCarouselCaptureLocked } from '@/lib/instagram-carousel-preflight'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -219,7 +220,7 @@ export async function POST(
     return NextResponse.json({ error: 'Content not found' }, { status: 404 })
   }
 
-  if (row.platform === 'instagram' || (Array.isArray(row.target_platforms) && row.target_platforms.includes('instagram'))) {
+  if (isInstagramCarouselCaptureLocked(row)) {
     return NextResponse.json({ error: 'Instagram carousel capture is locked. Complete review-only evidence preflight before a separately approved capture workflow.' }, { status: 409 })
   }
 

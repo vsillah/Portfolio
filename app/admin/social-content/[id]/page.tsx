@@ -42,7 +42,7 @@ import {
   FileSearch,
 } from 'lucide-react'
 import { LinkedInReviewSurface, ReviewedVideoPlayer } from '@/components/admin/SocialVideoReview'
-import { projectInstagramCarouselPreflight } from '@/lib/instagram-carousel-preflight'
+import { isInstagramCarouselCaptureLocked, projectInstagramCarouselPreflight } from '@/lib/instagram-carousel-preflight'
 import { socialContentReviewProjection } from '@/lib/social-content-review-projection'
 import ProtectedRoute from '@/components/ProtectedRoute'
 import Breadcrumbs from '@/components/admin/Breadcrumbs'
@@ -3130,7 +3130,7 @@ function SocialContentDetailPage() {
   const productionAssets = getProductionAssets(ragContext)
   const reviewProjection = socialContentReviewProjection(item.platform)
   const instagramPreflightPacket = asRecord(ragContext?.instagram_carousel_preflight) ?? {}
-  const instagramCarouselPreflight = item.platform === 'instagram' ? projectInstagramCarouselPreflight({
+  const instagramCarouselPreflight = isInstagramCarouselCaptureLocked(item) ? projectInstagramCarouselPreflight({
     routes: productionAssets?.app_screenshot_carousel.routes ?? [],
     bindings: instagramPreflightPacket.bindings,
     postText: postText,

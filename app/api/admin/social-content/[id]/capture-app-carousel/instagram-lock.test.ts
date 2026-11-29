@@ -10,11 +10,14 @@ vi.mock('@/lib/carousel', () => ({ renderCarousel: mocks.renderCarousel }))
 import { POST } from './route'
 
 describe('Instagram screenshot capture lock', () => {
-  it('rejects Instagram before capture, upload, render, or queue write', async () => {
+  it.each([
+    ['primary Instagram', { platform: 'instagram', target_platforms: ['instagram'] }],
+    ['secondary Instagram', { platform: 'linkedin', target_platforms: ['linkedin', 'instagram'] }],
+  ])('rejects %s before capture, upload, render, or queue write', async (_, channel) => {
     vi.clearAllMocks()
     mocks.verifyAdmin.mockResolvedValue({ user: { id: 'synthetic-admin' }, isAdmin: true })
     mocks.isAuthError.mockReturnValue(false)
-    mocks.from.mockReturnValue({ select: () => ({ eq: () => ({ single: async () => ({ data: { id: 'synthetic-item', platform: 'instagram', target_platforms: ['instagram'] }, error: null }) }) }), update: mocks.update })
+    mocks.from.mockReturnValue({ select: () => ({ eq: () => ({ single: async () => ({ data: { id: 'synthetic-item', ...channel }, error: null }) }) }), update: mocks.update })
     const response = await POST(new NextRequest('http://localhost/api/admin/social-content/synthetic-item/capture-app-carousel', { method: 'POST', body: JSON.stringify({ routes: [{ route: '/admin/social-content/synthetic-item', label: 'Synthetic review' }] }) }), { params: { id: 'synthetic-item' } })
     expect(response.status).toBe(409)
     expect(mocks.captureBroll).not.toHaveBeenCalled()
