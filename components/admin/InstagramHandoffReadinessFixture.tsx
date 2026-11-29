@@ -7,6 +7,8 @@ import { socialContentReviewProjection } from '@/lib/social-content-review-proje
 import {
   INSTAGRAM_HANDOFF_READINESS_QA_ASSET,
   INSTAGRAM_HANDOFF_READINESS_QA_ASSET_SHA256,
+  INSTAGRAM_HANDOFF_READINESS_QA_EDITABLE_SOURCE,
+  INSTAGRAM_HANDOFF_READINESS_QA_EDITABLE_SOURCE_SHA256,
   INSTAGRAM_HANDOFF_READINESS_QA_LOGO_SOURCE,
   INSTAGRAM_HANDOFF_READINESS_QA_LOGO_SHA256,
   INSTAGRAM_HANDOFF_READINESS_QA_ROUTE,
@@ -33,6 +35,8 @@ export default function InstagramHandoffReadinessFixture() {
       rights_status: 'cleared',
       capture_version: CAPTURE_VERSION,
       asset_sha256: INSTAGRAM_HANDOFF_READINESS_QA_ASSET_SHA256,
+      editable_source: INSTAGRAM_HANDOFF_READINESS_QA_EDITABLE_SOURCE,
+      editable_source_sha256: INSTAGRAM_HANDOFF_READINESS_QA_EDITABLE_SOURCE_SHA256,
       logo_source: INSTAGRAM_HANDOFF_READINESS_QA_LOGO_SOURCE,
       logo_source_sha256: INSTAGRAM_HANDOFF_READINESS_QA_LOGO_SHA256,
       instagram_format: 'portrait_4_5',
@@ -45,6 +49,8 @@ export default function InstagramHandoffReadinessFixture() {
     sourceCommit,
     captureVersion: CAPTURE_VERSION,
     expectedAssetSha256: INSTAGRAM_HANDOFF_READINESS_QA_ASSET_SHA256,
+    expectedEditableSource: INSTAGRAM_HANDOFF_READINESS_QA_EDITABLE_SOURCE,
+    expectedEditableSourceSha256: INSTAGRAM_HANDOFF_READINESS_QA_EDITABLE_SOURCE_SHA256,
     expectedLogoSource: INSTAGRAM_HANDOFF_READINESS_QA_LOGO_SOURCE,
     expectedLogoSha256: INSTAGRAM_HANDOFF_READINESS_QA_LOGO_SHA256,
   })
@@ -86,6 +92,8 @@ export default function InstagramHandoffReadinessFixture() {
             <dt className="text-slate-400">Rights</dt><dd>cleared · locally authored fixture</dd>
             <dt className="text-slate-400">Capture version</dt><dd>{CAPTURE_VERSION}</dd>
             <dt className="text-slate-400">Asset hash</dt><dd className="break-all font-mono text-xs">{INSTAGRAM_HANDOFF_READINESS_QA_ASSET_SHA256}</dd>
+            <dt className="text-slate-400">Editable source</dt><dd className="break-all">{INSTAGRAM_HANDOFF_READINESS_QA_EDITABLE_SOURCE}</dd>
+            <dt className="text-slate-400">Source hash</dt><dd className="break-all font-mono text-xs">{INSTAGRAM_HANDOFF_READINESS_QA_EDITABLE_SOURCE_SHA256}</dd>
             <dt className="text-slate-400">Logo source</dt><dd className="break-all">{INSTAGRAM_HANDOFF_READINESS_QA_LOGO_SOURCE}</dd>
             <dt className="text-slate-400">Logo hash</dt><dd className="break-all font-mono text-xs">{INSTAGRAM_HANDOFF_READINESS_QA_LOGO_SHA256}</dd>
             <dt className="text-slate-400">Instagram format</dt><dd>portrait 4:5 · 1080 × 1350</dd>

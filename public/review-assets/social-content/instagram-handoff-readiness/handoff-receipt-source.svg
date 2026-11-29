@@ -41,31 +41,28 @@
     <text x="146" y="516" fill="#68ded4" font-size="27" font-weight="700" letter-spacing="4">HANDOFF RECEIPT</text>
     <path d="M 927 485 L 947 505 L 927 525" fill="none" stroke="#e6c36f" stroke-width="2" opacity="0.85"/>
 
-    <path d="M 168 580 V 975" fill="none" stroke="url(#spine)" stroke-width="5" stroke-linecap="round"/>
-    <circle cx="168" cy="607" r="12" fill="#0b293b" stroke="#61ddd2" stroke-width="5"/>
-    <circle cx="168" cy="735" r="12" fill="#0b293b" stroke="#61ddd2" stroke-width="5"/>
-    <circle cx="168" cy="880" r="33" fill="#0c2638" stroke="#e5c46b" stroke-width="5"/>
-    <circle cx="168" cy="880" r="18" fill="#e5c46b"/>
-    <path d="M 158 879 L 166 887 L 180 869" fill="none" stroke="#082338" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M 144 988 H 192 M 152 997 H 184" fill="none" stroke="#d8b35f" stroke-width="5" stroke-linecap="round"/>
+    <path d="M 168 580 V 1011" fill="none" stroke="url(#spine)" stroke-width="4" stroke-linecap="round"/>
+    <circle cx="168" cy="610" r="12" fill="#0b293b" stroke="#61ddd2" stroke-width="4"/>
+    <circle cx="168" cy="738" r="12" fill="#0b293b" stroke="#61ddd2" stroke-width="4"/>
+    <circle cx="168" cy="866" r="12" fill="#0b293b" stroke="#e5c46b" stroke-width="4"/>
+    <path d="M 159 991 V 986 A 9 9 0 0 1 177 986 V 991 M 156 991 H 180 V 1009 H 156 Z" fill="#0b293b" stroke="#61ddd2" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
 
-    <text x="226" y="584" fill="#67d9d2" font-size="27" font-weight="700" letter-spacing="2.4">WHAT CHANGED</text>
-    <text x="226" y="631" fill="#f3f4ef" font-size="39" font-weight="700">The draft moves to review.</text>
-    <path d="M 226 665 H 936" fill="none" stroke="#9bb0ac" stroke-width="1.5" opacity="0.37"/>
+    <text x="226" y="583" fill="#67d9d2" font-size="27" font-weight="700" letter-spacing="2.4">WHAT CHANGED</text>
+    <text x="226" y="630" fill="#f3f4ef" font-size="39" font-weight="700">The draft moves to review.</text>
+    <path d="M 226 668 H 936" fill="none" stroke="#9bb0ac" stroke-width="1.5" opacity="0.37"/>
 
-    <text x="226" y="713" fill="#67d9d2" font-size="27" font-weight="700" letter-spacing="2.4">WHO OWNS IT</text>
-    <text x="226" y="760" fill="#f3f4ef" font-size="39" font-weight="700">A reviewer is named.</text>
-    <path d="M 226 789 H 936" fill="none" stroke="#9bb0ac" stroke-width="1.5" opacity="0.37"/>
+    <text x="226" y="711" fill="#67d9d2" font-size="27" font-weight="700" letter-spacing="2.4">WHO OWNS IT</text>
+    <text x="226" y="758" fill="#f3f4ef" font-size="39" font-weight="700">A reviewer is named.</text>
+    <path d="M 226 796 H 936" fill="none" stroke="#9bb0ac" stroke-width="1.5" opacity="0.37"/>
 
-    <ellipse cx="649" cy="877" rx="320" ry="107" fill="url(#humanGlow)"/>
-    <path d="M 226 814 H 937" fill="none" stroke="#d2ae61" stroke-width="2" opacity="0.72"/>
-    <text x="226" y="854" fill="#eccb78" font-size="27" font-weight="700" letter-spacing="2.1">WHAT DECISION REMAINS</text>
-    <text x="226" y="912" fill="#ffffff" font-size="54" font-weight="700">HUMAN DECIDES</text>
-    <text x="229" y="954" fill="#a4ebe3" font-size="32">Approve or revise.</text>
-    <path d="M 226 976 H 937" fill="none" stroke="#d2ae61" stroke-width="2" opacity="0.72"/>
+    <ellipse cx="649" cy="864" rx="320" ry="86" fill="url(#humanGlow)"/>
+    <path d="M 205 805 H 938 V 924 H 205 Z" fill="none" stroke="#d2ae61" stroke-width="2" opacity="0.78"/>
+    <text x="226" y="839" fill="#eccb78" font-size="27" font-weight="700" letter-spacing="2.4">WHAT DECISION REMAINS</text>
+    <text x="226" y="886" fill="#f3f4ef" font-size="39" font-weight="700">A human decides.</text>
+    <path d="M 226 924 H 936" fill="none" stroke="#9bb0ac" stroke-width="1.5" opacity="0.37"/>
 
-    <text x="226" y="1018" fill="#67d9d2" font-size="27" font-weight="700" letter-spacing="2.2">WHAT STAYS LOCKED</text>
-    <text x="226" y="1068" fill="#f3f4ef" font-size="42" font-weight="700">Publishing stays closed.</text>
+    <text x="226" y="967" fill="#67d9d2" font-size="27" font-weight="700" letter-spacing="2.4">WHAT STAYS LOCKED</text>
+    <text x="226" y="1014" fill="#f3f4ef" font-size="39" font-weight="700">Publishing stays closed.</text>
 
     <path d="M 96 1169 H 982" fill="none" stroke="#c9a759" stroke-width="2" opacity="0.52"/>
     <text x="96" y="1234" fill="#d9b75e" font-size="27" font-weight="700" letter-spacing="4">AMADUTOWN / AGENTIFIED</text>

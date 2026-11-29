@@ -8,8 +8,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const source = path.join(root, 'public/review-assets/social-content/instagram-handoff-readiness/handoff-receipt-source.svg')
 const output = path.join(root, 'public/review-assets/social-content/instagram-handoff-readiness/handoff-receipt.png')
 const logoSource = path.join(root, 'public/amadutown-logo-upscaled.png')
-const logoWidth = 104
-const logoLeft = 862
+const logoWidth = 80
+const logoLeft = 892
 const logoTop = 1176
 
 const logoBytes = await readFile(logoSource)
@@ -23,6 +23,9 @@ const resizedMeta = await sharp(logo).metadata()
 const naturalHeight = Math.round(logoWidth * logoMeta.height / logoMeta.width)
 if (resizedMeta.width !== logoWidth || resizedMeta.height !== naturalHeight) {
   throw new Error('Logo aspect ratio changed during render.')
+}
+if (logoLeft + resizedMeta.width > 982 || logoTop + resizedMeta.height > 1276) {
+  throw new Error('Logo exceeds the footer safe area.')
 }
 
 const slide = await sharp(await readFile(source)).png().composite([{ input: logo, left: logoLeft, top: logoTop }]).png({ compressionLevel: 9 }).toBuffer()
