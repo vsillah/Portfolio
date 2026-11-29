@@ -363,7 +363,7 @@ describe('POST /api/admin/social-content/[id]/approve', () => {
     expect(mocks.publishesUpsert).not.toHaveBeenCalled()
   })
 
-  it('approves regular unscheduled content by creating publish records and triggering publish with admin auth', async () => {
+  it('approves copy for an Instagram target without scheduling or provider execution', async () => {
     mocks.queueSingle.mockResolvedValueOnce({
       data: {
         id: 'social-1',
@@ -408,6 +408,8 @@ describe('POST /api/admin/social-content/[id]/approve', () => {
     expect(response.status).toBe(200)
     const json = await response.json()
     expect(json.publish_triggered).toBe(false)
+    expect(json.item.status).toBe('approved')
+    expect(json.item.scheduled_for).toBeNull()
     expect(json.publishes).toEqual([
       { content_id: 'social-1', platform: 'linkedin', status: 'pending' },
       { content_id: 'social-1', platform: 'instagram', status: 'pending' },

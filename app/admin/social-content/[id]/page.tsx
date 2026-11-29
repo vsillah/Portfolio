@@ -90,6 +90,7 @@ import {
   hasReceiptBackedLinkedInVisualApproval,
   hasSocialContentVisualPrerequisites,
   isDurableCopyApprovedStatus,
+  lifecyclePrerequisiteFailure,
   validateSocialContentFinalCopyQuality,
 } from '@/lib/social-content-lifecycle'
 import { validatePractitionerContentQuality } from '@/lib/social-practitioner-content'
@@ -2033,12 +2034,8 @@ function SocialContentDetailPage() {
           showMsg('success', 'Copy approved. Review assets and the platform release gate next.')
         } else if (data.reference_work_item) {
           showMsg('success', 'Draft approved and reference handoff queued.')
-        } else if (scheduledFor) {
-          showMsg('success', 'Approved and scheduled!')
         } else {
-          showMsg('success', data.publish_triggered
-            ? 'Approved and publishing triggered!'
-            : 'Approved (publish not triggered — check configuration)')
+          showMsg('success', 'Copy approved. Review visuals and release evidence next.')
         }
         // Re-fetch to get latest publish statuses
         setTimeout(() => fetchItem(), 1500)
@@ -3284,6 +3281,7 @@ function SocialContentDetailPage() {
     || Boolean(asRecord(agentPilotCalibration?.approval_rejection))
   const copyQualityBlocksReview = !channelExperimentReview && copyHasPromptLeakage && !copyGateRejected
   const canApproveCurrentDraft = !item.copy_revision?.release_locked
+    && !scheduledFor
     && !isAcceleratedCampaignReview
     && canApproveAgentPilot
     && !copyHasBlockingAcronymIssues
@@ -3292,6 +3290,8 @@ function SocialContentDetailPage() {
     && !campaignJitBlocksApproval
   const approveBlockedTitle = videoPrivacyBlocked
     ? 'Video privacy review required before publish readiness'
+    : scheduledFor
+      ? 'A planned date is already attached. Review the current release gate before approving copy.'
     : isAcceleratedCampaignReview
       ? 'Campaign review is read-only while activation and external execution remain locked'
     : campaignJitBlocksApproval
@@ -3503,11 +3503,7 @@ function SocialContentDetailPage() {
   const carouselActionLabel = persistedVisualFormat === 'carousel'
     ? 'Rebuild App Screenshot Carousel'
     : 'Switch to App Screenshot Carousel'
-  const approveActionLabel = isDraftOnlyPilot
-    ? 'Approve Draft'
-    : scheduledFor
-      ? 'Approve & Schedule'
-      : 'Approve & Publish'
+  const approveActionLabel = isDraftOnlyPilot ? 'Approve Draft' : 'Approve copy'
   const copyGateRawState: GateState = copyQualityBlocksReview
     ? 'blocked'
     : isDurableCopyApprovedStatus(item.status)
@@ -3733,6 +3729,15 @@ function SocialContentDetailPage() {
       || Boolean(publish.platform_post_url)
       || Boolean(publish.published_at)
     )))
+  const acceleratedVisualEvidenceApproved = isAcceleratedVisualId(item.id)
+    && acceleratedVisualLifecycle?.content_id === item.id
+    && acceleratedVisualLifecycle.content_updated_at === item.updated_at
+    && acceleratedVisualLifecycle.approved === true
+    && !hasUnsavedCopyChanges
+  const platformSubmissionPrerequisiteFailure = lifecyclePrerequisiteFailure(
+    deriveSocialContentLifecycleProjection({ item, acceleratedVisualEvidenceApproved }),
+    'submit',
+  )
   const platformSubmissionPlan = buildPlatformOrchestrationPlan({
     item,
     targetPlatforms: platformSubmissionTargets,
@@ -3756,11 +3761,6 @@ function SocialContentDetailPage() {
       : platformNextStages.some((stage) => stage.state === 'available')
         ? 'in_review'
         : 'pending'
-  const acceleratedVisualEvidenceApproved = isAcceleratedVisualId(item.id)
-    && acceleratedVisualLifecycle?.content_id === item.id
-    && acceleratedVisualLifecycle.content_updated_at === item.updated_at
-    && acceleratedVisualLifecycle.approved === true
-    && !hasUnsavedCopyChanges
   const canonicalVisualPrerequisitesReady = hasSocialContentVisualPrerequisites(item, acceleratedVisualEvidenceApproved)
   const currentDeterministicVisualApproved = isSingleImageFormat
     && (hasDeterministicVisualContract || hasApprovedReviewContract)
@@ -7132,7 +7132,7 @@ function SocialContentDetailPage() {
           {/* Platform pills */}
           {!isDraftOnlyPilot && (
             <div>
-              <label className="block text-sm font-medium text-gray-400 mb-3">Publish to</label>
+              <label className="block text-sm font-medium text-gray-400 mb-3">Planned channels</label>
               <div className="flex flex-wrap gap-2">
                 {PLATFORMS.map((p) => {
                   const isActive = targetPlatforms.includes(p.value)
@@ -7164,7 +7164,7 @@ function SocialContentDetailPage() {
           {/* Schedule radio */}
           {!isDraftOnlyPilot && (
             <div>
-              <label className="block text-sm font-medium text-gray-400 mb-3">When</label>
+              <label className="block text-sm font-medium text-gray-400 mb-3">Planned date</label>
               <div className="space-y-3">
                 <label className="flex items-center gap-3 cursor-pointer">
                   <input
@@ -7175,7 +7175,7 @@ function SocialContentDetailPage() {
                     disabled={!isEditable}
                     className="text-green-500 focus:ring-green-500 bg-gray-800 border-gray-600"
                   />
-                  <span className="text-sm text-gray-300">Publish immediately after approval</span>
+                  <span className="text-sm text-gray-300">No planned date</span>
                 </label>
                 <label className="flex items-center gap-3 cursor-pointer">
                   <input
@@ -7191,7 +7191,7 @@ function SocialContentDetailPage() {
                     disabled={!isEditable}
                     className="text-amber-500 focus:ring-amber-500 bg-gray-800 border-gray-600"
                   />
-                  <span className="text-sm text-gray-300">Schedule for later</span>
+                  <span className="text-sm text-gray-300">Set a planned date</span>
                 </label>
                 <AnimatePresence>
                   {scheduledFor && (
@@ -7229,6 +7229,8 @@ function SocialContentDetailPage() {
 
           {/* Action buttons */}
           {isEditable && !mobileDecisionMode && (
+            <div className="space-y-2">
+            <p className="text-xs text-gray-400">Copy approval advances this draft to visual review. The planned date is a review deadline; release requires separate approval.</p>
             <div className="flex flex-col gap-2 border-t border-gray-700 pt-4 sm:flex-row sm:items-center sm:justify-end">
               {copyReviewCanDecide && (
                 <button
@@ -7255,6 +7257,7 @@ function SocialContentDetailPage() {
                 {approving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
                 {approveActionLabel}
               </button>
+            </div>
             </div>
           )}
 
@@ -7326,7 +7329,7 @@ function SocialContentDetailPage() {
                   const firstIncomplete = platformPlan.stages.find(stage => stage.state !== 'complete')
                   const recoveryStep: ApprovalStep | null = firstIncomplete?.key === 'human_approval' ? 'copy' : firstIncomplete?.key === 'asset_readiness' ? 'visuals' : firstIncomplete?.key === 'platform_draft_handoff' ? 'draft' : null
                   const releaseState = socialReleaseReview(item, platformPlan.platform)
-                  const releaseLocked = publishing || releaseEvidenceUnavailable || releaseState.locked
+                  const releaseLocked = publishing || releaseEvidenceUnavailable || releaseState.locked || Boolean(platformSubmissionPrerequisiteFailure)
                   const canSubmitPlatform = !releaseLocked && !releaseState.continuation && automaticStage?.state === 'available'
                   const continuationReady = releaseState.continuation && platformPlan.stages.filter(stage => !['final_submission_gate','automatic_submission'].includes(stage.key)).every(stage => stage.state === 'complete')
                   const canApproveFinalSubmission = !releaseLocked && (continuationReady || (!releaseState.continuation && finalGateStage?.state === 'pending'))
@@ -7488,7 +7491,9 @@ function SocialContentDetailPage() {
                   ) : null}
 
                   <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                    <p className="text-xs leading-5 text-gray-400">{releaseLocked ? releaseState.label || releaseNotice || 'Refresh release evidence before continuing.' : platformPlan.nextAction}</p>
+                    <p className="text-xs leading-5 text-gray-400">{platformSubmissionPrerequisiteFailure
+                      ? `${platformSubmissionPrerequisiteFailure.blockers[0]} ${platformSubmissionPrerequisiteFailure.recovery_action}`
+                      : releaseLocked ? releaseState.label || releaseNotice || 'Refresh release evidence before continuing.' : platformPlan.nextAction}</p>
                     {canApproveFinalSubmission ? (
                       <button
                         type="button"
@@ -8174,7 +8179,7 @@ function SocialContentDetailPage() {
               className="bg-gray-900 border border-gray-700 rounded-xl p-6 max-w-md w-full shadow-2xl"
             >
               <h3 className="text-lg font-semibold text-gray-200 mb-4">
-                {isDraftOnlyPilot ? 'Confirm Draft Approval' : 'Confirm Publishing'}
+                {isDraftOnlyPilot ? 'Confirm Draft Approval' : 'Confirm copy approval'}
               </h3>
 
               <div className="space-y-3 mb-6">
@@ -8188,15 +8193,15 @@ function SocialContentDetailPage() {
                 {!isDraftOnlyPilot && (
                   <>
                     <div className="flex items-center justify-between text-sm">
-                      <span className="text-gray-400">Platforms</span>
+                      <span className="text-gray-400">Planned channels</span>
                       <span className="text-gray-200">{enabledPlatformLabels}</span>
                     </div>
                     <div className="flex items-center justify-between text-sm">
-                      <span className="text-gray-400">Schedule</span>
+                      <span className="text-gray-400">Planned date</span>
                       <span className="text-gray-200">
                         {scheduledFor
                           ? new Date(scheduledFor).toLocaleString()
-                          : 'Immediately (now)'}
+                          : 'None selected'}
                       </span>
                     </div>
                   </>
@@ -8211,7 +8216,7 @@ function SocialContentDetailPage() {
               <p className="text-xs text-gray-500 mb-6">
                 {isDraftOnlyPilot
                   ? 'Any unsaved changes will be saved before approval. Publishing, scheduling, provider generation, and external sends remain blocked.'
-                  : 'Any unsaved changes will be saved before publishing.'}
+                  : 'Any unsaved changes will be saved before copy approval. Visual review and release remain separate.'}
               </p>
 
               <div className="flex items-center justify-end gap-3">

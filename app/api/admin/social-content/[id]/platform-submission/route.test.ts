@@ -199,6 +199,25 @@ describe('POST /api/admin/social-content/[id]/platform-submission', () => {
     expect(fetchSpy).not.toHaveBeenCalled()
   })
 
+  it('rejects a direct Instagram final-gate request while visual review is pending', async () => {
+    const { publishUpsert, queueUpdate } = installSupabase({
+      item: {
+        id: 'social-1', status: 'approved', platform: 'instagram', target_platforms: ['instagram'],
+        post_text: 'A synthetic caption.', image_url: null,
+        rag_context: { source_packet_path: 'synthetic/source-packet', platform: 'instagram', approval_boundary: 'human gated' },
+      },
+      publishes: [{ platform: 'instagram', status: 'pending', platform_post_url: null }],
+      configs: [],
+    })
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 200 }))
+    const response = await POST(request({ platforms: ['instagram'], submit_after_approval: true }), { params: { id: 'social-1' } })
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ missing_prerequisite: 'visuals', lifecycle_step: 'submit' })
+    expect(queueUpdate).not.toHaveBeenCalled()
+    expect(publishUpsert).not.toHaveBeenCalled()
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
   it('records final approval and triggers automatic submission for the selected TikTok target', async () => {
     const { publishUpsert, queueUpdate } = installSupabase({
       item: {
