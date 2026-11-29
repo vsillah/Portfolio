@@ -401,7 +401,7 @@ Return a valid JSON array of slide objects. Each object must have a "type" field
 
 export type CarouselSlideType = 'cover' | 'hook' | 'principle' | 'quote' | 'cta' | 'screenshot'
 
-export type ContentFormat = 'single_image' | 'carousel'
+export type ContentFormat = 'single_image' | 'carousel' | 'text_only'
 
 export interface CarouselSlide {
   type: CarouselSlideType

@@ -38,6 +38,7 @@ export function isAcceleratedCampaignReviewItem(item: { id: string; rag_context?
 export function projectAcceleratedCampaignReview(item: {
   id: string
   status: string
+  content_format?: string | null
   post_text: string
   cta_url?: string | null
   updated_at?: string
@@ -54,6 +55,7 @@ export function projectAcceleratedCampaignReview(item: {
   const manifest = text(binding.source_manifest_sha256)
   const assetBound = calendar?.calendar_item_id === expected.calendarId
     && calendar?.social_content_id === item.id
+    && item.content_format === expected.kind
     && binding.kind === expected.kind
     && (binding.primary_asset ?? null) === expected.source
     && Boolean(manifest)
@@ -78,7 +80,7 @@ export function projectAcceleratedCampaignReview(item: {
     { label: 'Privacy', passed: checks.privacy === 'pass' },
     { label: 'Originality', passed: checks.originality === 'pass' },
     { label: 'CTA', passed: Boolean(text(item.cta_url)) && text(item.cta_url) === text(metadata.primary_cta_url) },
-    { label: 'Approved visual', passed: assetBound },
+    { label: expected.kind === 'text_only' ? 'Approved text-only format' : 'Approved visual', passed: assetBound },
   ]
   return {
     kind: expected.kind,

@@ -199,6 +199,74 @@ describe('social-content-calendar-handoff', () => {
     })
   })
 
+  it('preserves an authoritative text-only X binding with every external action closed', async () => {
+    const item = baseCalendarItem({ channel: 'x', metadata: { visual_asset_binding: { kind: 'text_only', primary_asset: null } } })
+    mockReadCalendarItem(item)
+    mockExistingDraftLookup(null)
+    const draftInsert = mockDraftInsert()
+    mockCalendarUpdate({ ...item, authorization_status: 'authorized', social_content_id: 'social-draft-1' })
+
+    await authorizeCalendarDraftHandoff('calendar-1', auth)
+
+    expect(draftInsert.insert).toHaveBeenCalledWith(expect.objectContaining({
+      platform: 'x',
+      status: 'draft',
+      content_format: 'text_only',
+      image_prompt: null,
+      scheduled_for: null,
+      rag_context: expect.objectContaining({
+        external_execution_enabled: false,
+        platform_submission_orchestration: expect.objectContaining({
+          sideEffectsUntilFinalGate: {
+            providerGeneration: false,
+            upload: false,
+            externalSchedule: false,
+            publish: false,
+            externalPost: false,
+          },
+        }),
+      }),
+    }))
+    expect(mocks.createAgentWorkItem).toHaveBeenCalledWith(expect.objectContaining({
+      metadata: expect.objectContaining({
+        external_execution_enabled: false,
+        side_effects: expect.objectContaining({
+          provider_generation: false,
+          upload: false,
+          external_schedule: false,
+          publish: false,
+          external_post: false,
+        }),
+      }),
+    }))
+  })
+
+  it.each(['single_image', 'carousel'] as const)('preserves an authoritative %s calendar format', async (kind) => {
+    const item = baseCalendarItem({ metadata: { visual_asset_binding: { kind, primary_asset: 'approved-asset.png' } } })
+    mockReadCalendarItem(item)
+    mockExistingDraftLookup(null)
+    const draftInsert = mockDraftInsert()
+    mockCalendarUpdate({ ...item, authorization_status: 'authorized', social_content_id: 'social-draft-1' })
+
+    await authorizeCalendarDraftHandoff('calendar-1', auth)
+
+    expect(draftInsert.insert).toHaveBeenCalledWith(expect.objectContaining({ content_format: kind }))
+  })
+
+  it.each([
+    { kind: 'text_only', primary_asset: 'unapproved.png' },
+    { kind: 'video', primary_asset: null },
+    { kind: 'text-only', primary_asset: null },
+  ])('rejects an invalid authoritative binding without creating a draft', async (visual_asset_binding) => {
+    const item = baseCalendarItem({ channel: 'x', metadata: { visual_asset_binding } })
+    mockReadCalendarItem(item)
+    mockExistingDraftLookup(null)
+
+    await expect(authorizeCalendarDraftHandoff('calendar-1', auth)).rejects.toThrow('unsupported format or asset')
+    expect(mocks.from).toHaveBeenCalledTimes(2)
+    expect(mocks.createAgentWorkItem).not.toHaveBeenCalled()
+  })
+
   it('reuses an existing LinkedIn draft instead of inserting a duplicate', async () => {
     const item = baseCalendarItem()
     mockReadCalendarItem(item)
