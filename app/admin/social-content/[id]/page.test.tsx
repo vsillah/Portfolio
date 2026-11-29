@@ -243,6 +243,7 @@ describe('SocialContentDetailRoute visual production review', () => {
     const action = await screen.findByRole('button', { name: 'Approve copy' })
     expect(action).toBeDisabled()
     expect(action).toHaveAttribute('title', 'A planned date is already attached. Review the current release gate before approving copy.')
+    expect(screen.getByRole('status')).toHaveTextContent('A planned date is already attached. Review the current release gate before approving copy.')
   })
 
   it('keeps final Instagram submission closed while canonical visual approval is pending', async () => {

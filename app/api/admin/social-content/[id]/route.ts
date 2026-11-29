@@ -74,6 +74,7 @@ import { projectSocialCalendarPreparation } from '@/lib/social-calendar-preparat
 import { isAcceleratedCampaignReviewItem } from '@/lib/social-accelerated-campaign-review'
 import { hasApprovedAcceleratedVisualLifecycleEvidence, isAcceleratedActivationId, isAcceleratedCampaignRecordId } from '@/lib/accelerated-campaign-activation'
 import { SOCIAL_LIFECYCLE_RECONCILIATION_QA_FIXTURE, SOCIAL_LIFECYCLE_RECONCILIATION_QA_ID, socialLifecycleReconciliationQaFixture } from '@/lib/social-lifecycle-reconciliation-qa-fixture'
+import { INSTAGRAM_COPY_GATE_QA_FIXTURE, INSTAGRAM_COPY_GATE_QA_ID, instagramCopyGateQaFixture, type InstagramCopyGateQaState } from '@/lib/social-instagram-copy-gate-qa-fixture'
 import {
   FACEBOOK_COMMENT_REFRESH_QA_FIXTURE,
   FACEBOOK_COMMENT_REFRESH_QA_ID,
@@ -151,6 +152,13 @@ export async function GET(
   { params }: { params: { id: string } }
 ) {
   try {
+    if (process.env.NODE_ENV !== 'production'
+      && params.id === INSTAGRAM_COPY_GATE_QA_ID
+      && request.nextUrl.searchParams.get('qa_fixture') === INSTAGRAM_COPY_GATE_QA_FIXTURE) {
+      const requested = request.nextUrl.searchParams.get('qa_state')
+      const state: InstagramCopyGateQaState = requested === 'date_blocked' || requested === 'visual_pending' || requested === 'eligible' ? requested : 'copy_ready'
+      return NextResponse.json({ item: instagramCopyGateQaFixture(state), fixture: true, fixture_state: state })
+    }
     if (process.env.NODE_ENV !== 'production'
       && params.id === FACEBOOK_COMMENT_REFRESH_QA_ID
       && request.nextUrl.searchParams.get('qa_fixture') === FACEBOOK_COMMENT_REFRESH_QA_FIXTURE) {

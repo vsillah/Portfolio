@@ -44,6 +44,7 @@ import {
 import { LinkedInReviewSurface, ReviewedVideoPlayer } from '@/components/admin/SocialVideoReview'
 import InstagramHandoffReadinessFixture from '@/components/admin/InstagramHandoffReadinessFixture'
 import { isInstagramHandoffReadinessFixture } from '@/lib/instagram-handoff-readiness-fixture'
+import { INSTAGRAM_COPY_GATE_QA_FIXTURE, INSTAGRAM_COPY_GATE_QA_ID } from '@/lib/social-instagram-copy-gate-qa-fixture'
 import { isInstagramCarouselCaptureLocked, projectInstagramCarouselPreflight } from '@/lib/instagram-carousel-preflight'
 import { socialContentReviewProjection } from '@/lib/social-content-review-projection'
 import ProtectedRoute from '@/components/ProtectedRoute'
@@ -803,6 +804,9 @@ function SocialContentDetailPage() {
   const readOnlySocialVisualBacklogQaFixture = process.env.NODE_ENV !== 'production'
     && id === SOCIAL_VISUAL_BACKLOG_QA_ID
     && searchParams.get('qa_fixture') === SOCIAL_VISUAL_BACKLOG_QA_FIXTURE
+  const readOnlyInstagramCopyGateQaFixture = process.env.NODE_ENV !== 'production'
+    && id === INSTAGRAM_COPY_GATE_QA_ID
+    && searchParams.get('qa_fixture') === INSTAGRAM_COPY_GATE_QA_FIXTURE
   const channelNativeQaFixture = searchParams.get('qa_fixture') === 'channel_native_video_v2'
   const readOnlyLocalChannelVideoQaFixture = process.env.NODE_ENV !== 'production' && channelNativeQaFixture
   const channelExperimentQaFixture = searchParams.get('qa_fixture') === CHANNEL_EXPERIMENT_SOCIAL_DETAIL_FIXTURE
@@ -927,7 +931,7 @@ function SocialContentDetailPage() {
   const fetchTopicBacklog = useCallback(async () => {
     setLoadingTopicBacklog(true)
     try {
-      if (id === TOPIC_SOURCE_COVERAGE_QA_ID || id === DETERMINISTIC_VISUAL_BINDING_QA_ID || id === DARK_CASTLE_VISUAL_QA_ID || readOnlyYouTubeQaFixture) {
+      if (id === TOPIC_SOURCE_COVERAGE_QA_ID || id === DETERMINISTIC_VISUAL_BINDING_QA_ID || id === DARK_CASTLE_VISUAL_QA_ID || readOnlyYouTubeQaFixture || readOnlyInstagramCopyGateQaFixture) {
         setTopicBacklogItems([])
         setTopicBacklogUnavailable(false)
         setTopicBacklogCoverageReport(null)
@@ -949,7 +953,7 @@ function SocialContentDetailPage() {
     } finally {
       setLoadingTopicBacklog(false)
     }
-  }, [id, readOnlyYouTubeQaFixture])
+  }, [id, readOnlyInstagramCopyGateQaFixture, readOnlyYouTubeQaFixture])
 
   const fetchCalibrationLibrary = useCallback(async () => {
     setLoadingCalibrationLibrary(true)
@@ -977,6 +981,17 @@ function SocialContentDetailPage() {
 
   const fetchPlatformConfigs = useCallback(async () => {
     try {
+      if (readOnlyInstagramCopyGateQaFixture) {
+        setPlatformConfigs([{ id: 'synthetic-instagram-config', platform: 'instagram', is_active: true,
+          credentials_configured: true,
+          credentials: { access_token: 'synthetic-no-provider', ig_user_id: 'synthetic-no-account' },
+          credential_presence: { access_token: true, linkedin_author: false, instagram_account: true,
+            instagram_professional_account: true, instagram_meta_page_linked: true, instagram_app_review: true,
+            facebook_page_access_token: false, facebook_page: false },
+          settings: { instagram_account_type: 'business', meta_page_linked: true, app_review_permissions_confirmed: true },
+          created_at: '2026-11-29T00:00:00.000Z', updated_at: '2026-11-29T00:00:00.000Z' }])
+        return
+      }
       if (id === DETERMINISTIC_VISUAL_BINDING_QA_ID || id === DARK_CASTLE_VISUAL_QA_ID || readOnlyYouTubeQaFixture) {
         setPlatformConfigs([])
         return
@@ -994,7 +1009,7 @@ function SocialContentDetailPage() {
     } catch (err) {
       console.error('Failed to fetch social platform config:', err)
     }
-  }, [id, readOnlyYouTubeQaFixture])
+  }, [id, readOnlyInstagramCopyGateQaFixture, readOnlyYouTubeQaFixture])
 
   const fetchReviewQueue = useCallback(async (currentItem: SocialContentItem) => {
     const currentGroupKey = getReviewQueueGroupKey(currentItem)
@@ -1084,10 +1099,12 @@ function SocialContentDetailPage() {
       setLoadError(null)
     }
     try {
-      const usesReadOnlyFixture = lifecycleReconciliationQaFixture || facebookCommentRefreshQaFixture || youtubeDescriptionCompletionQaFixture || readOnlyLocalChannelVideoQaFixture || socialCampaignReviewQaFixture || readOnlyDarkCastleProductionRecoveryQaFixture || readOnlyLinkedInFailureQaFixture || readOnlySocialVisualBacklogQaFixture || id === DARK_CASTLE_VISUAL_QA_ID
+      const usesReadOnlyFixture = lifecycleReconciliationQaFixture || facebookCommentRefreshQaFixture || youtubeDescriptionCompletionQaFixture || readOnlyLocalChannelVideoQaFixture || socialCampaignReviewQaFixture || readOnlyDarkCastleProductionRecoveryQaFixture || readOnlyLinkedInFailureQaFixture || readOnlySocialVisualBacklogQaFixture || readOnlyInstagramCopyGateQaFixture || id === DARK_CASTLE_VISUAL_QA_ID
 
       const detailQuery = lifecycleReconciliationQaFixture
         ? '?qa_fixture=social_lifecycle_reconciliation_v1'
+        : readOnlyInstagramCopyGateQaFixture
+        ? `?qa_fixture=${INSTAGRAM_COPY_GATE_QA_FIXTURE}&qa_state=${searchParams.get('qa_state') || 'copy_ready'}`
         : facebookCommentRefreshQaFixture
         ? `?qa_fixture=${FACEBOOK_COMMENT_REFRESH_QA_FIXTURE}`
         : readOnlySocialVisualBacklogQaFixture
@@ -1194,7 +1211,7 @@ function SocialContentDetailPage() {
     } finally {
       if (!options.silent) setLoading(false)
     }
-  }, [channelExperimentQaFixture, channelNativeQaFixture, deterministicVisualQaState, facebookCommentRefreshQaFixture, fetchCommentInboxItems, fetchReviewQueue, id, lifecycleReconciliationQaFixture, packagingQaState, readOnlyDarkCastleProductionRecoveryQaFixture, readOnlySocialVisualBacklogQaFixture, readOnlyLocalChannelVideoQaFixture, socialCampaignReviewQaFixture, stageReviewQaState, videoPackageQaState, youtubeDescriptionCompletionQaFixture])
+  }, [channelExperimentQaFixture, channelNativeQaFixture, deterministicVisualQaState, facebookCommentRefreshQaFixture, fetchCommentInboxItems, fetchReviewQueue, id, lifecycleReconciliationQaFixture, packagingQaState, readOnlyDarkCastleProductionRecoveryQaFixture, readOnlyInstagramCopyGateQaFixture, readOnlySocialVisualBacklogQaFixture, readOnlyLocalChannelVideoQaFixture, socialCampaignReviewQaFixture, stageReviewQaState, videoPackageQaState, youtubeDescriptionCompletionQaFixture])
 
   useEffect(() => {
     fetchItem()
@@ -7044,7 +7061,7 @@ function SocialContentDetailPage() {
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
             <h2 className="text-lg font-semibold text-gray-200 flex items-center gap-2">
               <Send className="w-5 h-5 text-green-400" />
-              {isDraftOnlyPilot ? 'Draft Approval Gate' : receiptBackedLinkedInReview ? 'Internal LinkedIn Handoff' : 'Where & When'}
+              {isDraftOnlyPilot ? 'Draft Approval Gate' : receiptBackedLinkedInReview ? 'Internal LinkedIn Handoff' : 'Copy approval & planning'}
             </h2>
             {showsLinkedInDraftHandoff && (
               <span className={`inline-flex w-fit rounded-full border px-2 py-0.5 text-[10px] font-semibold ${GATE_STATE_CONFIG[linkedinDraftGateState].className}`}>
@@ -7231,6 +7248,7 @@ function SocialContentDetailPage() {
           {isEditable && !mobileDecisionMode && (
             <div className="space-y-2">
             <p className="text-xs text-gray-400">Copy approval advances this draft to visual review. The planned date is a review deadline; release requires separate approval.</p>
+            {!canApproveCurrentDraft && approveBlockedTitle && <p role="status" className="text-xs text-amber-200">{approveBlockedTitle}</p>}
             <div className="flex flex-col gap-2 border-t border-gray-700 pt-4 sm:flex-row sm:items-center sm:justify-end">
               {copyReviewCanDecide && (
                 <button
@@ -7329,7 +7347,8 @@ function SocialContentDetailPage() {
                   const firstIncomplete = platformPlan.stages.find(stage => stage.state !== 'complete')
                   const recoveryStep: ApprovalStep | null = firstIncomplete?.key === 'human_approval' ? 'copy' : firstIncomplete?.key === 'asset_readiness' ? 'visuals' : firstIncomplete?.key === 'platform_draft_handoff' ? 'draft' : null
                   const releaseState = socialReleaseReview(item, platformPlan.platform)
-                  const releaseLocked = publishing || releaseEvidenceUnavailable || releaseState.locked || Boolean(platformSubmissionPrerequisiteFailure)
+                  const instagramPrerequisiteFailure = platformPlan.platform === 'instagram' ? platformSubmissionPrerequisiteFailure : null
+                  const releaseLocked = publishing || releaseEvidenceUnavailable || releaseState.locked || Boolean(instagramPrerequisiteFailure)
                   const canSubmitPlatform = !releaseLocked && !releaseState.continuation && automaticStage?.state === 'available'
                   const continuationReady = releaseState.continuation && platformPlan.stages.filter(stage => !['final_submission_gate','automatic_submission'].includes(stage.key)).every(stage => stage.state === 'complete')
                   const canApproveFinalSubmission = !releaseLocked && (continuationReady || (!releaseState.continuation && finalGateStage?.state === 'pending'))
@@ -7491,8 +7510,8 @@ function SocialContentDetailPage() {
                   ) : null}
 
                   <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                    <p className="text-xs leading-5 text-gray-400">{platformSubmissionPrerequisiteFailure
-                      ? `${platformSubmissionPrerequisiteFailure.blockers[0]} ${platformSubmissionPrerequisiteFailure.recovery_action}`
+                    <p className="text-xs leading-5 text-gray-400">{instagramPrerequisiteFailure
+                      ? `${instagramPrerequisiteFailure.blockers[0]} ${instagramPrerequisiteFailure.recovery_action}`
                       : releaseLocked ? releaseState.label || releaseNotice || 'Refresh release evidence before continuing.' : platformPlan.nextAction}</p>
                     {canApproveFinalSubmission ? (
                       <button
@@ -8275,7 +8294,8 @@ function SocialContentDetailAccessGate() {
       || id === '563d3ee1-e5b9-41bb-89f3-9273ea017272' && searchParams.get('qa_fixture') === 'social_lifecycle_reconciliation_v1'
       || id === SOCIAL_CAMPAIGN_REVIEW_IDS.darkCastleLinkedIn && searchParams.get('qa_fixture') === 'linkedin_failure_recovery_v1'
       || id === DARK_CASTLE_SOCIAL_CONTENT_ID && searchParams.get('qa_fixture') === DARK_CASTLE_PRODUCTION_RECOVERY_QA_FIXTURE
-      || id === SOCIAL_VISUAL_BACKLOG_QA_ID && searchParams.get('qa_fixture') === SOCIAL_VISUAL_BACKLOG_QA_FIXTURE)
+      || id === SOCIAL_VISUAL_BACKLOG_QA_ID && searchParams.get('qa_fixture') === SOCIAL_VISUAL_BACKLOG_QA_FIXTURE
+      || id === INSTAGRAM_COPY_GATE_QA_ID && searchParams.get('qa_fixture') === INSTAGRAM_COPY_GATE_QA_FIXTURE)
 
   if (readOnlyQaFixture) return <SocialContentDetailPage />
 
