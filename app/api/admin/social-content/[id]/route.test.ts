@@ -24,6 +24,7 @@ vi.mock('@/lib/supabase', () => ({
 
 import { GET, PUT } from './route'
 import { socialCopyVersion, withSocialCopyRevision } from '@/lib/social-copy-revision'
+import { INSTAGRAM_COPY_GATE_QA_FIXTURE, INSTAGRAM_COPY_GATE_QA_ID } from '@/lib/social-instagram-copy-gate-qa-fixture'
 import {
   CHANNEL_EXPERIMENT_LINKEDIN_RECORD_IDS,
   CHANNEL_EXPERIMENT_YOUTUBE_RECORD_IDS,
@@ -44,6 +45,22 @@ function fixtureRequest(body: unknown) {
     body: JSON.stringify(body),
   })
 }
+
+describe('GET /api/admin/social-content/[id] Instagram copy gate fixture', () => {
+  it.each(['copy_ready', 'date_blocked', 'visual_pending', 'eligible'] as const)('serves read-only %s without shared data access', async state => {
+    vi.clearAllMocks()
+    const response = await GET(new NextRequest(
+      `http://localhost/api/admin/social-content/${INSTAGRAM_COPY_GATE_QA_ID}?qa_fixture=${INSTAGRAM_COPY_GATE_QA_FIXTURE}&qa_state=${state}`,
+    ), { params: { id: INSTAGRAM_COPY_GATE_QA_ID } })
+    const body = await response.json()
+    expect(response.status).toBe(200)
+    expect(body).toMatchObject({ fixture: true, fixture_state: state,
+      item: { id: INSTAGRAM_COPY_GATE_QA_ID, platform: 'instagram', target_platforms: ['instagram'],
+        rag_context: { qa_fixture: { read_only: true } } } })
+    expect(mocks.from).not.toHaveBeenCalled()
+    expect(mocks.verifyAdmin).not.toHaveBeenCalled()
+  })
+})
 
 describe('GET /api/admin/social-content/[id] practitioner QA fixture', () => {
   it('selects a bounded script-size state without reading shared data', async () => {

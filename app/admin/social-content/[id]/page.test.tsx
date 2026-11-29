@@ -212,6 +212,52 @@ describe('SocialContentDetailRoute visual production review', () => {
     return render(<SocialContentDetailRoute />)
   }
 
+  it('presents Instagram draft approval as copy review while visuals remain pending', async () => {
+    const current = { ...baseItem, platform: 'instagram', target_platforms: ['instagram'], status: 'draft',
+      scheduled_for: null, image_url: null, publishes: [],
+      rag_context: { source_packet_path: 'synthetic/source-packet', platform: 'instagram', approval_boundary: 'human gated' } }
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => ({ ok: true,
+      json: async () => String(input) === '/api/admin/social-content/social-1' ? { item: current } : { items: [], configs: [] },
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+    renderAtStep('draft')
+    const action = await screen.findByRole('button', { name: 'Approve copy' })
+    expect(action).toBeEnabled()
+    expect(screen.getByText(/Copy approval advances this draft to visual review/)).toBeVisible()
+    expect(screen.queryByRole('button', { name: /Approve & (Schedule|Publish)/ })).not.toBeInTheDocument()
+    fireEvent.click(action)
+    expect(screen.getByRole('heading', { name: 'Confirm copy approval' })).toBeInTheDocument()
+    expect(screen.getByText(/Visual review and release remain separate/)).toBeInTheDocument()
+    expect(screen.queryByText('Confirm Publishing')).not.toBeInTheDocument()
+    expect(fetchMock.mock.calls.every(([, init]) => !init || !init.method || init.method === 'GET')).toBe(true)
+  })
+
+  it('disables legacy copy approval when the draft already has a planned date', async () => {
+    const current = { ...baseItem, platform: 'instagram', target_platforms: ['instagram'], status: 'draft',
+      scheduled_for: '2099-08-15T13:00:00.000Z', image_url: null, publishes: [],
+      rag_context: { source_packet_path: 'synthetic/source-packet', platform: 'instagram', approval_boundary: 'human gated' } }
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => ({ ok: true,
+      json: async () => String(input) === '/api/admin/social-content/social-1' ? { item: current } : { items: [], configs: [] },
+    })))
+    renderAtStep('draft')
+    const action = await screen.findByRole('button', { name: 'Approve copy' })
+    expect(action).toBeDisabled()
+    expect(action).toHaveAttribute('title', 'A planned date is already attached. Review the current release gate before approving copy.')
+    expect(screen.getByRole('status')).toHaveTextContent('A planned date is already attached. Review the current release gate before approving copy.')
+  })
+
+  it('keeps final Instagram submission closed while canonical visual approval is pending', async () => {
+    const current = { ...baseItem, platform: 'instagram', target_platforms: ['instagram'], status: 'approved',
+      image_url: null, publishes: [{ id: 'synthetic-pending', platform: 'instagram', status: 'pending' }],
+      rag_context: { source_packet_path: 'synthetic/source-packet', platform: 'instagram', approval_boundary: 'human gated' } }
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => ({ ok: true,
+      json: async () => String(input) === '/api/admin/social-content/social-1' ? { item: current } : { items: [], configs: [] },
+    })))
+    renderAtStep('submit')
+    expect(await screen.findByText(/Submit requires Amina Visuals approval first/)).toBeVisible()
+    expect(screen.queryByRole('button', { name: /Approve & submit|Submit to Instagram/ })).not.toBeInTheDocument()
+  })
+
   it.each(ACCELERATED_VISUAL_IDS)('shows approved visual, draft, and submit gates for the exact scheduled record %s', async id => {
     mocks.id = id
     const expected = ACCELERATED_ACTIVATION_ITEMS[id]
@@ -2468,6 +2514,14 @@ describe('SocialContentDetailRoute visual production review', () => {
       image_url: 'https://cdn.example.com/instagram.png',
       rag_context: {
         source: 'agentified_calendar',
+        source_packet_path: 'synthetic/source-packet',
+        platform: 'instagram',
+        approval_boundary: 'human gated',
+        section_gate_reviews: {
+          visual_assets: { status: 'approved' },
+          asset_packet: { status: 'approved' },
+          privacy: { status: 'approved' },
+        },
       },
       publishes: [
         { platform: 'instagram', status: 'pending', platform_post_url: null },
@@ -2523,6 +2577,14 @@ describe('SocialContentDetailRoute visual production review', () => {
       image_url: 'https://cdn.example.com/instagram.png',
       rag_context: {
         source: 'agentified_calendar',
+        source_packet_path: 'synthetic/source-packet',
+        platform: 'instagram',
+        approval_boundary: 'human gated',
+        section_gate_reviews: {
+          visual_assets: { status: 'approved' },
+          asset_packet: { status: 'approved' },
+          privacy: { status: 'approved' },
+        },
       },
       publishes: [
         { platform: 'instagram', status: 'pending', platform_post_url: null },
