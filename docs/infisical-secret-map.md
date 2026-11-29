@@ -45,6 +45,14 @@ Do not rotate only one side of a coupled staging secret. Update Infisical, Verce
 
 ## Operator Checks
 
+For the agentified outline loop, select the intended environment explicitly:
+
+```bash
+./agentified/scripts/run-fable5-outline-loop-with-infisical.sh dev
+```
+
+The launcher binds project ID, `/portfolio`, and the selected environment to the checked-in inventory; it strips inherited `ANTHROPIC_API_KEY` and `OP_*` variables before Infisical injection and fails if the injected reference is missing. It writes no secret file. Do not run the loop until the approved identity, reference presence, and provider-execution scope are confirmed.
+
 Use these commands for key-name and access validation. They must not print values.
 
 ```bash
