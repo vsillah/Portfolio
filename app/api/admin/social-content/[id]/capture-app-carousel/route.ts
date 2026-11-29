@@ -219,6 +219,10 @@ export async function POST(
     return NextResponse.json({ error: 'Content not found' }, { status: 404 })
   }
 
+  if (row.platform === 'instagram' || (Array.isArray(row.target_platforms) && row.target_platforms.includes('instagram'))) {
+    return NextResponse.json({ error: 'Instagram carousel capture is locked. Complete review-only evidence preflight before a separately approved capture workflow.' }, { status: 409 })
+  }
+
   try {
     assertSocialQueueWritable(row)
     await assertSocialQueuePublicationClear(supabaseAdmin, row.id)

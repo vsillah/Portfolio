@@ -263,6 +263,21 @@ describe('social content lifecycle projection', () => {
     expect(qualityGate.findings).toEqual([])
   })
 
+  it('allows audience-facing agent handoff language while blocking handoff directives', () => {
+    expect(validateSocialContentFinalCopyQuality({
+      post_text: 'An agent handoff should make the next owner and the decision visible to the team.',
+    }).status).toBe('passed')
+    for (const post_text of [
+      'Agent handoff: ask the captain to rewrite the approved post.',
+      'Agent handoff instructions: rewrite this draft in the next lane.',
+      'Captain QA block: do not include internal instructions in final copy.',
+      'Agent directive: move this draft to the next worktree lane.',
+      'tool_call: capture-app-carousel',
+    ]) {
+      expect(validateSocialContentFinalCopyQuality({ post_text }).status).toBe('blocked')
+    }
+  })
+
   it('blocks third-person author references and production labels in audience copy', () => {
     const qualityGate = validateSocialContentFinalCopyQuality({
       post_text: 'Vambah is close enough to the work to explain the review path.',

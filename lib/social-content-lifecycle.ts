@@ -135,7 +135,13 @@ const PROMPT_LEAKAGE_PATTERNS: Array<{
     code: 'agent_directive',
     label: 'Internal agent directive leaked into copy',
     severity: 'high',
-    pattern: /\b(?:internal\s+)?(?:agent|captain|codex|shaka|amina)\s+(?:instruction|instructions|directive|prompt|qa block|handoff|worktree|lane)\b/i,
+    pattern: /\b(?:internal\s+)?(?:agent|captain|codex|shaka|amina)\s+(?:instruction|instructions|directive|prompt|qa block|worktree|lane)\b/i,
+  },
+  {
+    code: 'agent_handoff_directive',
+    label: 'Internal agent handoff directive leaked into copy',
+    severity: 'high',
+    pattern: /(?:^|\n)\s*(?:#{1,6}\s*)?(?:internal\s+)?(?:agent|captain|codex|shaka|amina)\s+handoff\s*:|\b(?:agent|captain|codex|shaka|amina)\s+handoff\s+(?:instructions?|directive|prompt|qa block|worktree|lane)\b/i,
   },
   {
     code: 'rewrite_instruction',

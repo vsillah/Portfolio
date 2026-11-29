@@ -1,0 +1,45 @@
+import { describe, expect, it } from 'vitest'
+import { projectInstagramCarouselPreflight } from './instagram-carousel-preflight'
+
+const commit = 'a'.repeat(40)
+const hash = `sha256:${'b'.repeat(64)}`
+const route = '/admin/social-content/synthetic-item'
+const claim = 'An agent handoff should show the next owner.'
+const binding = {
+  route, public_claim: claim, source_commit: commit,
+  privacy_fixture: 'synthetic', privacy_receipt: 'synthetic-fixture-v1',
+  rights_status: 'cleared', capture_version: 'capture-v1', asset_sha256: hash,
+  instagram_format: 'portrait_4_5', alt_text: 'Synthetic review dashboard with a handoff row.',
+  rollback: 'Discard the candidate and restore the previous asset version.',
+  expires_at: '2026-12-31T00:00:00.000Z', approved: true,
+}
+const input = { routes: [{ route, label: 'Synthetic review' }], bindings: [binding], postText: claim, sourceCommit: commit, captureVersion: 'capture-v1', now: '2026-11-29T00:00:00.000Z' }
+
+describe('Instagram carousel review-only preflight', () => {
+  it('projects a complete synthetic evidence binding without enabling capture', () => {
+    expect(projectInstagramCarouselPreflight(input)).toMatchObject({ status: 'ready_for_review', captureEnabled: false, blockers: [] })
+  })
+
+  it.each([
+    ['wrong route', { routes: [{ route: '/admin/agents/swarm-board', label: 'Wrong' }] }],
+    ['private route', { routes: [{ route: '/admin/private/account', label: 'Private' }], bindings: [{ ...binding, route: '/admin/private/account' }] }],
+    ['missing binding', { bindings: [] }],
+    ['ambiguous binding', { bindings: [binding, binding] }],
+    ['mismatched claim', { postText: 'A different claim.' }],
+    ['source drift', { sourceCommit: 'c'.repeat(40) }],
+    ['hash drift', { bindings: [{ ...binding, asset_sha256: 'sha256:old' }] }],
+    ['version drift', { captureVersion: 'capture-v2' }],
+    ['private fixture', { bindings: [{ ...binding, privacy_fixture: 'production' }] }],
+    ['missing privacy receipt', { bindings: [{ ...binding, privacy_receipt: '' }] }],
+    ['uncleared rights', { bindings: [{ ...binding, rights_status: 'pending' }] }],
+    ['missing alt text', { bindings: [{ ...binding, alt_text: '' }] }],
+    ['missing rollback', { bindings: [{ ...binding, rollback: '' }] }],
+    ['stale binding', { now: '2027-01-01T00:00:00.000Z' }],
+    ['unapproved binding', { bindings: [{ ...binding, approved: false }] }],
+  ])('fails closed on %s', (_, override) => {
+    const result = projectInstagramCarouselPreflight({ ...input, ...override })
+    expect(result.status).toBe('blocked')
+    expect(result.captureEnabled).toBe(false)
+    expect(result.blockers.length).toBeGreaterThan(0)
+  })
+})
