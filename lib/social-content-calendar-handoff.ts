@@ -10,7 +10,7 @@ import {
   buildPlatformOrchestrationPlan,
   type PlatformOrchestrationPlan,
 } from '@/lib/social-platform-orchestration'
-import type { SocialPlatform } from '@/lib/social-content'
+import type { ContentFormat, SocialPlatform } from '@/lib/social-content'
 import { buildPractitionerContentQualityScaffold } from '@/lib/social-practitioner-content'
 
 type CalendarActionAuth = {
@@ -44,6 +44,15 @@ function calendarSelect() {
 
 function cleanText(value: unknown) {
   return typeof value === 'string' ? value.trim() : ''
+}
+
+function contentFormatForCalendarItem(item: SocialContentCalendarItem): ContentFormat {
+  const metadata = parseMetadata(item.metadata)
+  const binding = parseMetadata(metadata.visual_asset_binding)
+  if (!Object.prototype.hasOwnProperty.call(binding, 'kind')) return 'single_image'
+  if (binding.kind === 'single_image' || binding.kind === 'carousel') return binding.kind
+  if (binding.kind === 'text_only' && item.channel === 'x' && binding.primary_asset == null) return 'text_only'
+  throw new Error('Calendar visual asset binding has an unsupported format or asset for this channel')
 }
 
 function campaignName(item: SocialContentCalendarItem) {
@@ -253,6 +262,7 @@ async function createSocialContentDraftForCalendarItem(item: SocialContentCalend
   const existingId = item.social_content_id ?? (await findExistingSocialContentDraft(item.id))
   if (existingId) return existingId
 
+  const contentFormat = contentFormatForCalendarItem(item)
   const ragContext = buildDraftRagContext(item, auth)
   const isYouTubeDraft = platform === 'youtube'
   const { data, error } = await supabaseAdmin
@@ -295,7 +305,7 @@ async function createSocialContentDraftForCalendarItem(item: SocialContentCalend
       ].join('\n'),
       target_platforms: [platform],
       video_generation_method: 'none',
-      content_format: 'single_image',
+      content_format: contentFormat,
       content_pillar: 'technology_as_equalizer',
       companion_post_text: null,
       scheduled_for: null,

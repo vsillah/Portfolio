@@ -75,7 +75,7 @@ export default function AcceleratedCampaignReview({ review, contentId, postText,
   return (
     <section aria-label="Accelerated campaign review" className="rounded-xl border border-border bg-card p-4 text-card-foreground shadow-sm sm:p-5">
       <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Accelerated · internal campaign review</p>
-      <h2 className="mt-1 text-xl font-semibold">Approved copy and visual treatment</h2>
+      <h2 className="mt-1 text-xl font-semibold">Approved copy and format</h2>
       <p className="mt-2 text-sm text-muted-foreground">Linked calendar item {review.calendarItemId}. This review keeps the campaign in Draft.</p>
       <p className="mt-1 text-xs text-muted-foreground">Copy version: <span className="font-mono">{review.contentVersion || 'Unavailable'}</span></p>
       <div className="mt-4 grid gap-2 sm:grid-cols-2">

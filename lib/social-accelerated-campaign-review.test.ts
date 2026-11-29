@@ -35,7 +35,7 @@ function fixture(id: string, calendarId: string, kind: string, source: string | 
       outreach_send_enabled: false,
     },
   }, id)
-  return { id, status: 'draft', post_text: 'Approved teaching copy', cta_url: 'https://amadutown.com/accelerated', rag_context: { campaign_id: campaignId, external_execution_enabled: false }, calendar_preparation }
+  return { id, status: 'draft', content_format: kind, post_text: 'Approved teaching copy', cta_url: 'https://amadutown.com/accelerated', rag_context: { campaign_id: campaignId, external_execution_enabled: false }, calendar_preparation }
 }
 
 describe('Accelerated campaign review routing', () => {
@@ -46,7 +46,7 @@ describe('Accelerated campaign review routing', () => {
     expect(review.readyForHumanReview).toBe(true)
     expect(review.externalActionsLocked).toBe(true)
     expect(review.assetUrls).toHaveLength(count)
-    expect(review.checks.map((check) => check.label)).toEqual(['Copy', 'Source and JIT', 'Privacy', 'Originality', 'CTA', 'Approved visual'])
+    expect(review.checks.map((check) => check.label)).toEqual(['Copy', 'Source and JIT', 'Privacy', 'Originality', 'CTA', kind === 'text_only' ? 'Approved text-only format' : 'Approved visual'])
   })
 
   it('keeps practitioner records on their existing route', () => {
@@ -67,5 +67,15 @@ describe('Accelerated campaign review routing', () => {
     unlocked.calendar_preparation!.campaign_review_metadata.upload_enabled = true
     expect(projectAcceleratedCampaignReview(unlocked)?.externalActionsLocked).toBe(false)
     expect(projectAcceleratedCampaignReview(unlocked)?.readyForHumanReview).toBe(false)
+  })
+
+  it('blocks a text-only binding when the queue format still claims an image', () => {
+    const item = fixture(cases[1][0], cases[1][1], cases[1][2], cases[1][3])
+    item.content_format = 'single_image'
+    const review = projectAcceleratedCampaignReview(item)!
+    expect(review.assetUrls).toEqual([])
+    expect(review.checks.at(-1)).toEqual({ label: 'Approved text-only format', passed: false })
+    expect(review.readyForHumanReview).toBe(false)
+    expect(review.externalActionsLocked).toBe(true)
   })
 })
