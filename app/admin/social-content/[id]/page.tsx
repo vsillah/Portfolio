@@ -42,6 +42,8 @@ import {
   FileSearch,
 } from 'lucide-react'
 import { LinkedInReviewSurface, ReviewedVideoPlayer } from '@/components/admin/SocialVideoReview'
+import InstagramHandoffReadinessFixture from '@/components/admin/InstagramHandoffReadinessFixture'
+import { isInstagramHandoffReadinessFixture } from '@/lib/instagram-handoff-readiness-fixture'
 import { isInstagramCarouselCaptureLocked, projectInstagramCarouselPreflight } from '@/lib/instagram-carousel-preflight'
 import { socialContentReviewProjection } from '@/lib/social-content-review-projection'
 import ProtectedRoute from '@/components/ProtectedRoute'
@@ -8261,6 +8263,7 @@ function SocialContentDetailPage() {
 function SocialContentDetailAccessGate() {
   const searchParams = useSearchParams()
   const { id } = useParams<{ id: string }>()
+  if (isInstagramHandoffReadinessFixture(id)) return <InstagramHandoffReadinessFixture />
   const readOnlyQaFixture = process.env.NODE_ENV !== 'production'
     && (id === DARK_CASTLE_VISUAL_QA_ID || [YOUTUBE_DESCRIPTION_COMPLETION_FIXTURE, SOCIAL_CAMPAIGN_REVIEW_FIXTURE, 'channel_native_video_v2'].includes(searchParams.get('qa_fixture') ?? '')
       || id === FACEBOOK_COMMENT_REFRESH_QA_ID && searchParams.get('qa_fixture') === FACEBOOK_COMMENT_REFRESH_QA_FIXTURE

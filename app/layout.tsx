@@ -1,7 +1,7 @@
 import type { Metadata } from 'next'
 import { Orbitron, Inter, Cormorant_Garamond } from 'next/font/google'
 import './globals.css'
-import { AuthProvider } from '@/components/AuthProvider'
+import FixtureAwareAuthProvider from '@/components/FixtureAwareAuthProvider'
 import { ThemeProvider } from '@/components/ThemeProvider'
 import ConditionalSpeedInsights from '@/components/ConditionalSpeedInsights'
 import FlowingMesh from '@/components/ui/FlowingMesh'
@@ -52,7 +52,7 @@ export default function RootLayout({
         <DevBanner />
         <ThemeProvider>
           <div className="relative z-10">
-            <AuthProvider>{children}</AuthProvider>
+            <FixtureAwareAuthProvider>{children}</FixtureAwareAuthProvider>
           </div>
         </ThemeProvider>
         <ConditionalSpeedInsights />
