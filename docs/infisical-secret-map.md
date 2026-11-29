@@ -51,7 +51,7 @@ For the agentified outline loop, select the intended environment explicitly:
 ./agentified/scripts/run-fable5-outline-loop-with-infisical.sh dev
 ```
 
-The launcher binds project ID, `/portfolio`, and the selected environment to the checked-in inventory; it strips inherited `ANTHROPIC_API_KEY` and `OP_*` variables before Infisical injection and fails if the injected reference is missing. It writes no secret file. Do not run the loop until the approved identity, reference presence, and provider-execution scope are confirmed.
+The launcher binds project ID, `/portfolio`, and the selected environment to the checked-in inventory. The Infisical CLI receives only a small process environment plus supported Infisical authentication variables. The launched command receives safe process variables and only the named fetched secret; unrelated secret, `OP_*`, and Infisical authentication variables are excluded. The launcher fails if the requested reference is missing and writes no secret file. Do not run the loop until the approved identity, reference presence, and provider-execution scope are confirmed.
 
 Use these commands for key-name and access validation. They must not print values.
 

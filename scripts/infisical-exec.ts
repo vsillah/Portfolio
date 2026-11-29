@@ -12,6 +12,19 @@ type Inventory = {
 const ROOT = path.resolve(__dirname, '..')
 const INVENTORY = path.join(ROOT, 'docs', 'credential-inventory.json')
 const EXPECTED_PROJECT_ID = 'b2634763-ea1d-448c-bf80-fccf6bb8e4a7'
+const PROCESS_KEYS = ['PATH', 'HOME', 'USER', 'TMPDIR', 'LANG', 'LC_ALL', 'TZ', 'CI', 'NODE_ENV']
+const INFISICAL_AUTH_KEYS = [
+  'INFISICAL_TOKEN', 'INFISICAL_API_URL',
+  'INFISICAL_UNIVERSAL_AUTH_CLIENT_ID', 'INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET',
+]
+
+function selectEnv(source: Record<string, string | undefined>, keys: string[]) {
+  return Object.fromEntries(keys.filter((key) => source[key] !== undefined).map((key) => [key, source[key]])) as Record<string, string>
+}
+
+export function buildInfisicalCliEnv(inherited: Record<string, string | undefined>) {
+  return selectEnv(inherited, [...PROCESS_KEYS, ...INFISICAL_AUTH_KEYS])
+}
 
 export function planInfisicalExec(argv: string[], inventory: Inventory, inherited: Record<string, string | undefined>) {
   const delimiter = argv.indexOf('--')
@@ -49,15 +62,10 @@ export function planInfisicalExec(argv: string[], inventory: Inventory, inherite
     }
   }
 
-  const childEnv = { ...inherited }
-  for (const key of required) delete childEnv[key]
-  for (const key of Object.keys(childEnv)) if (key.startsWith('OP_')) delete childEnv[key]
-  delete childEnv.INFISICAL_ENV
-  delete childEnv.INFISICAL_PROJECT_ID
-  delete childEnv.INFISICAL_SECRET_PATH
+  const commandEnv = selectEnv(inherited, PROCESS_KEYS)
 
   return {
-    childEnv,
+    commandEnv,
     reads: required.map((key) => ({ key, args: [
       'secrets', 'get', key, '--silent', '--env', env, '--path', provider.secretPath,
       '--projectId', projectId, '--plain', '--include-imports=false',
@@ -69,18 +77,20 @@ export function planInfisicalExec(argv: string[], inventory: Inventory, inherite
 function main() {
   const inventory = JSON.parse(readFileSync(INVENTORY, 'utf8')) as Inventory
   const plan = planInfisicalExec(process.argv.slice(2), inventory, process.env)
+  const cliEnv = buildInfisicalCliEnv(process.env)
   for (const read of plan.reads) {
     const result = spawnSync('infisical', read.args, {
-      cwd: ROOT, env: plan.childEnv as NodeJS.ProcessEnv,
+      cwd: ROOT, env: cliEnv as NodeJS.ProcessEnv,
       encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000,
     })
-    if (result.error || result.status !== 0 || !result.stdout.trim()) {
+    const value = result.stdout.trim()
+    if (result.error || result.status !== 0 || !value || /[\r\n]/.test(value)) {
       throw new Error(`Infisical reference ${read.key} is unavailable for the selected binding.`)
     }
-    plan.childEnv[read.key] = result.stdout.trim()
+    plan.commandEnv[read.key] = value
   }
   const result = spawnSync(plan.command[0], plan.command.slice(1), {
-    cwd: ROOT, env: plan.childEnv as NodeJS.ProcessEnv, stdio: ['inherit', 'inherit', 'pipe'],
+    cwd: ROOT, env: plan.commandEnv as NodeJS.ProcessEnv, stdio: ['inherit', 'inherit', 'pipe'],
   })
   if (result.error || result.status !== 0) throw new Error('Infisical-backed command failed.')
 }
