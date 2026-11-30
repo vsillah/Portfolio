@@ -134,21 +134,24 @@ export function reconcile(fixture: Fixture) {
         item.category === 'restricted-human-runtime') && row.category !== 'restricted-human-runtime') reasons.add('category-downgrade')
     if (!classified.some((item) => item.source === 'infisical' && item.environment === row.environment &&
         item.name === row.name && item.path === row.destinationPath)) reasons.add('missing-destination-secret')
-    if (row.owner !== PROJECT || !row.ownershipApproved || row.authoritativeSource === 'unresolved') reasons.add('ambiguous-owner')
+    if (row.owner !== PROJECT || !row.ownershipApproved || !SOURCES.includes(row.authoritativeSource as Source)) reasons.add('ambiguous-owner')
     if (row.category !== 'active-runtime-secret' && row.category !== 'restricted-human-runtime') reasons.add('ineligible-category')
     const expected = row.category === 'restricted-human-runtime' ? RESTRICTED_PATH : REGULAR_PATH
     if (row.destinationPath !== expected) reasons.add('destination-mismatch')
-    if (row.category === 'restricted-human-runtime' && !row.effectiveReaders) reasons.add('unverified-effective-policy')
+    if (row.readers.length === 0 || (row.category === 'restricted-human-runtime' &&
+        (!row.effectiveReaders || row.effectiveReaders.length === 0))) reasons.add('unverified-effective-policy')
     for (const reader of [...row.readers, ...(row.effectiveReaders || [])]) {
       if (!reader.id || reader.id.includes('*') || reader.id === 'portfolio-automation-readonly' ||
           (row.category === 'restricted-human-runtime' && reader.kind !== 'human' && reader.kind !== 'runtime')) reasons.add('overprivileged-reader')
     }
-    if (row.equivalence === 'unreadable' || (row.equivalence === 'mismatch' && (!row.rotationReceipt || row.rotationApproved !== true))) reasons.add('unproven-value-parity')
+    if (!['match', 'mismatch'].includes(row.equivalence) ||
+        (row.equivalence === 'mismatch' && (!row.rotationReceipt || row.rotationApproved !== true))) reasons.add('unproven-value-parity')
     if (row.sinks.length === 0 || row.sinks.some((sink) => !sink.name || !sink.verified)) reasons.add('unverified-sink')
     const observedSinks = classified.filter((item) => item.environment === row.environment &&
       item.name === row.name && SINK_SOURCES.includes(item.source)).map((item) => item.source)
     if (observedSinks.some((source) => !row.sinks.some((sink) => sink.name === source && sink.verified))) reasons.add('unverified-sink')
-    if (!row.rollback.trim() || row.onePasswordDisposition === 'undecided') reasons.add('rollback-or-retention-undecided')
+    if (typeof row.rollback !== 'string' || !row.rollback.trim() ||
+        !['retain', 'delete-after-parity'].includes(row.onePasswordDisposition)) reasons.add('rollback-or-retention-undecided')
     if (!row.sourceObservedAt || asOf - Date.parse(row.sourceObservedAt) > MAX_SOURCE_AGE_DAYS * 86400_000 ||
         Date.parse(row.sourceObservedAt) > asOf || Number.isNaN(Date.parse(row.sourceObservedAt))) reasons.add('stale-source')
     if (reasons.size === 0) ready += 1

@@ -107,6 +107,8 @@ describe('synthetic Infisical cutover reconciliation', () => {
     expect(reconcile(fixture({ manifest: [{ ...entry, sourceObservedAt: '2026-09-01T00:00:00Z' }, humanEntry] })).blockers['stale-source']).toBe(1)
     expect(reconcile(fixture({ manifest: [{ ...entry, sinks: [{ name: 'Vercel', verified: false }] }, humanEntry] })).blockers['unverified-sink']).toBe(1)
     expect(reconcile(fixture({ manifest: [{ ...entry, rollback: '', onePasswordDisposition: 'undecided' }, humanEntry] })).blockers['rollback-or-retention-undecided']).toBe(1)
+    expect(reconcile(fixture({ manifest: [{ ...entry, equivalence: undefined }, humanEntry] } as unknown as Fixture)).blockers['unproven-value-parity']).toBe(1)
+    expect(reconcile(fixture({ manifest: [{ ...entry, onePasswordDisposition: undefined }, humanEntry] } as unknown as Fixture)).blockers['rollback-or-retention-undecided']).toBe(1)
     const observedVercel: Observation = { ...runtime, source: 'vercel-preview' }
     expect(reconcile(fixture({ observations: [...fixture().observations, observedVercel] })).blockers['unverified-sink']).toBe(1)
   })
