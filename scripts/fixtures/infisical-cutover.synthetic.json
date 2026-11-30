@@ -1,0 +1,95 @@
+{
+  "synthetic": true,
+  "asOf": "2026-11-29T12:00:00Z",
+  "observations": [
+    {
+      "source": "1password",
+      "environment": "dev",
+      "name": "EXAMPLE_API_KEY",
+      "owner": "portfolio",
+      "kind": "secret",
+      "active": true
+    },
+    {
+      "source": "infisical",
+      "environment": "dev",
+      "name": "EXAMPLE_API_KEY",
+      "owner": "portfolio",
+      "kind": "secret",
+      "active": true,
+      "path": "/portfolio"
+    },
+    {
+      "source": "vercel-preview",
+      "environment": "dev",
+      "name": "EXAMPLE_API_KEY",
+      "owner": "portfolio",
+      "kind": "secret",
+      "active": true
+    },
+    {
+      "source": "repository",
+      "environment": "dev",
+      "name": "EXAMPLE_API_KEY",
+      "owner": "portfolio",
+      "kind": "secret",
+      "active": true
+    },
+    {
+      "source": "ci",
+      "environment": "dev",
+      "name": "EXAMPLE_API_KEY",
+      "owner": "portfolio",
+      "kind": "secret",
+      "active": true,
+      "approvedSurface": true
+    },
+    {
+      "source": "runtime",
+      "environment": "dev",
+      "name": "EXAMPLE_API_KEY",
+      "owner": "portfolio",
+      "kind": "secret",
+      "active": true,
+      "approvedSurface": true
+    },
+    {
+      "source": "1password",
+      "environment": "dev",
+      "name": "OTHER_PROJECT_KEY",
+      "owner": "trumpet-trainer",
+      "kind": "secret",
+      "active": true
+    }
+  ],
+  "manifest": [
+    {
+      "name": "EXAMPLE_API_KEY",
+      "environment": "dev",
+      "owner": "portfolio",
+      "category": "active-runtime-secret",
+      "authoritativeSource": "1password",
+      "destinationPath": "/portfolio",
+      "readers": [{ "id": "portfolio-local-qa", "kind": "runtime" }],
+      "equivalence": "match",
+      "sinks": [
+        { "name": "vercel-preview", "verified": true },
+        { "name": "ci", "verified": true },
+        { "name": "runtime", "verified": true }
+      ],
+      "rollback": "restore-previous-sink-binding",
+      "onePasswordDisposition": "retain",
+      "sourceObservedAt": "2026-11-29T11:00:00Z",
+      "ownershipApproved": true
+    }
+  ],
+  "oidc": {
+    "synthetic": true,
+    "issuer": "https://token.actions.githubusercontent.com",
+    "audience": "infisical-portfolio",
+    "subject": "repo:vsillah/Portfolio:ref:refs/heads/main",
+    "allowedSubject": "repo:vsillah/Portfolio:ref:refs/heads/main",
+    "now": 1795953600000,
+    "expiresAt": 1795953900000
+  }
+}
