@@ -1196,6 +1196,8 @@ function ContentIntelligenceContent() {
   const [packets, setPackets] = useState<ResearchPacket[]>([])
   const [insights, setInsights] = useState<AgentWorkItem[]>([])
   const [calendarItems, setCalendarItems] = useState<CalendarItem[]>([])
+  const [calendarLoadState, setCalendarLoadState] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [calendarLoadError, setCalendarLoadError] = useState<string | null>(null)
   const [campaigns, setCampaigns] = useState<CampaignOption[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -1459,10 +1461,10 @@ function ContentIntelligenceContent() {
       const nextOffset = page.next_offset
       const persistedCount = Array.isArray(body.items)
         ? body.items.filter((item: CalendarItem) => recordValue(item.metadata).agentified_draft !== true).length : 0
-      if (!Array.isArray(body.items) || typeof pageTotal !== 'number' || pageTotal < 0 ||
+      if (!Array.isArray(body.items) || typeof pageTotal !== 'number' || !Number.isSafeInteger(pageTotal) || pageTotal < 0 ||
         (total !== null && total !== pageTotal) || page.offset !== offset ||
         (nextOffset === null ? offset + persistedCount !== pageTotal :
-          typeof nextOffset !== 'number' || nextOffset !== offset + persistedCount || nextOffset > pageTotal)) {
+          typeof nextOffset !== 'number' || !Number.isSafeInteger(nextOffset) || persistedCount === 0 || nextOffset !== offset + persistedCount || nextOffset > pageTotal)) {
         throw new Error('Calendar pagination response is inconsistent. Refresh to retry.')
       }
       total = pageTotal
@@ -1480,14 +1482,24 @@ function ContentIntelligenceContent() {
   const load = useCallback(async (background = false) => {
     if (!background) setLoading(true)
     setError(null)
+    setCalendarLoadState('loading')
+    setCalendarLoadError(null)
     try {
-      const [packetResponse, focusedPacketResponse, insightResponse, digestResponse, completeCalendar, campaignResponse] = await Promise.all([
+      const calendarRequest = loadCalendar().then((items) => {
+        setCalendarItems(items)
+        setCalendarLoadState('ready')
+      }).catch((err) => {
+        setCalendarItems([])
+        setCalendarLoadError(err instanceof Error ? err.message : 'Failed to load Release Calendar')
+        setCalendarLoadState('error')
+      })
+      const [packetResponse, focusedPacketResponse, insightResponse, digestResponse, , campaignResponse] = await Promise.all([
         authedFetch('/api/admin/social-content/intelligence/research-packets?limit=50'),
         focusedResearchPacketId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(focusedResearchPacketId)
           ? authedFetch(`/api/admin/social-content/intelligence/research-packets?packet_id=${encodeURIComponent(focusedResearchPacketId)}`) : Promise.resolve(null),
         authedFetch('/api/admin/agents/work-items?source_type=social_topic_trigger&limit=12'),
         authedFetch('/api/admin/social-content/intelligence/daily-digest?lookback_days=5&limit=12'),
-        loadCalendar(),
+        calendarRequest,
         authedFetch('/api/admin/campaigns?limit=50'),
       ])
       const packetBody = recordValue(await readJsonResponse(packetResponse))
@@ -1506,14 +1518,12 @@ function ContentIntelligenceContent() {
         ? [...listedPackets, focusedPacket] : listedPackets)
       setInsights(Array.isArray(insightBody.work_items) ? insightBody.work_items : [])
       setDigest(digestBody.digest ? digestBody.digest as DailyDigest : null)
-      setCalendarItems(completeCalendar)
       setCampaigns(Array.isArray(campaignBody.data) ? campaignBody.data : [])
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load Content Intelligence')
       setPackets([])
       setInsights([])
       setDigest(null)
-      setCalendarItems([])
       setCampaigns([])
     } finally {
       setLoading(false)
@@ -2346,7 +2356,7 @@ function ContentIntelligenceContent() {
           activeSection={activeSection}
           onChange={setActiveSection}
           counts={{
-            calendar: calendarItems.length,
+            calendar: calendarLoadState === 'ready' ? calendarItems.length : '—',
             digest: digest ? digest.summary.new_research_packets + digest.summary.shaka_insights : 0,
             autoresearch: autoResearchBacklog?.summary.total ?? 0,
             evidence: researchPlatforms.length,
@@ -2478,6 +2488,15 @@ function ContentIntelligenceContent() {
               External publishing locked
             </span>
           </div>
+
+          {calendarLoadState === 'loading' ? (
+            <p role="status" className="mb-4 rounded-lg border border-blue-500/30 bg-blue-500/10 p-3 text-sm">Loading authenticated release rows…</p>
+          ) : calendarLoadState === 'error' ? (
+            <div role="alert" className="mb-4 rounded-lg border border-red-500/35 bg-red-500/10 p-3 text-sm">
+              <p>Release Calendar unavailable: {calendarLoadError}</p>
+              <button type="button" onClick={refreshAll} disabled={loading} className="mt-2 underline disabled:opacity-60">Retry calendar load</button>
+            </div>
+          ) : null}
 
           <section aria-label="Release preparation automation" className="mb-4 rounded-lg border border-blue-400/30 bg-blue-500/5 p-3 sm:p-4">
             <div className="flex flex-wrap items-start justify-between gap-2">
@@ -2727,13 +2746,13 @@ function ContentIntelligenceContent() {
               <button type="button" aria-pressed={calendarView === 'calendar'} onClick={() => setCalendarRoute('calendar', visibleMonth)} className={`min-h-10 rounded-md px-4 text-sm font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400 ${calendarView === 'calendar' ? 'bg-blue-500/20 text-foreground' : 'text-muted-foreground hover:text-foreground'}`}>Calendar</button>
               <button type="button" aria-pressed={calendarView === 'gantt'} onClick={() => setCalendarRoute('gantt', visibleMonth)} className={`min-h-10 rounded-md px-4 text-sm font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400 ${calendarView === 'gantt' ? 'bg-blue-500/20 text-foreground' : 'text-muted-foreground hover:text-foreground'}`}>Gantt</button>
             </div>
-            <p className="text-xs text-muted-foreground">{filteredCalendarItems.length} filtered release {filteredCalendarItems.length === 1 ? 'row' : 'rows'}</p>
+            <p className="text-xs text-muted-foreground">{calendarLoadState === 'ready' ? `${filteredCalendarItems.length} filtered release ${filteredCalendarItems.length === 1 ? 'row' : 'rows'}` : 'Release count unavailable'}</p>
           </div>
 
           {calendarView === 'list' ? <>
           <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <p className="text-xs text-muted-foreground">
-              Showing {pagedCalendarItems.length ? ((calendarPage - 1) * CALENDAR_PAGE_SIZE) + 1 : 0}-{Math.min(calendarPage * CALENDAR_PAGE_SIZE, filteredCalendarItems.length)} of {filteredCalendarItems.length} release {filteredCalendarItems.length === 1 ? 'row' : 'rows'}. Search checks content title, work item, planned angle, campaign, template label, and source basis.
+              {calendarLoadState === 'ready' ? `Showing ${pagedCalendarItems.length ? ((calendarPage - 1) * CALENDAR_PAGE_SIZE) + 1 : 0}-${Math.min(calendarPage * CALENDAR_PAGE_SIZE, filteredCalendarItems.length)} of ${filteredCalendarItems.length} release ${filteredCalendarItems.length === 1 ? 'row' : 'rows'}. Search checks content title, work item, planned angle, campaign, template label, and source basis.` : 'Release rows have not been confirmed.'}
             </p>
             <Pagination
               page={calendarPage}
@@ -2818,7 +2837,7 @@ function ContentIntelligenceContent() {
                 />
               )) : (
                 <p className="px-4 py-8 text-center text-sm text-muted-foreground">
-                  No release rows match the current filters.
+                  {calendarLoadState === 'loading' ? 'Loading release rows…' : calendarLoadState === 'error' ? 'Release rows could not be loaded. Retry above.' : 'No release rows match the current filters.'}
                 </p>
               )}
             </div>
@@ -3886,7 +3905,7 @@ function SectionTabs({
 }: {
   activeSection: IntelligenceSection
   onChange: (section: IntelligenceSection) => void
-  counts: Record<IntelligenceSection, number>
+  counts: Record<IntelligenceSection, number | string>
 }) {
   return (
     <nav aria-label="Content intelligence sections" className="mb-4 min-w-0 rounded-lg border border-silicon-slate/70 bg-silicon-slate/20 p-2 sm:mb-6">

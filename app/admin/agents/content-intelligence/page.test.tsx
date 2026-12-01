@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ContentIntelligencePage from './page'
 
 const protectedRouteSpy = vi.hoisted(() => vi.fn())
-const agentifiedFixture = vi.hoisted(() => ({ enabled: false, productionShape: false }))
+const agentifiedFixture = vi.hoisted(() => ({ enabled: false, productionShape: false, calendarError: false, calendarEmpty: false, campaignError: false, calendarBadPage: false }))
 
 vi.mock('@/components/ProtectedRoute', () => ({
   default: ({ children }: { children: ReactNode }) => {
@@ -26,6 +26,10 @@ describe('ContentIntelligencePage', () => {
     vi.clearAllMocks()
     agentifiedFixture.enabled = false
     agentifiedFixture.productionShape = false
+    agentifiedFixture.calendarError = false
+    agentifiedFixture.calendarEmpty = false
+    agentifiedFixture.campaignError = false
+    agentifiedFixture.calendarBadPage = false
     window.history.replaceState({}, '', '/admin/agents/content-intelligence')
     vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
       callback(0)
@@ -164,6 +168,7 @@ describe('ContentIntelligencePage', () => {
         }
       }
       if (url.startsWith('/api/admin/social-content/calendar')) {
+        if (agentifiedFixture.calendarError) return { ok: false, status: 503, json: async () => ({ error: 'Release Calendar source is unavailable in this environment.' }) }
         return {
           ok: true,
           json: async () => {
@@ -342,7 +347,7 @@ describe('ContentIntelligencePage', () => {
                 social_content_queue: null,
               })) : []),
             ]
-            const persisted = items.filter((item) => !item.metadata.agentified_draft)
+            const persisted = agentifiedFixture.calendarEmpty ? [] : items.filter((item) => !item.metadata.agentified_draft)
             const drafts = items.filter((item) => item.metadata.agentified_draft)
             if (agentifiedFixture.productionShape) {
               for (let index = 0; index < 85; index += 1) {
@@ -373,12 +378,13 @@ describe('ContentIntelligencePage', () => {
             const pageItems = persisted.slice(offset, offset + limit)
             return {
               items: offset === 0 ? [...pageItems, ...drafts] : pageItems,
-              page: { offset, limit, total: persisted.length, next_offset: offset + pageItems.length < persisted.length ? offset + pageItems.length : null },
+              page: { offset, limit, total: agentifiedFixture.calendarBadPage ? 1 : persisted.length, next_offset: agentifiedFixture.calendarBadPage ? offset : offset + pageItems.length < persisted.length ? offset + pageItems.length : null },
             }
           },
         }
       }
       if (url.startsWith('/api/admin/campaigns')) {
+        if (agentifiedFixture.campaignError) return { ok: false, status: 503, json: async () => ({ error: 'Campaigns unavailable' }) }
         return {
           ok: true,
           json: async () => ({
@@ -1316,6 +1322,40 @@ describe('ContentIntelligencePage', () => {
     expect(screen.getByText('Showing 0-0 of 0 release rows. Search checks content title, work item, planned angle, campaign, template label, and source basis.')).toBeInTheDocument()
   })
 
+  it('does not present loading or source failure as a confirmed zero-row calendar', async () => {
+    agentifiedFixture.calendarError = true
+    render(<ContentIntelligencePage />)
+    expect(screen.getByText('Loading authenticated release rows…')).toBeInTheDocument()
+    expect(screen.queryByText('No release rows match the current filters.')).not.toBeInTheDocument()
+    expect(await screen.findByRole('alert')).toHaveTextContent('Release Calendar unavailable: Release Calendar source is unavailable')
+    expect(screen.getByText('Release count unavailable')).toBeInTheDocument()
+    expect(screen.getByText('Release rows could not be loaded. Retry above.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Retry calendar load' })).toBeEnabled()
+  })
+
+  it('shows the normal empty state only after a successful empty calendar response', async () => {
+    agentifiedFixture.calendarEmpty = true
+    render(<ContentIntelligencePage />)
+    expect(await screen.findByText('No release rows match the current filters.')).toBeInTheDocument()
+    expect(screen.getByText(/Showing 0-0 of 0 release rows/)).toBeInTheDocument()
+    expect(screen.queryByText('Release count unavailable')).not.toBeInTheDocument()
+  })
+
+  it('keeps confirmed calendar rows when an unrelated dashboard request fails', async () => {
+    agentifiedFixture.campaignError = true
+    render(<ContentIntelligencePage />)
+    expect(await screen.findByText('Tease: Approval gates')).toBeInTheDocument()
+    expect(screen.getByText(/Showing 1-\d+ of \d+ release rows/)).toBeInTheDocument()
+    expect(screen.getByText('Campaigns unavailable')).toBeInTheDocument()
+  })
+
+  it('shows an actionable failure for pagination that cannot advance', async () => {
+    agentifiedFixture.calendarBadPage = true
+    render(<ContentIntelligencePage />)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Calendar pagination response is inconsistent')
+    expect(screen.getByText('Release count unavailable')).toBeInTheDocument()
+  })
+
   it('loads the full 90 persisted plus ten immutable drafts before filtering and paging', async () => {
     agentifiedFixture.enabled = true
     agentifiedFixture.productionShape = true
@@ -1329,6 +1369,8 @@ describe('ContentIntelligencePage', () => {
     expect(vi.mocked(fetch).mock.calls.filter(([input]) => String(input).startsWith('/api/admin/social-content/calendar?'))
       .map(([input]) => new URL(String(input), 'http://localhost').searchParams.get('offset')))
       .toEqual(['0', '40', '80'])
+    const calendarRequests = vi.mocked(fetch).mock.calls.filter(([input]) => String(input).startsWith('/api/admin/social-content/calendar?'))
+    expect(calendarRequests.every(([, init]) => new Headers(init?.headers).get('Authorization') === 'Bearer admin-token')).toBe(true)
 
     fireEvent.change(screen.getByLabelText('Content title'), { target: { value: 'Synthetic release 85' } })
     expect(screen.getByText(/Showing 1-1 of 1 release row/)).toBeInTheDocument()

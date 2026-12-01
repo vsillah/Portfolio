@@ -93,11 +93,7 @@ export async function GET(request: NextRequest) {
     const { data, error, count } = await query
     if (error) {
       if (error.code === '42P01' || error.code === 'PGRST205') {
-        return NextResponse.json({
-          items: includeAgentifiedDrafts && offset === 0 ? agentifiedCalendarRows() : [],
-          page: { offset, limit, total: 0, next_offset: null },
-          side_effects: CALENDAR_SIDE_EFFECTS,
-        })
+        return NextResponse.json({ error: 'Release Calendar source is unavailable in this environment. Check the deployment database binding and migration state.' }, { status: 503 })
       }
       throw error
     }

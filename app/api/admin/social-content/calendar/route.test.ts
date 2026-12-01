@@ -63,6 +63,34 @@ describe('/api/admin/social-content/calendar', () => {
     expect(mocks.from).not.toHaveBeenCalled()
   })
 
+  it('reports an unavailable source instead of presenting a false empty calendar', async () => {
+    const query = listQuery()
+    query.error = { code: 'PGRST205', message: 'table unavailable' }
+    const response = await GET(request('http://localhost/api/admin/social-content/calendar?include_agentified_drafts=1') as never)
+    expect(response.status).toBe(503)
+    expect(await response.json()).toEqual({ error: expect.stringContaining('source is unavailable') })
+  })
+
+  it('returns a legitimate empty source with a zero total', async () => {
+    listQuery()
+    const response = await GET(request('http://localhost/api/admin/social-content/calendar') as never)
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ items: [], page: { total: 0, next_offset: null } })
+  })
+
+  it('projects the exact X regression row from the authenticated source', async () => {
+    const row = {
+      id: 'af8ed285-69f4-4036-8201-1aa66827bb48',
+      social_content_id: 'd0046271-92ba-4c7f-a009-197b44562f48',
+      title: 'What decision are we producing around?', channel: 'x',
+      metadata: { content_format: 'text_only', copy_sha256: '27bb316edd3e3f772d05031e44a38cc4966cfa15b6076b027a0d812ada59e29b' },
+    }
+    listQuery([row])
+    const response = await GET(request('http://localhost/api/admin/social-content/calendar') as never)
+    expect(mocks.verifyAdmin).toHaveBeenCalled()
+    expect(await response.json()).toMatchObject({ items: [row], page: { total: 1 } })
+  })
+
   it('filters by campaign, channel, phase, due window, and authorization state', async () => {
     const query = listQuery([{ id: 'calendar-1', title: 'Tease item' }])
 
