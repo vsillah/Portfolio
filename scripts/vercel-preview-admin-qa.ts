@@ -212,12 +212,13 @@ export async function runPreviewAdminQa(options: PreviewAdminQaOptions) {
     })
     const page = await context.newPage()
     const forbiddenRequests: string[] = []
+    let blockedVercelLiveRequests = 0
     const cohortRequests: string[] = []
     await page.route('**/*', async (route) => {
       const request = route.request()
       const url = new URL(request.url())
       if (url.hostname === 'vercel.live' || url.hostname.endsWith('.vercel.live')) {
-        forbiddenRequests.push('vercel.live')
+        blockedVercelLiveRequests += 1
         await route.abort()
         return
       }
@@ -259,6 +260,7 @@ export async function runPreviewAdminQa(options: PreviewAdminQaOptions) {
       await page.getByLabel('Warm outreach 100 ACA review').waitFor({ timeout: 20_000 })
     }
     if (forbiddenRequests.length) throw new Error(`QA blocked ${forbiddenRequests.length} unrelated or prohibited network request(s).`)
+    if (blockedVercelLiveRequests) console.log(`Blocked ${blockedVercelLiveRequests} vercel.live request(s) locally.`)
     const finalUrl = page.url()
     const bodyText = await page.locator('body').innerText({ timeout: 5000 }).catch(() => '')
 

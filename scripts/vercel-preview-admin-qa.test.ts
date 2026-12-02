@@ -160,7 +160,10 @@ describe('vercel preview admin QA helper', () => {
     expect(logSpy.mock.calls.flat().join('\n')).not.toContain('secret-bypass-value')
   })
 
-  it.each(['https://toolbar.vercel.live/ping', 'https://unrelated.example/track'])('blocks unrelated requests before completing QA: %s', async (requestUrl) => {
+  it.each([
+    ['https://toolbar.vercel.live/ping', false],
+    ['https://unrelated.example/track', true],
+  ])('blocks %s locally, failing QA only for unrelated origins', async (requestUrl, fatal) => {
     const authStatePath = path.join(tempRoot, 'state.json')
     fs.writeFileSync(authStatePath, JSON.stringify({ cookies: [], origins: [{
       origin: 'https://portfolio.example.vercel.app',
@@ -182,10 +185,12 @@ describe('vercel preview admin QA helper', () => {
       close: async () => undefined,
     })
 
-    await expect(runPreviewAdminQa({
+    const qa = runPreviewAdminQa({
       baseUrl: 'https://portfolio.example.vercel.app', route: '/admin', authStatePath,
       createAuthState: false, headless: true,
-    })).rejects.toThrow('blocked 1 unrelated or prohibited network request')
+    })
+    if (fatal) await expect(qa).rejects.toThrow('blocked 1 unrelated or prohibited network request')
+    else await expect(qa).resolves.toBeUndefined()
     expect(abort).toHaveBeenCalledOnce()
   })
 

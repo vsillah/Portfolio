@@ -19,7 +19,7 @@ type VercelProject = {
 
 type VercelDeployment = {
   projectId?: string
-  target?: string
+  target?: string | null
 }
 
 type ResolvedVercelProject = Required<ProjectLink> & {
@@ -197,12 +197,16 @@ export function resolveVercelProjectForBaseUrl(
       cwd,
     )
 
+    const hasVerifiedProject = typeof deployment.projectId === 'string' && deployment.projectId.length > 0
+    const isGitPreview = deployment.target === null && hostname.endsWith('.vercel.app')
+    const hasKnownTarget = deployment.target === 'production' || deployment.target === 'preview' || isGitPreview
+
     return {
       orgId: link.orgId,
       projectId: deployment.projectId || link.projectId,
-      target: deployment.target === 'production' || deployment.target === 'preview'
+      target: isGitPreview ? 'preview' : deployment.target === 'production' || deployment.target === 'preview'
         ? deployment.target : undefined,
-      deploymentVerified: deployment.target === 'production' || deployment.target === 'preview',
+      deploymentVerified: hasVerifiedProject && hasKnownTarget,
     }
   } catch {
     return {
