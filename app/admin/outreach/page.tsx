@@ -72,6 +72,8 @@ import WarmGmailDraftReviewPanel, {
   type WarmGmailDraftReviewData,
 } from '@/components/admin/outreach/WarmGmailDraftReviewPanel'
 import WarmPlanningBacklogPanel from '@/components/admin/outreach/WarmPlanningBacklogPanel'
+import WarmAcaReviewPanel from '@/components/admin/outreach/WarmAcaReviewPanel'
+import type { WarmAcaReview } from '@/lib/warm-outreach-aca-review'
 import { OutreachEmailGenerateRow } from '@/components/admin/OutreachEmailGenerateRow'
 import MobileWorkflowSummary from '@/components/admin/MobileWorkflowSummary'
 import { useRealtimeOutreach } from '@/lib/hooks/useRealtimeOutreach'
@@ -399,6 +401,9 @@ function OutreachContent() {
   })
   const [leadsPage, setLeadsPage] = useState(1)
   const leadsPerPage = 50
+  const [warmAcaReview, setWarmAcaReview] = useState<WarmAcaReview | null>(null)
+  const [warmAcaLoading, setWarmAcaLoading] = useState(false)
+  const [warmAcaError, setWarmAcaError] = useState<string | null>(null)
   const [leadActionId, setLeadActionId] = useState<number | null>(null)
   const [leadRowMenuOpenId, setLeadRowMenuOpenId] = useState<number | null>(null)
 
@@ -1541,6 +1546,25 @@ function OutreachContent() {
     }).catch(() => { if (!cancelled) setWarmCalendarItems([]) })
     return () => { cancelled = true }
   }, [leadView])
+  useEffect(() => {
+    if (leadView !== 'planning' || activeTab !== 'leads') return
+    let cancelled = false
+    setWarmAcaLoading(true)
+    setWarmAcaError(null)
+    getCurrentSession().then(async (session) => {
+      if (!session) throw new Error('Sign in to load the complete warm cohort.')
+      const response = await fetch('/api/admin/outreach/warm-aca-cohort', {
+        headers: { Authorization: `Bearer ${session.access_token}` }, cache: 'no-store',
+      })
+      if (!response.ok) throw new Error('Complete warm cohort unavailable. Review ranking is withheld.')
+      const result = await response.json() as { review?: WarmAcaReview; complete?: boolean }
+      if (!result.complete || !result.review || !Array.isArray(result.review.rows)) throw new Error('Incomplete warm cohort. Review ranking is withheld.')
+      if (!cancelled) setWarmAcaReview(result.review)
+    }).catch((error) => {
+      if (!cancelled) { setWarmAcaReview(null); setWarmAcaError(error instanceof Error ? error.message : 'Complete warm cohort unavailable.') }
+    }).finally(() => { if (!cancelled) setWarmAcaLoading(false) })
+    return () => { cancelled = true }
+  }, [leadView, activeTab])
   const selectWarmCalendar = (id: string) => {
     setWarmCalendarId(id)
     const url = new URL(window.location.href)
@@ -1984,6 +2008,7 @@ function OutreachContent() {
         {/* Warm Planning View Content */}
         {activeTab === 'leads' && leadView === 'planning' && (
           <>
+            <WarmAcaReviewPanel review={warmAcaReview} loading={warmAcaLoading} error={warmAcaError} />
             {showWarmOutreachShortlist ? (
               <>
                 <WarmPlanningBacklogPanel

@@ -930,7 +930,7 @@ function buildDailyActions(args: {
         reviewLoopAction: candidate.reviewLoopAction,
       } satisfies Omit<WarmOutreachDailyActionRow, 'priorityRank'>
     })
-    .sort((a, b) => b.priorityScore - a.priorityScore || a.contactName.localeCompare(b.contactName))
+    .sort((a, b) => b.priorityScore - a.priorityScore || a.contactName.localeCompare(b.contactName) || a.contactId - b.contactId)
     .map((row, index) => ({ ...row, priorityRank: index + 1 }))
 
   const primaryRow = rows.find((row) => row.enabled && row.loopStatus !== 'completed') ?? null
@@ -1550,7 +1550,7 @@ export function buildWarmOutreachShortlist(
         cta,
       } satisfies Omit<WarmOutreachShortlistItem, 'priorityRank'>
     })
-    .sort((a, b) => b.priorityScore - a.priorityScore || a.contactName.localeCompare(b.contactName))
+    .sort((a, b) => b.priorityScore - a.priorityScore || a.contactName.localeCompare(b.contactName) || a.contactId - b.contactId)
   const items = allItems
     .slice(0, options.limit ?? 15)
     .map((item, index) => ({ ...item, priorityRank: index + 1 }))
