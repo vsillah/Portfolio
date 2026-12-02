@@ -2,7 +2,13 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { chromium } from 'playwright'
-import { getVercelAutomationBypassSecretForBaseUrl } from './vercel-validation-env'
+import {
+  getVercelAutomationBypassSecretForBaseUrl,
+  getVercelEnvTargetForBaseUrl,
+  getVercelProjectEnvValues,
+  getVercelProjectEnvValuesForBaseUrl,
+  resolveVercelProjectForBaseUrl,
+} from './vercel-validation-env'
 
 export type PreviewAdminQaOptions = {
   baseUrl: string
@@ -46,7 +52,9 @@ export function defaultAuthStatePath(baseUrl: string, cwd = process.cwd()) {
 }
 
 function normalizeRoute(route: string) {
-  return route.startsWith('/') ? route : `/${route}`
+  const normalized = route.startsWith('/') ? route : `/${route}`
+  if (normalized.startsWith('//')) throw new Error('Route must stay on the candidate origin.')
+  return normalized
 }
 
 export function parsePreviewAdminQaArgs(argv = process.argv.slice(2), cwd = process.cwd()): PreviewAdminQaOptions {
@@ -56,7 +64,11 @@ export function parsePreviewAdminQaArgs(argv = process.argv.slice(2), cwd = proc
   }
 
   try {
-    new URL(baseUrl)
+    const candidate = new URL(baseUrl)
+    if (candidate.protocol !== 'https:' || getVercelEnvTargetForBaseUrl(baseUrl) !== 'preview' ||
+        candidate.username || candidate.password || candidate.search || candidate.hash) {
+      throw new Error('Preview QA requires an HTTPS Vercel Preview origin.')
+    }
   } catch {
     throw new Error(`Invalid --base-url: ${baseUrl}`)
   }
@@ -74,7 +86,42 @@ export function parsePreviewAdminQaArgs(argv = process.argv.slice(2), cwd = proc
 }
 
 export function buildRouteUrl(baseUrl: string, route: string) {
-  return new URL(normalizeRoute(route), baseUrl).toString()
+  const candidate = new URL(baseUrl)
+  const target = new URL(normalizeRoute(route), candidate.origin)
+  if (target.origin !== candidate.origin) throw new Error('Route must stay on the candidate origin.')
+  return target.toString()
+}
+
+function verifiedQaSupabaseOrigin(baseUrl: string) {
+  const project = resolveVercelProjectForBaseUrl(baseUrl)
+  if (getVercelEnvTargetForBaseUrl(baseUrl) !== 'preview' ||
+      project?.target !== 'preview' || !project.deploymentVerified) {
+    throw new Error('Protected admin QA requires a Vercel Preview candidate.')
+  }
+  const previewUrl = getVercelProjectEnvValuesForBaseUrl(['NEXT_PUBLIC_SUPABASE_URL'], baseUrl).NEXT_PUBLIC_SUPABASE_URL
+  const productionUrl = getVercelProjectEnvValues(
+    ['NEXT_PUBLIC_SUPABASE_URL'], 'production', process.cwd(), project,
+  ).NEXT_PUBLIC_SUPABASE_URL
+  if (!previewUrl || !productionUrl) throw new Error('Cannot verify both Preview and production Supabase bindings.')
+  const preview = new URL(previewUrl)
+  const production = new URL(productionUrl)
+  if (preview.protocol !== 'https:' || !preview.hostname.endsWith('.supabase.co') ||
+      preview.origin === production.origin) {
+    throw new Error('Preview Supabase Auth endpoint is not verified as non-production.')
+  }
+  return preview.origin
+}
+
+function assertAuthStateOrigin(authStatePath: string, baseUrl: string, supabaseOrigin: string) {
+  const state = JSON.parse(fs.readFileSync(authStatePath, 'utf8')) as {
+    origins?: Array<{ origin?: string; localStorage?: Array<{ name?: string }> }>
+  }
+  const candidateOrigin = new URL(baseUrl).origin
+  const expectedKey = `sb-${new URL(supabaseOrigin).hostname.split('.')[0]}-auth-token`
+  if (!state.origins?.some((entry) => entry.origin === candidateOrigin &&
+      entry.localStorage?.some((item) => item.name === expectedKey))) {
+    throw new Error('Persisted Supabase QA session is missing from the exact candidate origin.')
+  }
 }
 
 function ensureAuthState(options: PreviewAdminQaOptions) {
@@ -145,8 +192,11 @@ async function assertPortfolioRouteReached(baseUrl: string, routeUrl: string, fi
 }
 
 export async function runPreviewAdminQa(options: PreviewAdminQaOptions) {
-  const authStateStatus = ensureAuthState(options)
   const routeUrl = buildRouteUrl(options.baseUrl, options.route)
+  const candidateOrigin = new URL(options.baseUrl).origin
+  const supabaseOrigin = verifiedQaSupabaseOrigin(options.baseUrl)
+  const authStateStatus = ensureAuthState(options)
+  assertAuthStateOrigin(options.authStatePath, options.baseUrl, supabaseOrigin)
   const headers = vercelBypassHeaders(options.baseUrl)
 
   console.log(`Preview admin QA base URL: ${options.baseUrl}`)
@@ -158,11 +208,57 @@ export async function runPreviewAdminQa(options: PreviewAdminQaOptions) {
   try {
     const context = await browser.newContext({
       storageState: options.authStatePath,
-      extraHTTPHeaders: headers,
+      serviceWorkers: 'block',
     })
     const page = await context.newPage()
+    const forbiddenRequests: string[] = []
+    const cohortRequests: string[] = []
+    await page.route('**/*', async (route) => {
+      const request = route.request()
+      const url = new URL(request.url())
+      if (url.hostname === 'vercel.live' || url.hostname.endsWith('.vercel.live')) {
+        forbiddenRequests.push('vercel.live')
+        await route.abort()
+        return
+      }
+      if (url.origin === candidateOrigin) {
+        if (url.pathname === '/api/admin/outreach/warm-aca-cohort') cohortRequests.push(url.pathname)
+        await route.continue({ headers: { ...request.headers(), ...headers } })
+        return
+      }
+      if (url.origin === supabaseOrigin && url.pathname.startsWith('/auth/v1/')) {
+        await route.continue()
+        return
+      }
+      forbiddenRequests.push(url.origin)
+      await route.abort()
+    })
+    const isOutreach = new URL(routeUrl).pathname === '/admin/outreach'
+    const isDirectPlanning = isOutreach && new URL(routeUrl).searchParams.get('view') === 'planning'
+    const waitForCohort = () => page.waitForResponse(
+      (response) => new URL(response.url()).origin === candidateOrigin &&
+        new URL(response.url()).pathname === '/api/admin/outreach/warm-aca-cohort',
+      { timeout: 20_000 },
+    )
+    const directCohortResponse = isDirectPlanning ? waitForCohort() : null
     const response = await page.goto(routeUrl, { waitUntil: 'domcontentloaded' })
-    await page.waitForLoadState('networkidle').catch(() => undefined)
+    if (isOutreach) {
+      await page.getByRole('button', { name: 'Show warm planning backlog view' }).waitFor({ timeout: 20_000 })
+      let cohortResponse: Awaited<ReturnType<typeof waitForCohort>>
+      if (isDirectPlanning) {
+        cohortResponse = await directCohortResponse!
+      } else {
+        if (cohortRequests.length !== 0) throw new Error('ACA cohort was requested before Planning activation.')
+        const controlCohortResponse = waitForCohort()
+        await page.getByRole('button', { name: 'Show warm planning backlog view' }).click()
+        cohortResponse = await controlCohortResponse
+      }
+      if (cohortRequests.length !== 1 || !cohortResponse.ok()) throw new Error('Authenticated Planning did not load exactly one successful ACA cohort request.')
+      const cohort = await cohortResponse.json() as { complete?: boolean; review?: { rows?: unknown[] } }
+      if (!cohort.complete || !Array.isArray(cohort.review?.rows)) throw new Error('ACA cohort response is incomplete.')
+      await page.getByLabel('Warm outreach 100 ACA review').waitFor({ timeout: 20_000 })
+    }
+    if (forbiddenRequests.length) throw new Error(`QA blocked ${forbiddenRequests.length} unrelated or prohibited network request(s).`)
     const finalUrl = page.url()
     const bodyText = await page.locator('body').innerText({ timeout: 5000 }).catch(() => '')
 

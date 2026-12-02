@@ -10,6 +10,7 @@ interface AuthContextType {
   profile: UserProfile | null
   loading: boolean
   isAdmin: boolean
+  authError: boolean
 }
 
 const AuthContext = createContext<AuthContextType>({
@@ -18,6 +19,7 @@ const AuthContext = createContext<AuthContextType>({
   profile: null,
   loading: true,
   isAdmin: false,
+  authError: false,
 })
 
 const AUTH_REQUEST_TIMEOUT_MS = 8000
@@ -28,11 +30,13 @@ async function resolveWithTimeout<T>(
   timeoutMs: number,
   fallback: T,
   label: string,
+  onTimeout?: () => void,
 ): Promise<T> {
   let timeoutId: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<T>((resolve) => {
     timeoutId = setTimeout(() => {
       console.warn(`${label} timed out after ${timeoutMs}ms`)
+      onTimeout?.()
       resolve(fallback)
     }, timeoutMs)
   })
@@ -55,6 +59,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null)
   const [profile, setProfile] = useState<UserProfile | null>(null)
   const [loading, setLoading] = useState(true)
+  const [authError, setAuthError] = useState(false)
   const initialAuthDoneRef = useRef(false)
 
   // Helper function to fetch profile from API
@@ -101,12 +106,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // Get initial session: restore from storage first so we don't flash sign-in
     // while getUser() (server round-trip) is in flight
     const initAuth = async () => {
+      let timedOut = false
       try {
         const restoredSession = await resolveWithTimeout(
           getCurrentSession,
           AUTH_REQUEST_TIMEOUT_MS,
           null,
           'Initial session restore',
+          () => { timedOut = true },
         )
 
         if (restoredSession?.user) {
@@ -125,7 +132,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           AUTH_REQUEST_TIMEOUT_MS,
           null,
           'Current user request',
+          () => { timedOut = true },
         )
+        if (restoredSession && !currentUser) timedOut = true
         setUser(currentUser)
 
         if (currentUser) {
@@ -152,7 +161,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       } catch (error) {
         console.error('Auth init error:', error)
+        timedOut = true
       } finally {
+        setAuthError(timedOut)
         initialAuthDoneRef.current = true
         setLoading(false)
       }
@@ -163,6 +174,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // Listen for auth changes
     const { data: { subscription } } = onAuthStateChange(async (event, session) => {
       if (session?.user) {
+        setAuthError(false)
         setUser(session.user)
         setSession(session)
         // Note: We set loading true here, but ProtectedRoute will only show
@@ -210,6 +222,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     profile,
     loading,
     isAdmin,
+    authError,
   }
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

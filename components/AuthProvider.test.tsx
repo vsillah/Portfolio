@@ -16,7 +16,7 @@ vi.mock('@/lib/auth', () => ({
 }))
 
 function AuthProbe() {
-  const { loading, user, session, profile } = useAuth()
+  const { loading, user, session, profile, authError } = useAuth()
 
   return (
     <div>
@@ -24,6 +24,7 @@ function AuthProbe() {
       <div data-testid="user">{user ? 'user' : 'no-user'}</div>
       <div data-testid="session">{session ? 'session' : 'no-session'}</div>
       <div data-testid="profile">{profile ? 'profile' : 'no-profile'}</div>
+      <div data-testid="auth-error">{authError ? 'error' : 'clear'}</div>
     </div>
   )
 }
@@ -71,6 +72,7 @@ describe('AuthProvider', () => {
     expect(screen.getByTestId('user')).toHaveTextContent('no-user')
     expect(screen.getByTestId('session')).toHaveTextContent('no-session')
     expect(screen.getByTestId('profile')).toHaveTextContent('no-profile')
+    expect(screen.getByTestId('auth-error')).toHaveTextContent('error')
   })
 
   it('persists the replacement session received from an auth state change', async () => {

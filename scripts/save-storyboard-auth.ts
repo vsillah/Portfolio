@@ -62,7 +62,7 @@ export async function generateAuthState(opts: StoryboardAuthOptions = {}): Promi
     cookies: [],
     origins: [
       {
-        origin: baseUrl,
+        origin: new URL(baseUrl).origin,
         localStorage: [
           { name: storageKey, value: JSON.stringify(data.session) },
         ],

@@ -24,6 +24,7 @@ type VercelDeployment = {
 
 type ResolvedVercelProject = Required<ProjectLink> & {
   target?: 'preview' | 'production'
+  deploymentVerified?: boolean
 }
 
 function readProjectLink(cwd = process.cwd()): Required<ProjectLink> | null {
@@ -61,6 +62,17 @@ function projectLinkCandidates(cwd: string): string[] {
     const canonicalRoot = path.join(path.sep, ...parts.slice(1, worktreesIndex), canonicalName)
     candidates.push(canonicalRoot)
   }
+
+  // Codex-managed worktrees live outside Portfolio.worktrees. Resolve their
+  // shared Git directory to reuse the canonical checkout's Vercel project link.
+  try {
+    const commonDir = execFileSync('git', ['rev-parse', '--git-common-dir'], {
+      cwd: resolved,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim()
+    candidates.push(path.dirname(path.resolve(resolved, commonDir)))
+  } catch { /* Non-Git callers have only their local project link. */ }
 
   return [...new Set(candidates)]
 }
@@ -188,12 +200,15 @@ export function resolveVercelProjectForBaseUrl(
     return {
       orgId: link.orgId,
       projectId: deployment.projectId || link.projectId,
-      target: deployment.target === 'production' ? 'production' : 'preview',
+      target: deployment.target === 'production' || deployment.target === 'preview'
+        ? deployment.target : undefined,
+      deploymentVerified: deployment.target === 'production' || deployment.target === 'preview',
     }
   } catch {
     return {
       ...link,
       target,
+      deploymentVerified: false,
     }
   }
 }
