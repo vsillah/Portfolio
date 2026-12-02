@@ -17,6 +17,12 @@ const leads: WarmOutreachShortlistLead[] = Array.from({ length: 21 }, (_, index)
 const review = buildWarmAcaReview({ leads, now: '2026-12-02T15:00:00Z' })
 
 describe('WarmAcaReviewPanel mobile expansion', () => {
+  it('labels the synthetic Preview review visibly without opening an action gate', () => {
+    render(<WarmAcaReviewPanel review={review} loading={false} error={null} syntheticFixture />)
+    expect(screen.getByText('Synthetic Preview QA · read only · no real contacts')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /send/i })).not.toBeInTheDocument()
+  })
+
   it('puts the selected ACA detail immediately after its row with a closed send gate', async () => {
     const user = userEvent.setup()
     render(<WarmAcaReviewPanel review={review} loading={false} error={null} />)

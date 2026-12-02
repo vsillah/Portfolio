@@ -21,7 +21,7 @@ function CandidateDetails({ row, blockSize, id, className }: { row: WarmAcaRevie
   </div>
 }
 
-export default function WarmAcaReviewPanel({ review, loading, error }: { review: WarmAcaReview | null; loading: boolean; error: string | null }) {
+export default function WarmAcaReviewPanel({ review, loading, error, syntheticFixture = false }: { review: WarmAcaReview | null; loading: boolean; error: string | null; syntheticFixture?: boolean }) {
   const [blockSize, setBlockSize] = useState(20)
   const [page, setPage] = useState(1)
   const [selectedId, setSelectedId] = useState<number | null>(null)
@@ -35,6 +35,7 @@ export default function WarmAcaReviewPanel({ review, loading, error }: { review:
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div>
         <p className="text-xs font-semibold uppercase tracking-wide text-radiant-gold">Warm outreach · ACA review</p>
+        {syntheticFixture && <p className="mt-1 text-xs font-semibold text-amber-900 dark:text-amber-100">Synthetic Preview QA · read only · no real contacts</p>}
         <h2 className="mt-1 text-base font-semibold text-foreground">{review?.objective ?? 'Accelerated Workshop: One Decision to Momentum'}</h2>
         <p className="mt-1 text-xs text-muted-foreground">Complete warm cohort ranked by the existing priority score. Review only; no provider requests or sends.</p>
       </div>
