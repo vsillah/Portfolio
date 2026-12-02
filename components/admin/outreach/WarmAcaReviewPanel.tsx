@@ -15,9 +15,9 @@ function CandidateDetails({ row, blockSize, id, className }: { row: WarmAcaRevie
     <details className="mt-3 text-muted-foreground"><summary className="cursor-pointer">Source and gates</summary>
       {row.preparation.socialReference ? <div className="mt-2 break-all"><a href={row.preparation.socialReference.canonicalUrl} target="_blank" rel="noopener noreferrer" className="underline">Canonical source</a><p>Retrieved {row.preparation.socialReference.retrievedAt}</p><p>Expires {row.preparation.socialReference.expiresAt}</p><p>Fingerprint {row.preparation.socialReference.sourceFingerprint}</p><p>Privacy {row.preparation.socialReference.privacyDecision} · use {row.preparation.socialReference.permittedUse}</p></div> : <p className="mt-2">No attributable social source is attached.</p>}
       <p className="mt-2">Blockers: {row.preparation.blockers.join(', ') || 'none'}</p>
-      <p className="mt-2">Message version: {row.messageVersionKey}</p><p>Review key: {row.idempotencyKey}</p>
+      <p className="mt-2 break-all">Message version: {row.messageVersionKey}</p><p className="break-all">Review key: {row.idempotencyKey}</p>
     </details>
-    <p className="mt-3 rounded border border-amber-500/30 bg-amber-500/5 p-2 text-amber-100">Final SMS send gate closed. Exact recipient approval, current provider readiness, this message version, and idempotency are required before any future send.</p>
+    <p className="mt-3 rounded border border-amber-500/30 bg-amber-500/5 p-2 text-amber-900 dark:text-amber-100">Final SMS send gate closed. Exact recipient approval, current provider readiness, this message version, and idempotency are required before any future send.</p>
   </div>
 }
 

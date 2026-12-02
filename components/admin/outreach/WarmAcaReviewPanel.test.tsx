@@ -33,6 +33,18 @@ describe('WarmAcaReviewPanel mobile expansion', () => {
     expect(within(detail).queryByRole('button', { name: /send/i })).not.toBeInTheDocument()
   })
 
+  it('keeps the closed gate readable in light mode and long keys wrappable on mobile', async () => {
+    const user = userEvent.setup()
+    render(<WarmAcaReviewPanel review={review} loading={false} error={null} />)
+    await user.click(screen.getByRole('button', { name: /Review ACA preparation for Review contact 002/ }))
+    const detail = document.getElementById('warm-aca-mobile-detail-2')!
+    expect(within(detail).getByText(/Final SMS send gate closed/)).toHaveClass('text-amber-900', 'dark:text-amber-100')
+    expect(within(detail).getByText(/^Message version:/)).toHaveClass('break-all')
+    const reviewKey = within(detail).getByText(/^Review key:/)
+    expect(reviewKey).toHaveClass('break-all')
+    expect(reviewKey.textContent).toContain(review.rows[1].idempotencyKey)
+  })
+
   it('supports Enter to open and Space to close without moving keyboard focus', async () => {
     const user = userEvent.setup()
     render(<WarmAcaReviewPanel review={review} loading={false} error={null} />)
