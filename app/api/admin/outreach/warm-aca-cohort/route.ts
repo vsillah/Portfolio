@@ -3,6 +3,7 @@ import { verifyAdmin, isAuthError } from '@/lib/auth-server'
 import { supabaseAdmin } from '@/lib/supabase'
 import type { WarmOutreachShortlistLead } from '@/lib/warm-outreach-shortlist'
 import { buildWarmAcaReview } from '@/lib/warm-outreach-aca-review'
+import { buildWarmAcaQaFixture, WARM_ACA_QA_FIXTURE, warmAcaQaFixtureEnabled } from '@/lib/warm-outreach-aca-qa-fixture'
 
 export const dynamic = 'force-dynamic'
 
@@ -12,11 +13,23 @@ type QueueRow = { id: string; contact_submission_id: number; status: string; sub
 type ContactRef = { contact_submission_id: number }
 type EvidenceRef = ContactRef & { pain_point_category_id: string | null }
 type AuditRef = ContactRef & { status: string }
+type CohortBlocker = { code: 'cohort_under_100'; targetCount: 100; eligibleCount: number }
 
 /** Read-only, complete warm cohort for local review. The ordinary leads GET may reconcile state. */
 export async function GET(request: NextRequest) {
   const auth = await verifyAdmin(request)
   if (isAuthError(auth)) return NextResponse.json({ error: auth.error }, { status: auth.status })
+
+  const qaFixture = request.nextUrl.searchParams.get('qa_fixture')
+  if (qaFixture !== null) {
+    if (qaFixture !== WARM_ACA_QA_FIXTURE || !warmAcaQaFixtureEnabled()) {
+      return NextResponse.json({ error: 'Synthetic cohort fixture unavailable.' }, { status: 404 })
+    }
+    return NextResponse.json({
+      review: buildWarmAcaQaFixture(), complete: true, total: 100,
+      qa_fixture: { id: WARM_ACA_QA_FIXTURE, synthetic: true, preview_only: true, read_only: true, external_execution_enabled: false },
+    }, { headers: { 'Cache-Control': 'no-store' } })
+  }
 
   try {
     const contacts: Array<Record<string, unknown> & { id: number }> = []
@@ -89,7 +102,12 @@ export async function GET(request: NextRequest) {
         })
       }
     }
-    return NextResponse.json({ review: buildWarmAcaReview({ leads, now: new Date().toISOString() }), complete: true, total: leads.length }, { headers: { 'Cache-Control': 'no-store' } })
+    const review = buildWarmAcaReview({ leads, now: new Date().toISOString() })
+    if (!review.complete || review.rows.length !== 100 || review.eligibleCohortCount < 100) {
+      const blocker: CohortBlocker = { code: 'cohort_under_100', targetCount: 100, eligibleCount: review.eligibleCohortCount }
+      return NextResponse.json({ complete: false, blocker }, { status: 409, headers: { 'Cache-Control': 'no-store' } })
+    }
+    return NextResponse.json({ review, complete: true, total: leads.length }, { headers: { 'Cache-Control': 'no-store' } })
   } catch {
     return NextResponse.json({ error: 'Complete warm cohort unavailable; review ranking withheld.' }, { status: 503 })
   }

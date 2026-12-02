@@ -357,6 +357,7 @@ export default function OutreachAdminPage() {
 
 function OutreachContent() {
   const searchParams = useSearchParams()
+  const warmAcaQaFixture = searchParams?.get('qa_fixture') === 'synthetic-100-candidates'
   const router = useRouter()
   const [warmCalendarItems, setWarmCalendarItems] = useState<SocialContentCalendarItem[]>([])
   const [warmCalendarId, setWarmCalendarId] = useState(searchParams?.get('calendarItemId') ?? '')
@@ -1553,7 +1554,7 @@ function OutreachContent() {
     setWarmAcaError(null)
     getCurrentSession().then(async (session) => {
       if (!session) throw new Error('Sign in to load the complete warm cohort.')
-      const response = await fetch('/api/admin/outreach/warm-aca-cohort', {
+      const response = await fetch(`/api/admin/outreach/warm-aca-cohort${warmAcaQaFixture ? '?qa_fixture=synthetic-100-candidates' : ''}`, {
         headers: { Authorization: `Bearer ${session.access_token}` }, cache: 'no-store',
       })
       if (!response.ok) throw new Error('Complete warm cohort unavailable. Review ranking is withheld.')
@@ -1564,7 +1565,7 @@ function OutreachContent() {
       if (!cancelled) { setWarmAcaReview(null); setWarmAcaError(error instanceof Error ? error.message : 'Complete warm cohort unavailable.') }
     }).finally(() => { if (!cancelled) setWarmAcaLoading(false) })
     return () => { cancelled = true }
-  }, [leadView, activeTab])
+  }, [leadView, activeTab, warmAcaQaFixture])
   const selectWarmCalendar = (id: string) => {
     setWarmCalendarId(id)
     const url = new URL(window.location.href)
@@ -2008,7 +2009,7 @@ function OutreachContent() {
         {/* Warm Planning View Content */}
         {activeTab === 'leads' && leadView === 'planning' && (
           <>
-            <WarmAcaReviewPanel review={warmAcaReview} loading={warmAcaLoading} error={warmAcaError} />
+            <WarmAcaReviewPanel review={warmAcaReview} loading={warmAcaLoading} error={warmAcaError} syntheticFixture={warmAcaQaFixture && !!warmAcaReview} />
             {showWarmOutreachShortlist ? (
               <>
                 <WarmPlanningBacklogPanel
