@@ -6,6 +6,6 @@ import { isInstagramHandoffReadinessFixturePath } from '@/lib/instagram-handoff-
 
 export default function ConditionalSpeedInsights() {
   const pathname = usePathname();
-  if (pathname === "/work/trumpet-trainer/recruitment" || isInstagramHandoffReadinessFixturePath(pathname)) return null;
+  if (pathname === "/work/trumpet-trainer/recruitment" || pathname === "/admin/outreach/aca-review-qa" || isInstagramHandoffReadinessFixturePath(pathname)) return null;
   return <SpeedInsights />;
 }

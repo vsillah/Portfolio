@@ -18,4 +18,16 @@ describe("Speed Insights route boundary", () => {
     render(<ConditionalSpeedInsights />);
     expect(screen.getByTestId("speed-insights")).toBeInTheDocument();
   });
+
+  it("omits telemetry only from the synthetic ACA review route", () => {
+    usePathname.mockReturnValue("/admin/outreach/aca-review-qa");
+    render(<ConditionalSpeedInsights />);
+    expect(screen.queryByTestId("speed-insights")).not.toBeInTheDocument();
+  });
+
+  it.each(["/admin/outreach", "/admin/outreach/aca-review-qa/other"])("preserves outreach telemetry on %s", (pathname) => {
+    usePathname.mockReturnValue(pathname);
+    render(<ConditionalSpeedInsights />);
+    expect(screen.getByTestId("speed-insights")).toBeInTheDocument();
+  });
 });
