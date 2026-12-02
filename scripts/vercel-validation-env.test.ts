@@ -18,6 +18,7 @@ import {
   getVercelAutomationBypassSecretForBaseUrl,
   getVercelEnvTargetForBaseUrl,
   getVercelProjectEnvValuesForBaseUrl,
+  resolveVercelProjectForBaseUrl,
 } from './vercel-validation-env'
 
 describe('vercel validation env helpers', () => {
@@ -42,6 +43,39 @@ describe('vercel validation env helpers', () => {
   afterEach(() => {
     fs.rmSync(tempRoot, { recursive: true, force: true })
     vi.unstubAllEnvs()
+  })
+
+  it.each([
+    [null, 'preview'],
+    ['production', 'production'],
+  ])('verifies an exact Vercel deployment with target %s as %s', (target, expected) => {
+    mocks.execFileSync.mockImplementation((_command, args) => {
+      if (args[1] === '/v13/deployments/portfolio-git-qa.vercel.app?teamId=team_1') {
+        return JSON.stringify({ projectId: 'prj_portfolio', target })
+      }
+      throw new Error(`unexpected endpoint ${args[1]}`)
+    })
+
+    expect(resolveVercelProjectForBaseUrl('https://portfolio-git-qa.vercel.app', worktreeRoot)).toEqual({
+      orgId: 'team_1',
+      projectId: 'prj_portfolio',
+      target: expected,
+      deploymentVerified: true,
+    })
+  })
+
+  it('does not verify a target-null receipt without its project binding', () => {
+    mocks.execFileSync.mockImplementation((_command, args) => {
+      if (args[1] === '/v13/deployments/portfolio-git-qa.vercel.app?teamId=team_1') {
+        return JSON.stringify({ target: null })
+      }
+      throw new Error(`unexpected endpoint ${args[1]}`)
+    })
+
+    expect(resolveVercelProjectForBaseUrl('https://portfolio-git-qa.vercel.app', worktreeRoot)).toMatchObject({
+      target: 'preview',
+      deploymentVerified: false,
+    })
   })
 
   it('resolves a staging alias to the staging project production env from a sibling worktree', () => {

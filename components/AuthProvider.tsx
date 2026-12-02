@@ -10,6 +10,7 @@ interface AuthContextType {
   profile: UserProfile | null
   loading: boolean
   isAdmin: boolean
+  authError: boolean
 }
 
 const AuthContext = createContext<AuthContextType>({
@@ -18,21 +19,31 @@ const AuthContext = createContext<AuthContextType>({
   profile: null,
   loading: true,
   isAdmin: false,
+  authError: false,
 })
 
 const AUTH_REQUEST_TIMEOUT_MS = 8000
 const PROFILE_REQUEST_TIMEOUT_MS = 10000
+
+class ProfileVerificationError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'ProfileVerificationError'
+  }
+}
 
 async function resolveWithTimeout<T>(
   operation: () => Promise<T>,
   timeoutMs: number,
   fallback: T,
   label: string,
+  onTimeout?: () => void,
 ): Promise<T> {
   let timeoutId: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<T>((resolve) => {
     timeoutId = setTimeout(() => {
       console.warn(`${label} timed out after ${timeoutMs}ms`)
+      onTimeout?.()
       resolve(fallback)
     }, timeoutMs)
   })
@@ -55,6 +66,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null)
   const [profile, setProfile] = useState<UserProfile | null>(null)
   const [loading, setLoading] = useState(true)
+  const [authError, setAuthError] = useState(false)
   const initialAuthDoneRef = useRef(false)
 
   // Helper function to fetch profile from API
@@ -65,6 +77,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     try {
       const url = `/api/user/profile${forceRefresh ? '?t=' + Date.now() : ''}`
+      let requestTimedOut = false
       const response = await resolveWithTimeout(
         () =>
           fetch(url, {
@@ -76,24 +89,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         PROFILE_REQUEST_TIMEOUT_MS,
         null,
         'Profile request',
+        () => { requestTimedOut = true },
       )
 
-      if (!response) {
-        return null
-      }
+      if (!response && requestTimedOut) throw new ProfileVerificationError('Profile request timed out.')
+      if (!response) throw new ProfileVerificationError('Profile request returned no response.')
 
       if (!response.ok) {
         if (response.status === 401) {
           return null
         }
-        throw new Error(`Failed to fetch profile: ${response.status}`)
+        throw new ProfileVerificationError(`Profile request returned ${response.status}.`)
       }
 
       const data = await response.json()
       return data.profile as UserProfile | null
     } catch (error) {
-      console.error('Error fetching profile from API:', error)
-      return null
+      const verificationError = error instanceof ProfileVerificationError
+        ? error : new ProfileVerificationError('Profile request failed.')
+      console.error('Error fetching profile from API:', verificationError)
+      throw verificationError
     }
   }
 
@@ -101,12 +116,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // Get initial session: restore from storage first so we don't flash sign-in
     // while getUser() (server round-trip) is in flight
     const initAuth = async () => {
+      let verificationFailed = false
       try {
         const restoredSession = await resolveWithTimeout(
           getCurrentSession,
           AUTH_REQUEST_TIMEOUT_MS,
           null,
           'Initial session restore',
+          () => { verificationFailed = true },
         )
 
         if (restoredSession?.user) {
@@ -117,6 +134,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             setProfile(userProfile)
           } catch (profileError) {
             console.warn('Profile fetch error:', profileError)
+            verificationFailed = true
           }
         }
 
@@ -125,7 +143,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           AUTH_REQUEST_TIMEOUT_MS,
           null,
           'Current user request',
+          () => { verificationFailed = true },
         )
+        if (restoredSession && !currentUser) verificationFailed = true
         setUser(currentUser)
 
         if (currentUser) {
@@ -143,6 +163,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
                 setProfile(userProfile)
               } catch (profileError) {
                 console.warn('Profile fetch error:', profileError)
+                verificationFailed = true
               }
             }
           }
@@ -152,7 +173,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       } catch (error) {
         console.error('Auth init error:', error)
+        verificationFailed = true
       } finally {
+        setAuthError(verificationFailed)
         initialAuthDoneRef.current = true
         setLoading(false)
       }
@@ -163,6 +186,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // Listen for auth changes
     const { data: { subscription } } = onAuthStateChange(async (event, session) => {
       if (session?.user) {
+        setAuthError(false)
         setUser(session.user)
         setSession(session)
         // Note: We set loading true here, but ProtectedRoute will only show
@@ -179,8 +203,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             // If profile is null, it will be created by the database trigger
             // We'll get it on the next auth state change
           } catch (profileError) {
-            // Silently handle all profile errors - they're expected during initial setup
             console.warn('Profile fetch error in auth change:', profileError)
+            setProfile(null)
+            setAuthError(true)
           } finally {
             setLoading(false) // Only set loading false after profile fetch completes
           }
@@ -210,6 +235,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     profile,
     loading,
     isAdmin,
+    authError,
   }
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
