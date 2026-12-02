@@ -127,5 +127,6 @@ describe('optional SMS form', () => {
     expect(analytics.contactFormSubmit).toHaveBeenCalledWith()
     expect(screen.getByRole('link', { name: 'Privacy Policy' })).toHaveAttribute('href', '/legal/privacy')
     expect(screen.getByRole('link', { name: 'SMS Terms' })).toHaveAttribute('href', '/legal/terms#sms')
+    expect(screen.getByRole('link', { name: 'SMS opt-in verification' })).toHaveAttribute('href', '/sms-opt-in')
   })
 })
