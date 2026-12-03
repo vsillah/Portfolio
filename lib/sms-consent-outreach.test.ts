@@ -39,7 +39,8 @@ describe('current outreach SMS consent review', () => {
   it('projects each consent state without granting SMS send authority', () => {
     expect(projectConsentState(record, evidence, now).state).toBe('verified_current')
     expect(projectConsentState(record, null, now).state).toBe('not_invited')
-    expect(projectConsentState(record, { ...evidence, state: 'pending_evidence' }, now).state).toBe('pending_verification')
+    expect(projectConsentState(record, { ...evidence, state: 'pending_evidence', phoneControlVerified: false }, now)).toMatchObject({ state: 'pending_verification', smsSendEligible: false })
+    expect(projectConsentState(record, { ...evidence, state: 'phone_control_challenge_pending', phoneControlVerified: false }, now)).toMatchObject({ state: 'pending_verification', smsSendEligible: false })
     expect(projectConsentState(record, { ...evidence, state: 'revoked' }, now).state).toBe('revoked')
     expect(projectConsentState(record, { ...evidence, state: 'expired' }, now).state).toBe('expired')
     expect(projectConsentState(record, { ...evidence, state: 'number_reassigned' }, now).state).toBe('identity_phone_unresolved')
@@ -55,6 +56,19 @@ describe('current outreach SMS consent review', () => {
     expect(projectConsentState({ ...record, suppressionCheckedAt: '2026-12-01T00:00:00.000Z' }, null, now).state).toBe('ineligible')
     expect(projectConsentState(record, { ...evidence, expiresAt: now }, now).state).toBe('expired')
     expect(projectConsentState(record, { ...evidence, disclosureVersion: 'old' }, now).state).toBe('expired')
+  })
+
+  it('keeps fail-closed states ahead of pending verification', () => {
+    const pending = { ...evidence, state: 'pending_evidence' as const, phoneControlVerified: false }
+    expect(projectConsentState(record, { ...pending, suppressionClear: false }, now).state).toBe('suppressed')
+    expect(projectConsentState(record, { ...pending, contactKeyMatches: false }, now).state).toBe('identity_phone_unresolved')
+    expect(projectConsentState(record, { ...pending, numberOwnershipCurrent: false }, now).state).toBe('identity_phone_unresolved')
+    expect(projectConsentState(record, { ...pending, state: 'ownership_invalidated' }, now).state).toBe('identity_phone_unresolved')
+    expect(projectConsentState(record, { ...pending, state: 'number_reassigned' }, now).state).toBe('identity_phone_unresolved')
+    expect(projectConsentState(record, { ...pending, state: 'revoked' }, now).state).toBe('revoked')
+    expect(projectConsentState(record, { ...pending, state: 'expired' }, now).state).toBe('expired')
+    expect(projectConsentState(record, { ...pending, suppressionCheckedAt: '2026-12-01T00:00:00.000Z' }, now).state).toBe('ineligible')
+    expect(projectConsentState(record, { ...evidence, phoneControlVerified: false }, now).state).toBe('identity_phone_unresolved')
   })
 
   it('uses the complete supplied cohort and excludes terminal records', () => {
