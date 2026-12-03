@@ -20,7 +20,7 @@ export default function SmsConsentOutreachReviewPanel({ cohort, synthetic = fals
 
   return <section aria-label="SMS permission review" className="rounded-lg border border-silicon-slate/70 bg-background p-3 text-foreground sm:p-5">
     <div className="flex flex-wrap items-start justify-between gap-3">
-      <div><p className="text-xs font-semibold uppercase tracking-wide text-radiant-gold">Lead Pipeline · Warm Outreach</p><h1 className="mt-1 text-xl font-semibold">SMS permission review</h1><p className="mt-1 text-sm text-muted-foreground">Optional invitation preparation. Existing outreach copy stays unchanged. No invitation, verification challenge, provider call, or send is available.</p></div>
+      <div><p className="text-xs font-semibold uppercase tracking-wide text-radiant-gold">Lead Pipeline · Warm Outreach</p><h1 className="mt-1 text-xl font-semibold">SMS permission review</h1><p className="mt-1 text-sm text-muted-foreground">{synthetic ? 'Local invitation exercise above. These records show consent states; phone verification and sending remain closed.' : 'Optional invitation preparation. Existing outreach copy stays unchanged. No invitation, verification challenge, provider call, or send is available.'}</p></div>
       <div className="rounded border border-silicon-slate/70 px-3 py-2 text-sm" aria-label="Current outreach count">{cohort.total} current review records</div>
     </div>
     {synthetic && <p className="mt-2 text-xs text-amber-900 dark:text-amber-100">Synthetic local QA · no real contacts</p>}

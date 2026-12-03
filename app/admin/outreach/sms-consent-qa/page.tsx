@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { notFound } from 'next/navigation'
 import SmsConsentOutreachReviewPanel from '@/components/admin/outreach/SmsConsentOutreachReviewPanel'
+import SmsConsentInvitationQaControls from '@/components/admin/outreach/SmsConsentInvitationQaControls'
 import { buildConsentOutreachCohort, type ConsentEvidenceProjection, type CurrentOutreachRecord } from '@/lib/sms-consent-outreach'
 import { SMS_OPT_IN_DISCLOSURE_VERSION, SMS_OPT_IN_PROGRAM } from '@/lib/sms-opt-in-verification'
 
@@ -27,5 +28,5 @@ export default function SmsConsentQaPage() {
     [2, verified], [3, { ...verified, contactId: 3, state: 'pending_evidence', phoneControlVerified: false }],
     [4, { ...verified, contactId: 4, state: 'revoked' }], [5, { ...verified, contactId: 5, state: 'suppressed', suppressionClear: false }],
   ])
-  return <main className="min-h-screen bg-background p-3 text-foreground sm:p-8"><div className="mx-auto max-w-5xl"><SmsConsentOutreachReviewPanel cohort={buildConsentOutreachCohort(records, evidence, now)} synthetic /></div></main>
+  return <main className="min-h-screen bg-background p-3 text-foreground sm:p-8"><div className="mx-auto max-w-5xl"><SmsConsentInvitationQaControls /><div className="mt-4"><SmsConsentOutreachReviewPanel cohort={buildConsentOutreachCohort(records, evidence, now)} synthetic /></div></div></main>
 }
