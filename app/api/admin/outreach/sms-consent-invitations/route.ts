@@ -10,6 +10,11 @@ const headers = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
 export async function POST(request: NextRequest) {
   const auth = await verifyAdmin(request)
   if (isAuthError(auth)) return NextResponse.json({ error: auth.error }, { status: auth.status, headers })
+  // The public recipient route does not yet redeem real invitations. A separate
+  // reviewed activation must precede any real-contact issuance.
+  if (process.env.SMS_CONSENT_REAL_ISSUER_ENABLED !== 'true') {
+    return NextResponse.json({ error: 'Issuer inactive' }, { status: 404, headers })
+  }
   let body: unknown
   try { body = await request.json() } catch { return NextResponse.json({ error: 'Invalid request' }, { status: 400, headers }) }
   if (!body || typeof body !== 'object' || Array.isArray(body) ||

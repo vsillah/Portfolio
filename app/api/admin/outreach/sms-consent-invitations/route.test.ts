@@ -13,7 +13,13 @@ const body = { approvalId: '11111111-1111-4111-8111-111111111111', idempotencyKe
 const request = (value: unknown) => new NextRequest(url, { method: 'POST', body: JSON.stringify(value), headers: { 'content-type': 'application/json' } })
 
 describe('real-contact issuer route', () => {
-  beforeEach(() => { vi.clearAllMocks(); mocks.verifyAdmin.mockResolvedValue({ user: { id: '33333333-3333-4333-8333-333333333333' }, isAdmin: true }) })
+  beforeEach(() => { vi.clearAllMocks(); vi.stubEnv('SMS_CONSENT_REAL_ISSUER_ENABLED', 'true'); mocks.verifyAdmin.mockResolvedValue({ user: { id: '33333333-3333-4333-8333-333333333333' }, isAdmin: true }) })
+  it('remains inactive without an explicit later activation', async () => {
+    vi.stubEnv('SMS_CONSENT_REAL_ISSUER_ENABLED', '')
+    const response = await POST(request(body))
+    expect(response.status).toBe(404)
+    expect(mocks.issue).not.toHaveBeenCalled()
+  })
   it('blocks unauthenticated and non-admin callers before issuer access', async () => {
     for (const status of [401, 403]) {
       mocks.verifyAdmin.mockResolvedValueOnce({ error: 'Denied', status })
