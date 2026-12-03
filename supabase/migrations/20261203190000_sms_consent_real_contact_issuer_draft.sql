@@ -69,14 +69,20 @@ create table public.sms_consent_invitation_approvals (
 alter table public.sms_consent_invitation_approvals enable row level security;
 revoke all on public.sms_consent_invitation_approvals from public, anon, authenticated, service_role;
 grant select on public.sms_consent_invitation_approvals to service_role;
--- The issuer may atomically claim only the invitation ID. Approval contents are immutable.
-grant update (issued_invitation_id) on public.sms_consent_invitation_approvals to service_role;
+-- The issuer may atomically claim the invitation ID; revocation is one-way.
+-- Approval message, identity, rights, and suppression contents are immutable.
+grant update (issued_invitation_id, revoked_at) on public.sms_consent_invitation_approvals to service_role;
 create function public.sms_guard_invitation_approval_update()
 returns trigger language plpgsql security invoker set search_path = public, pg_temp as $$
 begin
-  if old.issued_invitation_id is not null or new.issued_invitation_id is null
-    or new.issued_invitation_id = old.issued_invitation_id then
-    raise exception 'approval_already_claimed';
+  if (to_jsonb(new) - 'issued_invitation_id' - 'revoked_at')
+      is distinct from (to_jsonb(old) - 'issued_invitation_id' - 'revoked_at')
+    or (old.issued_invitation_id is not null and
+      new.issued_invitation_id is distinct from old.issued_invitation_id)
+    or (old.revoked_at is not null and new.revoked_at is distinct from old.revoked_at)
+    or (new.issued_invitation_id is not null and new.revoked_at is not null)
+    or (new.issued_invitation_id is null and new.revoked_at is null) then
+    raise exception 'approval_immutable_or_already_claimed';
   end if;
   return new;
 end $$;

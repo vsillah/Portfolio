@@ -73,6 +73,8 @@ describe('unapplied real-contact issuer contract', () => {
         (select count(*)::int from public.sms_consent_invitation_receipts) as receipt_count,
         issued_invitation_id as claimed_id from public.sms_consent_invitation_approvals where approval_id = $1`,[approvalId])
       expect(state.rows[0]).toEqual({ receipt_count: 1, claimed_id: issuedId })
+      await expect(db.query(`update public.sms_consent_invitation_approvals
+        set invitation_message = 'Changed after approval' where approval_id = $1`,[approvalId])).rejects.toThrow()
     } finally { await db.close() }
   })
 })
