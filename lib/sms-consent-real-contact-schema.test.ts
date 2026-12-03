@@ -22,9 +22,12 @@ describe('unapplied real-contact issuer contract', () => {
           removed_at timestamptz, is_test_data boolean default false);
         create table public.outreach_queue(id uuid primary key, contact_submission_id bigint not null,
           status text, body text, is_test_data boolean default false);
+        create table public.contact_communications(contact_submission_id bigint not null, status text);
         create table public.sms_opt_in_evidence(evidence_id uuid primary key, contact_key uuid not null);
         insert into auth.users values ('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee');
-        insert into public.contact_submissions(id,name,email) values (1,'Review recipient A','synthetic@example.test'),(2,'Review recipient B','other@example.test');
+        insert into public.contact_submissions(id,name,email,outreach_status) values
+          (1,'Review recipient A','synthetic@example.test','not_contacted'),
+          (2,'Review recipient B','other@example.test','not_contacted');
         insert into public.outreach_queue values
           ('${queue}',1,'approved','Synthetic original',false),
           ('${variant}',1,'draft','Older variant',false),
@@ -67,6 +70,9 @@ describe('unapplied real-contact issuer contract', () => {
       const issue = (value: typeof row) => db.query<{ accepted: boolean }>(
         'select public.sms_issue_approved_invitation($1,$2,$3,$4::jsonb) as accepted',
         [approvalId,admin,'2026-12-03T12:01:00Z',JSON.stringify(value)])
+      await db.query(`insert into public.contact_communications values (1,'suppressed')`)
+      expect((await issue(row)).rows[0]).toEqual({ accepted: false })
+      await db.query(`delete from public.contact_communications where contact_submission_id = 1`)
       expect((await issue(row)).rows[0]).toEqual({ accepted: true })
       expect((await issue({ ...row, invitation_id: '88888888-8888-4888-8888-888888888888' })).rows[0]).toEqual({ accepted: false })
       const state = await db.query<{ receipt_count: number; claimed_id: string }>(`select

@@ -121,9 +121,17 @@ begin
       and exists (select 1 from public.contact_submissions c
         where c.id = a.contact_submission_id and c.do_not_contact = false
           and c.removed_at is null and c.is_test_data = false
+          and lower(coalesce(c.outreach_status,'')) in
+            ('new','not_contacted','draft','pending','approved','contacted','sequence_active','no_response','in_conversation','replied')
+          and lower(coalesce(c.qualification_status,'')) not in
+            ('invalid','duplicate','cancelled','completed','unqualified')
           and encode(extensions.digest(convert_to(c.id::text || ':' || lower(trim(c.name)) || ':' || lower(trim(c.email)),'UTF8'),'sha256'),'hex') = a.recipient_identity_digest
           and (select count(*) from public.contact_submissions same_email
             where lower(trim(same_email.email)) = lower(trim(c.email))) = 1)
+      and not exists (select 1 from public.contact_communications comm
+        where comm.contact_submission_id = a.contact_submission_id
+          and lower(coalesce(comm.status,'')) in
+            ('unsubscribed','opted_out','suppressed','do_not_contact'))
       and exists (select 1 from public.outreach_queue q
         where q.id = a.outreach_queue_id and q.contact_submission_id = a.contact_submission_id
           and q.is_test_data = false and q.status in ('draft','approved','sent','replied')
