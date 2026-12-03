@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto'
 import { NextRequest, NextResponse } from 'next/server'
 
 import { GET as getRelationshipPacket } from '../relationship-packet/route'
@@ -13,8 +14,6 @@ import {
   type WarmSmsStoredSendApproval,
 } from '@/lib/warm-outreach-sms-live-execution'
 import {
-  buildWarmSmsProviderReadiness,
-  type WarmSmsProviderCapabilityKey,
   type WarmSmsProviderTransportConfigInput,
 } from '@/lib/warm-outreach-sms-provider-readiness'
 import type { WarmSmsReadiness } from '@/lib/warm-outreach-sms-readiness'
@@ -77,15 +76,6 @@ const SMS_ENV_KEYS = [
   'ENABLE_WARM_SMS_PROVIDER_EXECUTION',
   'SMS_PROVIDER_UNAVAILABLE_REASON',
 ] as const
-
-const LIVE_SEND_CAPABILITY_KEYS: WarmSmsProviderCapabilityKey[] = [
-  'outbound_message_submission',
-  'delivery_status_callbacks',
-  'inbound_opt_out_ingestion',
-  'sender_identity_compliance',
-  'idempotent_submission',
-  'sandbox_or_no_send_test',
-]
 
 function metadataRecord(value: unknown): MetadataRecord {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -312,89 +302,6 @@ function senderRuntimeValue() {
     stringValue(process.env.WARM_SMS_TELNYX_FROM_NUMBER)
 }
 
-function providerReadinessForLiveSend(input: {
-  smsReadiness: WarmSmsReadiness
-  transportConfig: WarmSmsProviderTransportConfigInput
-  approval: WarmSmsStoredSendApproval | null
-  noSendCanaryPassed: boolean
-  item: QueueRow
-}) {
-  const base = input.smsReadiness.providerReadiness
-  const hasSuppressionBlocker =
-    base.consentAndSuppression.status === 'suppressed' ||
-    input.item.contact_submissions?.do_not_contact === true ||
-    Boolean(input.item.contact_submissions?.removed_at)
-
-  if (
-    hasSuppressionBlocker ||
-    cleanApprovalStatus(input.approval) !== 'approved' ||
-    !input.noSendCanaryPassed
-  ) {
-    return base
-  }
-
-  const now = new Date().toISOString()
-  const evidence = {
-    status: 'verified' as const,
-    evidence:
-      'Redacted Portfolio activation evidence is present for this exact approved queue, with the no-send canary passed before live execution.',
-  }
-  const capabilityEvidence = Object.fromEntries(
-    LIVE_SEND_CAPABILITY_KEYS.map((key) => [
-      key,
-      evidence,
-    ]),
-  )
-
-  return buildWarmSmsProviderReadiness({
-    provider: {
-      name: 'Telnyx Messaging',
-      configured: true,
-      enabled: true,
-    },
-    consent: {
-      knownRelationshipBasis: input.smsReadiness.relationshipRationale.status === 'present',
-      relationshipBasisNote: input.smsReadiness.relationshipRationale.basis,
-      phoneProvenance: stringValue(input.item.contact_submissions?.phone_number)
-        ? 'known'
-        : 'missing',
-      phoneProvenanceNote:
-        input.smsReadiness.phoneReadiness.provenance ??
-        'Portfolio contact record has a reviewed phone source for this approved SMS queue.',
-      permissionStatus: 'documented',
-      permissionNote:
-        'Current per-recipient approval is recorded on warm_sms_send_authorization for this exact SMS queue and message version.',
-      optOutStop: false,
-      wrongNumber: false,
-      doNotContact: input.item.contact_submissions?.do_not_contact === true ||
-        Boolean(input.item.contact_submissions?.removed_at),
-      lastContactAt: null,
-      cooldownDays: 0,
-      auditedAt: stringValue(input.approval?.approved_at) ?? now,
-    },
-    draftApproval: {
-      approvedForProviderDraftCreation: true,
-    },
-    activation: {
-      providerSelectionStatus: 'selected',
-      providerSelectionNote:
-        'Telnyx Messaging is selected for this one-recipient live canary.',
-      providerSetupCandidate: 'telnyx_messaging',
-      configurationStatus: 'verified_disabled',
-      configurationNote:
-        'Redacted Vercel provider references were reviewed before temporary execution activation.',
-      noSendCanaryPassed: true,
-      capabilityEvidence,
-      reviewedAt: now,
-    },
-    transportConfig: {
-      ...input.transportConfig,
-      ENABLE_WARM_SMS_PROVIDER_EXECUTION: 'false',
-    },
-    now,
-  })
-}
-
 function cleanApprovalStatus(approval: WarmSmsStoredSendApproval | null) {
   return stringValue(approval?.status)?.toLowerCase() ?? null
 }
@@ -516,13 +423,7 @@ export async function POST(
 
     const transportConfig = smsTransportConfigFromEnv()
     const noSendCanaryPassedForRow = noSendCanaryPassed(generationInputs, approval)
-    const providerReadiness = providerReadinessForLiveSend({
-      smsReadiness: relationshipBody.smsReadiness,
-      transportConfig,
-      approval,
-      noSendCanaryPassed: noSendCanaryPassedForRow,
-      item,
-    })
+    const providerReadiness = relationshipBody.smsReadiness.providerReadiness
     const initialReadiness = buildWarmSmsTelnyxLiveSendReadiness({
       providerReadiness,
       transportConfig,
@@ -706,11 +607,56 @@ export async function POST(
       })
     }
 
+    // This lookup fails closed if the suppression migration or private fingerprint key is absent.
+    const phoneHmacKey = process.env.WARM_SMS_PHONE_HMAC_KEY
+    if (!phoneHmacKey || phoneHmacKey.length < 32) {
+      return blockedResponse({
+        message: 'Warm SMS execution blocked. Atomic suppression lookup is unavailable.',
+        blockers: ['Atomic suppression lookup is unavailable.'],
+        status: 503,
+        readiness,
+      })
+    }
+    const recipientPhone = item.contact_submissions?.phone_number?.trim()
+    if (!recipientPhone || !/^\+[1-9][0-9]{7,14}$/.test(recipientPhone)) {
+      return blockedResponse({
+        message: 'Warm SMS execution blocked. Recipient phone cannot be matched to STOP suppression.',
+        blockers: ['Recipient phone is not a canonical E.164 value.'],
+        status: 409,
+        readiness,
+      })
+    }
+    const phoneFingerprint = createHmac('sha256', phoneHmacKey)
+      .update(recipientPhone).digest('hex')
     const fromPhone = senderRuntimeValue()
     if (!fromPhone) {
       return blockedResponse({
         message: 'Warm SMS execution blocked. Telnyx sender/profile runtime value is missing.',
         blockers: ['Telnyx sender/profile runtime value is missing.'],
+        status: 409,
+        readiness,
+      })
+    }
+    const assignedProfileId = process.env.WARM_SMS_TELNYX_ASSIGNED_PROFILE_ID
+    if (!assignedProfileId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(assignedProfileId)) {
+      return blockedResponse({
+        message: 'Warm SMS execution blocked. Assigned Telnyx profile identity is unavailable.',
+        blockers: ['Assigned Telnyx profile identity is unavailable.'],
+        status: 503,
+        readiness,
+      })
+    }
+    const claimResult = await supabaseAdmin.rpc('warm_sms_claim_send_if_clear', {
+      p_profile_id: assignedProfileId,
+      p_contact_submission_id: item.contact_submission_id,
+      p_outreach_queue_id: item.id,
+      p_phone_fingerprint: phoneFingerprint,
+      p_idempotency_key: expectedAuthorization.idempotencyKey,
+    })
+    if (claimResult.error || claimResult.data !== 'claimed') {
+      return blockedResponse({
+        message: 'Warm SMS execution blocked by STOP suppression, duplicate claim, or unavailable atomic authority.',
+        blockers: ['Atomic send claim was not granted.'],
         status: 409,
         readiness,
       })
@@ -766,7 +712,7 @@ export async function POST(
     }
 
     const providerResult = await sendWarmSmsViaTelnyx({
-      toPhone: item.contact_submissions!.phone_number!,
+      toPhone: recipientPhone,
       fromPhone,
       messageBody: item.body!,
       idempotencyKey: expectedAuthorization.idempotencyKey,

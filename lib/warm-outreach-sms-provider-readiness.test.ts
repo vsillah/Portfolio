@@ -54,6 +54,21 @@ function input(
 }
 
 describe('warm SMS provider readiness', () => {
+  it('does not count a claimed verification without its own source binding', () => {
+    const readiness = buildWarmSmsProviderReadiness(input({
+      activation: {
+        providerSelectionStatus: 'selected', providerSelectionNote: 'Synthetic.',
+        configurationStatus: 'verified_disabled', configurationNote: 'Synthetic.',
+        noSendCanaryPassed: true, reviewedAt: '2026-08-29T12:30:00.000Z',
+        capabilityEvidence: {
+          outbound_message_submission: { status: 'verified', evidence: 'Claim only.' },
+          delivery_status_callbacks: { status: 'verified', evidence: 'Invalid digest.', sourceRef: 'synthetic://delivery', sourceDigest: 'bad', observedAt: '2026-08-29T12:00:00Z' },
+        },
+      },
+    }))
+    expect(readiness.activationReadiness.capabilitySummary.verified).toBe(0)
+    expect(readiness.activationReadiness.capabilitySummary.status).toBe('gaps_remain')
+  })
   it('parses transport config into redacted fail-closed readiness states', () => {
     expect(parseWarmSmsProviderTransportConfig()).toMatchObject({
       state: 'not_configured',
@@ -428,12 +443,12 @@ describe('warm SMS provider readiness', () => {
         configurationStatus: 'verified_disabled',
         configurationNote: 'Disabled configuration contract reviewed.',
         capabilityEvidence: {
-          outbound_message_submission: { status: 'verified', evidence: 'Reviewed.' },
-          delivery_status_callbacks: { status: 'verified', evidence: 'Reviewed.' },
-          inbound_opt_out_ingestion: { status: 'verified', evidence: 'Reviewed.' },
-          sender_identity_compliance: { status: 'verified', evidence: 'Reviewed.' },
-          idempotent_submission: { status: 'verified', evidence: 'Reviewed.' },
-          sandbox_or_no_send_test: { status: 'verified', evidence: 'Reviewed.' },
+          outbound_message_submission: { status: 'verified', evidence: 'Reviewed.', sourceRef: 'synthetic://outbound_message_submission', sourceDigest: 'a'.repeat(64), observedAt: '2026-08-29T12:30:00.000Z' },
+          delivery_status_callbacks: { status: 'verified', evidence: 'Reviewed.', sourceRef: 'synthetic://delivery_status_callbacks', sourceDigest: 'a'.repeat(64), observedAt: '2026-08-29T12:30:00.000Z' },
+          inbound_opt_out_ingestion: { status: 'verified', evidence: 'Reviewed.', sourceRef: 'synthetic://inbound_opt_out_ingestion', sourceDigest: 'a'.repeat(64), observedAt: '2026-08-29T12:30:00.000Z' },
+          sender_identity_compliance: { status: 'verified', evidence: 'Reviewed.', sourceRef: 'synthetic://sender_identity_compliance', sourceDigest: 'a'.repeat(64), observedAt: '2026-08-29T12:30:00.000Z' },
+          idempotent_submission: { status: 'verified', evidence: 'Reviewed.', sourceRef: 'synthetic://idempotent_submission', sourceDigest: 'a'.repeat(64), observedAt: '2026-08-29T12:30:00.000Z' },
+          sandbox_or_no_send_test: { status: 'verified', evidence: 'Reviewed.', sourceRef: 'synthetic://sandbox_or_no_send_test', sourceDigest: 'a'.repeat(64), observedAt: '2026-08-29T12:30:00.000Z' },
         },
         reviewedAt: '2026-08-29T12:30:00.000Z',
       },
@@ -469,6 +484,9 @@ describe('warm SMS provider readiness', () => {
           outbound_message_submission: {
             status: 'verified',
             evidence: 'Submission boundary documented.',
+            sourceRef: 'synthetic://outbound_message_submission',
+            sourceDigest: 'a'.repeat(64),
+            observedAt: '2026-08-29T12:30:00.000Z',
           },
           delivery_status_callbacks: {
             status: 'gap',
@@ -871,6 +889,8 @@ describe('warm SMS provider readiness', () => {
   it('keeps provider calls and sends disabled when every activation contract is reviewed', () => {
     const verified = {
       status: 'verified' as const,
+      sourceDigest: 'a'.repeat(64),
+      observedAt: '2026-08-29T12:30:00.000Z',
       evidence: 'Synthetic contract evidence.',
     }
     const readiness = buildWarmSmsProviderReadiness(input({
@@ -881,12 +901,12 @@ describe('warm SMS provider readiness', () => {
         configurationStatus: 'verified_disabled',
         configurationNote: 'Disabled configuration contract reviewed.',
         capabilityEvidence: {
-          outbound_message_submission: verified,
-          delivery_status_callbacks: verified,
-          inbound_opt_out_ingestion: verified,
-          sender_identity_compliance: verified,
-          idempotent_submission: verified,
-          sandbox_or_no_send_test: verified,
+          outbound_message_submission: { ...verified, sourceRef: 'synthetic://outbound_message_submission' },
+          delivery_status_callbacks: { ...verified, sourceRef: 'synthetic://delivery_status_callbacks' },
+          inbound_opt_out_ingestion: { ...verified, sourceRef: 'synthetic://inbound_opt_out_ingestion' },
+          sender_identity_compliance: { ...verified, sourceRef: 'synthetic://sender_identity_compliance' },
+          idempotent_submission: { ...verified, sourceRef: 'synthetic://idempotent_submission' },
+          sandbox_or_no_send_test: { ...verified, sourceRef: 'synthetic://sandbox_or_no_send_test' },
         },
         reviewedAt: '2026-08-29T12:30:00.000Z',
       },
@@ -1062,6 +1082,8 @@ describe('warm SMS provider readiness', () => {
   it('marks a disabled fully mapped transport as eligible for a no-send canary simulation', () => {
     const verified = {
       status: 'verified' as const,
+      sourceDigest: 'a'.repeat(64),
+      observedAt: '2026-08-29T12:30:00.000Z',
       evidence: 'Synthetic contract evidence.',
     }
     const readiness = buildWarmSmsProviderReadiness(input({
@@ -1077,12 +1099,12 @@ describe('warm SMS provider readiness', () => {
         configurationStatus: 'verified_disabled',
         configurationNote: 'Disabled configuration contract reviewed.',
         capabilityEvidence: {
-          outbound_message_submission: verified,
-          delivery_status_callbacks: verified,
-          inbound_opt_out_ingestion: verified,
-          sender_identity_compliance: verified,
-          idempotent_submission: verified,
-          sandbox_or_no_send_test: verified,
+          outbound_message_submission: { ...verified, sourceRef: 'synthetic://outbound_message_submission' },
+          delivery_status_callbacks: { ...verified, sourceRef: 'synthetic://delivery_status_callbacks' },
+          inbound_opt_out_ingestion: { ...verified, sourceRef: 'synthetic://inbound_opt_out_ingestion' },
+          sender_identity_compliance: { ...verified, sourceRef: 'synthetic://sender_identity_compliance' },
+          idempotent_submission: { ...verified, sourceRef: 'synthetic://idempotent_submission' },
+          sandbox_or_no_send_test: { ...verified, sourceRef: 'synthetic://sandbox_or_no_send_test' },
         },
         reviewedAt: '2026-08-29T12:30:00.000Z',
       },
@@ -1214,12 +1236,12 @@ describe('warm SMS provider readiness', () => {
         configurationNote: 'Disabled configuration contract reviewed.',
         noSendCanaryPassed: true,
         capabilityEvidence: {
-          outbound_message_submission: verified,
-          delivery_status_callbacks: verified,
-          inbound_opt_out_ingestion: verified,
-          sender_identity_compliance: verified,
-          idempotent_submission: verified,
-          sandbox_or_no_send_test: verified,
+          outbound_message_submission: { ...verified, sourceRef: 'synthetic://outbound_message_submission' },
+          delivery_status_callbacks: { ...verified, sourceRef: 'synthetic://delivery_status_callbacks' },
+          inbound_opt_out_ingestion: { ...verified, sourceRef: 'synthetic://inbound_opt_out_ingestion' },
+          sender_identity_compliance: { ...verified, sourceRef: 'synthetic://sender_identity_compliance' },
+          idempotent_submission: { ...verified, sourceRef: 'synthetic://idempotent_submission' },
+          sandbox_or_no_send_test: { ...verified, sourceRef: 'synthetic://sandbox_or_no_send_test' },
         },
         reviewedAt: '2026-08-29T12:30:00.000Z',
       },
@@ -1254,6 +1276,8 @@ describe('warm SMS provider readiness', () => {
   it('builds a stable Telnyx no-send canary receipt without provider calls or raw secrets', () => {
     const verified = {
       status: 'verified' as const,
+      sourceDigest: 'a'.repeat(64),
+      observedAt: '2026-08-29T12:30:00.000Z',
       evidence: 'Synthetic contract evidence.',
     }
     const providerReadiness = buildWarmSmsProviderReadiness(input({
@@ -1269,12 +1293,12 @@ describe('warm SMS provider readiness', () => {
         configurationStatus: 'verified_disabled',
         configurationNote: 'Disabled Telnyx configuration reviewed.',
         capabilityEvidence: {
-          outbound_message_submission: verified,
-          delivery_status_callbacks: verified,
-          inbound_opt_out_ingestion: verified,
-          sender_identity_compliance: verified,
-          idempotent_submission: verified,
-          sandbox_or_no_send_test: verified,
+          outbound_message_submission: { ...verified, sourceRef: 'synthetic://outbound_message_submission' },
+          delivery_status_callbacks: { ...verified, sourceRef: 'synthetic://delivery_status_callbacks' },
+          inbound_opt_out_ingestion: { ...verified, sourceRef: 'synthetic://inbound_opt_out_ingestion' },
+          sender_identity_compliance: { ...verified, sourceRef: 'synthetic://sender_identity_compliance' },
+          idempotent_submission: { ...verified, sourceRef: 'synthetic://idempotent_submission' },
+          sandbox_or_no_send_test: { ...verified, sourceRef: 'synthetic://sandbox_or_no_send_test' },
         },
         reviewedAt: '2026-08-29T12:30:00.000Z',
       },

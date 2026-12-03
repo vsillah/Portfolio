@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   verifyAdmin: vi.fn(),
   isAuthError: vi.fn(),
   from: vi.fn(),
+  rpc: vi.fn(),
   logCommunication: vi.fn(),
 }))
 
@@ -26,6 +27,7 @@ vi.mock('@/lib/auth-server', () => ({
 vi.mock('@/lib/supabase', () => ({
   supabaseAdmin: {
     from: mocks.from,
+    rpc: mocks.rpc,
   },
 }))
 
@@ -93,6 +95,8 @@ function setSmsEnv(overrides: Record<string, string | undefined> = {}) {
     ENABLE_WARM_SMS_PROVIDER_EXECUTION: 'true',
     WARM_SMS_TELNYX_RUNTIME_CREDENTIAL_READY: 'true',
     WARM_SMS_TELNYX_FROM_NUMBER: '+15550000000',
+    WARM_SMS_PHONE_HMAC_KEY: 'synthetic-phone-key-that-is-long-enough',
+    WARM_SMS_TELNYX_ASSIGNED_PROFILE_ID: '11111111-1111-4111-8111-111111111111',
     ...overrides,
   }
 
@@ -159,6 +163,8 @@ function providerReadiness(overrides: {
 } = {}) {
   const verified = {
     status: 'verified' as const,
+    sourceDigest: 'a'.repeat(64),
+    observedAt: '2026-08-29T12:30:00.000Z',
     evidence: 'Synthetic Telnyx route-test evidence.',
   }
   return buildWarmSmsProviderReadiness({
@@ -193,12 +199,12 @@ function providerReadiness(overrides: {
       capabilityEvidence: overrides.missingCapability
         ? {}
         : {
-            outbound_message_submission: verified,
-            delivery_status_callbacks: verified,
-            inbound_opt_out_ingestion: verified,
-            sender_identity_compliance: verified,
-            idempotent_submission: verified,
-            sandbox_or_no_send_test: verified,
+            outbound_message_submission: { ...verified, sourceRef: 'synthetic://outbound_message_submission' },
+            delivery_status_callbacks: { ...verified, sourceRef: 'synthetic://delivery_status_callbacks' },
+            inbound_opt_out_ingestion: { ...verified, sourceRef: 'synthetic://inbound_opt_out_ingestion' },
+            sender_identity_compliance: { ...verified, sourceRef: 'synthetic://sender_identity_compliance' },
+            idempotent_submission: { ...verified, sourceRef: 'synthetic://idempotent_submission' },
+            sandbox_or_no_send_test: { ...verified, sourceRef: 'synthetic://sandbox_or_no_send_test' },
           },
       reviewedAt: '2026-08-29T12:30:00.000Z',
     },
@@ -372,6 +378,7 @@ describe('POST /api/admin/outreach/leads/[id]/sms-telnyx-live-send', () => {
     mocks.isAuthError.mockReturnValue(false)
     mocks.getRelationshipPacket.mockResolvedValue(NextResponse.json(relationshipBody()))
     mocks.logCommunication.mockResolvedValue({ id: 'comm-sms-1' })
+    mocks.rpc.mockReset().mockResolvedValue({ data: 'claimed', error: null })
   })
 
   it('blocks by default when the SMS provider execution flag is disabled', async () => {
@@ -701,46 +708,42 @@ describe('POST /api/admin/outreach/leads/[id]/sms-telnyx-live-send', () => {
     })
   })
 
-  it('uses exact queue approval and no-send evidence to satisfy production live-send readiness overlay', async () => {
+  it('does not synthesize provider capabilities from exact queue approval or no-send evidence', async () => {
     mocks.getRelationshipPacket.mockResolvedValue(NextResponse.json(manualRelationshipBody()))
-    const sender = vi.fn().mockResolvedValue({
-      ok: true,
-      providerMessageId: 'telnyx-message-production-shape',
-      deliveryStatus: 'accepted',
-    })
+    const sender = vi.fn()
     setWarmSmsTelnyxSenderForTesting(sender)
-    const { updatePayloads } = mockSupabase()
+    const { outreachUpdate } = mockSupabase()
 
     const response = await POST(makeRequest(executionPayload()), params())
     const json = await response.json()
 
-    expect(response.status).toBe(200)
-    expect(json).toMatchObject({
-      status: 'sent',
-      telnyxApiCalled: true,
-      externalSendPerformed: true,
-      liveSendReadiness: {
-        state: 'ready_for_live_one_recipient_execution',
-        providerSmoke: {
-          provider: 'telnyx_messaging',
-          available: true,
-          capabilityVerified: true,
-          selectedProviderVerified: true,
-        },
-        executionBoundary: {
-          genericProceedAccepted: false,
-          providerCallsEnabled: true,
-          smsDeliveryEnabled: true,
-        },
-      },
-    })
-    expect(sender).toHaveBeenCalledTimes(1)
-    expect(updatePayloads[1]).toMatchObject({
-      status: 'sent',
-      message_id: 'telnyx-message-production-shape',
-    })
-    expect(JSON.stringify(json)).not.toContain(RAW_PHONE)
-    expect(JSON.stringify(json)).not.toContain(RAW_MESSAGE)
+    expect(response.status).toBe(409)
+    expect(json.liveSendReadiness.state).toBe('consent_or_suppression_blocked')
+    expect(json.liveSendReadiness.providerSmoke.capabilityVerified).toBe(false)
+    expect(sender).not.toHaveBeenCalled()
+    expect(outreachUpdate).not.toHaveBeenCalled()
+    expect(mocks.rpc).not.toHaveBeenCalled()
+  })
+
+  it('blocks a persisted STOP before any provider call', async () => {
+    const sender = vi.fn()
+    setWarmSmsTelnyxSenderForTesting(sender)
+    mockSupabase()
+    mocks.rpc.mockResolvedValue({ data: 'suppressed', error: null })
+    const suppressed = await POST(makeRequest(executionPayload()), params())
+    expect(suppressed.status).toBe(409)
+    expect((await suppressed.json()).blockers).toContain('Atomic send claim was not granted.')
+    expect(sender).not.toHaveBeenCalled()
+  })
+
+  it('blocks an unavailable suppression lookup before any provider call', async () => {
+    const sender = vi.fn()
+    setWarmSmsTelnyxSenderForTesting(sender)
+    mockSupabase()
+    mocks.rpc.mockResolvedValue({ data: null, error: { message: 'synthetic database outage' } })
+    const unavailable = await POST(makeRequest(executionPayload()), params())
+    expect(unavailable.status).toBe(409)
+    expect(sender).not.toHaveBeenCalled()
   })
 
   it('records a mocked Telnyx failure without exposing raw phone or message content', async () => {

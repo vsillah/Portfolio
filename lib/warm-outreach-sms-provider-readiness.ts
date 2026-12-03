@@ -544,6 +544,9 @@ export type WarmSmsProviderActivationInput = {
   capabilityEvidence: Partial<Record<WarmSmsProviderCapabilityKey, {
     status: 'verified' | 'gap' | 'not_verified'
     evidence: string | null
+    sourceRef?: string | null
+    sourceDigest?: string | null
+    observedAt?: string | null
   }>>
   reviewedAt: string | null
 }
@@ -1650,10 +1653,21 @@ export function buildWarmSmsProviderReadiness(
   }
   const capabilityRequirements = warmSmsProviderCapabilityRequirements.map((requirement) => {
     const evidence = activation.capabilityEvidence[requirement.key]
+    const sourceRef = normalizedNote(evidence?.sourceRef ?? null)
+    const sourceDigest = normalizedNote(evidence?.sourceDigest ?? null)
+    const observedAt = evidence?.observedAt ?? null
+    const sourceBound = Boolean(
+      sourceRef && sourceDigest && /^[a-f0-9]{64}$/.test(sourceDigest) &&
+      validTimestamp(observedAt),
+    )
     return {
       ...requirement,
-      status: evidence?.status ?? 'not_verified' as const,
-      evidence: normalizedNote(evidence?.evidence ?? null) ?? 'No provider-specific evidence is recorded.',
+      status: evidence?.status === 'verified' && sourceBound
+        ? 'verified' as const
+        : evidence?.status === 'gap' ? 'gap' as const : 'not_verified' as const,
+      evidence: sourceBound
+        ? normalizedNote(evidence?.evidence ?? null) ?? 'Source-bound evidence has no review note.'
+        : 'Independently source-bound capability evidence is required.',
     }
   })
   const verifiedCapabilityCount = capabilityRequirements.filter(

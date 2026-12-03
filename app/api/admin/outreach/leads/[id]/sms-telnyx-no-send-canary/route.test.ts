@@ -49,17 +49,19 @@ function relationshipBody(overrides: {
 } = {}) {
   const verified = {
     status: 'verified' as const,
+    sourceDigest: 'a'.repeat(64),
+    observedAt: '2026-08-29T12:30:00.000Z',
     evidence: 'Synthetic route-test evidence.',
   }
   const capabilityEvidence = overrides.capabilityEvidenceComplete === false
     ? {}
     : {
-        outbound_message_submission: verified,
-        delivery_status_callbacks: verified,
-        inbound_opt_out_ingestion: verified,
-        sender_identity_compliance: verified,
-        idempotent_submission: verified,
-        sandbox_or_no_send_test: verified,
+        outbound_message_submission: { ...verified, sourceRef: 'synthetic://outbound_message_submission' },
+        delivery_status_callbacks: { ...verified, sourceRef: 'synthetic://delivery_status_callbacks' },
+        inbound_opt_out_ingestion: { ...verified, sourceRef: 'synthetic://inbound_opt_out_ingestion' },
+        sender_identity_compliance: { ...verified, sourceRef: 'synthetic://sender_identity_compliance' },
+        idempotent_submission: { ...verified, sourceRef: 'synthetic://idempotent_submission' },
+        sandbox_or_no_send_test: { ...verified, sourceRef: 'synthetic://sandbox_or_no_send_test' },
       }
   const providerReadiness = buildWarmSmsProviderReadiness({
     provider: {
