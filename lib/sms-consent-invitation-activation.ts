@@ -51,6 +51,7 @@ export type TrustedInvitationContext = {
   record: CurrentOutreachRecord; evidence: ConsentEvidenceProjection | null
   originalMessage: string; channel: InvitationRow['channel']; approvedBy: string
   idempotencyKey: string; invitationMessage: string; now: string
+  expiresAt?: string
 }
 
 /** Caller must load a trusted, exact record and suppression state server-side. */
@@ -60,6 +61,9 @@ export async function issueConsentInvitation(repo: InvitationRepository, input: 
 > {
   if (!uuid(input.idempotencyKey) || !uuid(input.approvedBy) ||
       !input.invitationMessage.trim() || input.invitationMessage.length > 2000) return { ok: false, reason: 'invalid_approval' }
+  if (input.expiresAt && (!Number.isFinite(Date.parse(input.expiresAt)) ||
+      Date.parse(input.expiresAt) <= Date.parse(input.now) ||
+      Date.parse(input.expiresAt) > Date.parse(input.now) + sevenDays)) return { ok: false, reason: 'approval_expired' }
   if (await repo.findByIdempotency(input.idempotencyKey)) return { ok: false, reason: 'duplicate_request' }
   const review = prepareConsentInvitation({ ...input, receipt: null })
   const blockers = review.blockers.filter(b => b !== 'secure_link_not_issued')
@@ -67,7 +71,7 @@ export async function issueConsentInvitation(repo: InvitationRepository, input: 
   const token = randomBytes(32).toString('base64url')
   const invitationId = randomUUID()
   const contactKey = randomUUID()
-  const expiresAt = new Date(Date.parse(input.now) + sevenDays).toISOString()
+  const expiresAt = input.expiresAt ?? new Date(Date.parse(input.now) + sevenDays).toISOString()
   const row: InvitationRow = {
     invitation_id: invitationId, token_digest: invitationDigest(token), contact_key: contactKey,
     idempotency_key: input.idempotencyKey, contact_submission_id: input.record.contactId,
