@@ -43,16 +43,18 @@ const repo: InvitationRepository = {
 
 export const syntheticInvitationFixture = { contactId: fixture.contactId, contactName: fixture.contactName, channel: 'reviewed_email' as const }
 export async function issueSyntheticInvitation(idempotencyKey: string) {
-  return issueConsentInvitation(repo, { record: { ...fixture, suppressionCheckedAt: new Date().toISOString() }, evidence: null,
+  const now = new Date().toISOString()
+  return issueConsentInvitation(repo, { record: { ...fixture, suppressionCheckedAt: now }, evidence: null,
     originalMessage: original, channel: 'reviewed_email', approvedBy: randomUUID(), idempotencyKey,
-    invitationMessage: 'Optional SMS permission invitation for Review recipient A', now: new Date().toISOString() })
+    invitationMessage: 'Optional SMS permission invitation for Review recipient A', now })
 }
 export async function redeemSyntheticInvitation(input: { token: string; phone: string; ownershipAttested: boolean; consentSelected: boolean; disclosureVersion: string }) {
   if (!isAllowedSyntheticPhone(input.phone)) {
     return { ok: false as const, state: 'blocked' as const, reason: 'synthetic_phone_required', providerCalls: 0 as const, sends: 0 as const }
   }
-  return redeemConsentInvitation(repo, { ...input, now: new Date().toISOString(), fingerprintKey: new Uint8Array(32).fill(7) }, {
-    currentRecord: async () => ({ record: { ...fixture, suppressionCheckedAt: new Date().toISOString() }, originalMessage: original }),
+  const now = new Date().toISOString()
+  return redeemConsentInvitation(repo, { ...input, now, fingerprintKey: new Uint8Array(32).fill(7) }, {
+    currentRecord: async row => ({ record: { ...fixture, suppressionCheckedAt: row.suppression_checked_at }, originalMessage: original }),
     suppressionClear: async () => true, // Only the reserved synthetic number passes the guard above.
   })
 }
