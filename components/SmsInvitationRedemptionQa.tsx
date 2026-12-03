@@ -7,6 +7,7 @@ import { SMS_OPT_IN_DISCLOSURE, SMS_OPT_IN_DISCLOSURE_VERSION, SMS_OPT_IN_PRIVAC
 /** Token lives only in a ref for the single POST; it is removed from browser history. */
 export default function SmsInvitationRedemptionQa() {
   const token = useRef<string | null>(null)
+  const fragmentCaptured = useRef(false)
   const [hasToken, setHasToken] = useState(false)
   const [phone, setPhone] = useState('')
   const [ownership, setOwnership] = useState(false)
@@ -15,6 +16,8 @@ export default function SmsInvitationRedemptionQa() {
   const [status, setStatus] = useState('')
 
   useEffect(() => {
+    if (fragmentCaptured.current) return
+    fragmentCaptured.current = true
     const fragment = window.location.hash
     const raw = fragment.startsWith('#invite=') ? fragment.slice(8) : null
     window.history.replaceState(null, '', window.location.pathname + window.location.search)
