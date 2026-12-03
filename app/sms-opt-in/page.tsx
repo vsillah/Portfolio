@@ -1,5 +1,4 @@
 import type { Metadata } from 'next'
-import SmsOptInPreparation from '@/components/SmsOptInPreparation'
 import SmsInvitationRedemptionQa from '@/components/SmsInvitationRedemptionQa'
 
 export const metadata: Metadata = {
@@ -8,6 +7,5 @@ export const metadata: Metadata = {
 }
 
 export default function SmsOptInPage({ searchParams }: { searchParams?: { qa?: string } }) {
-  if (process.env.NODE_ENV === 'development' && searchParams?.qa === '1') return <SmsInvitationRedemptionQa />
-  return <SmsOptInPreparation />
+  return <SmsInvitationRedemptionQa synthetic={process.env.NODE_ENV === 'development' && searchParams?.qa === '1'} />
 }

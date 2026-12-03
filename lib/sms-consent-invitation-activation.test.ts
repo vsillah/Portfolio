@@ -105,6 +105,10 @@ describe('server-held SMS consent invitation', () => {
       disclosureVersion: SMS_OPT_IN_DISCLOSURE_VERSION, now, fingerprintKey: new Uint8Array(32).fill(7) }
     const checks = { currentRecord: async () => ({ record, originalMessage }), suppressionClear: async () => true }
     expect(await redeemConsentInvitation(s.repo, { ...base, consentSelected: false }, checks)).toMatchObject({ ok: false, reason: 'consent_required' })
+    expect(await redeemConsentInvitation(s.repo, { ...base, ownershipAttested: false }, checks)).toMatchObject({ ok: false, reason: 'consent_required' })
+    expect(await redeemConsentInvitation(s.repo, { ...base, disclosureVersion: 'outdated' }, checks)).toMatchObject({ ok: false, reason: 'consent_required' })
+    expect(await redeemConsentInvitation(s.repo, { ...base, token: 'malformed!' }, checks)).toMatchObject({ ok: false, reason: 'invalid_or_expired' })
+    expect(await redeemConsentInvitation(s.repo, { ...base, token: 'Z'.repeat(43) }, checks)).toMatchObject({ ok: false, reason: 'invalid_or_expired' })
     expect(await redeemConsentInvitation(s.repo, base, { ...checks, suppressionClear: async () => false })).toMatchObject({ ok: false, reason: 'suppressed_or_authority_changed' })
     expect(await redeemConsentInvitation(s.repo, base, { ...checks, currentRecord: async () => ({ record: { ...record, contactId: 43 }, originalMessage }) })).toMatchObject({ ok: false, reason: 'recipient_or_record_changed' })
     expect(await redeemConsentInvitation(s.repo, base, { ...checks, currentRecord: async () => ({ record, originalMessage: 'changed copy' }) })).toMatchObject({ ok: false, reason: 'suppressed_or_authority_changed' })
