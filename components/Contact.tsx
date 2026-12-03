@@ -453,6 +453,7 @@ export default function Contact() {
                     <p className="flex flex-wrap gap-x-4 gap-y-2 text-sm">
                       <a href="/legal/privacy" className="underline underline-offset-4">Privacy Policy</a>
                       <a href="/legal/terms#sms" className="underline underline-offset-4">SMS Terms</a>
+                      <a href="/sms-opt-in" className="underline underline-offset-4">SMS opt-in verification</a>
                     </p>
                     <p className="text-sm leading-6 text-muted-foreground">SMS updates are not active yet. Submitting consent does not start messages or reverse an earlier opt-out.</p>
                   </fieldset>
