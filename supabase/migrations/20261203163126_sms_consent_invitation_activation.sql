@@ -49,10 +49,23 @@ create trigger sms_check_invitation_evidence_binding_before_insert
 grant update (issued_at, redeemed_at, revoked_at)
   on public.sms_consent_invitation_receipts to service_role;
 
--- The two evidence writes commit together. The API role cannot call this.
-create function public.sms_append_redeemed_pending_evidence(p_evidence jsonb, p_binding jsonb)
+-- Claim and both evidence writes commit together. Any insert error rolls back
+-- redeemed_at, leaving the link available for a safe retry. No API role access.
+create function public.sms_redeem_invitation_with_pending_evidence(
+  p_invitation_id uuid, p_token_digest text, p_now timestamptz,
+  p_evidence jsonb, p_binding jsonb)
 returns boolean language plpgsql security invoker set search_path = public, pg_temp as $$
+declare claimed_rows integer;
 begin
+  update public.sms_consent_invitation_receipts
+    set redeemed_at = p_now
+    where invitation_id = p_invitation_id
+      and token_digest = p_token_digest
+      and issued_at is not null and issued_at <= p_now
+      and expires_at > p_now
+      and revoked_at is null and redeemed_at is null;
+  get diagnostics claimed_rows = row_count;
+  if claimed_rows <> 1 then return false; end if;
   insert into public.sms_opt_in_evidence
     (evidence_id,idempotency_key,contact_key,normalized_phone,phone_fingerprint,
      ownership_attested,consent_selected,brand_identity,program,disclosure_version,
@@ -77,7 +90,7 @@ begin
      p_binding->>'binding_source',p_binding->>'binding_receipt_digest');
   return true;
 end $$;
-revoke all on function public.sms_append_redeemed_pending_evidence(jsonb,jsonb) from public, anon, authenticated;
-grant execute on function public.sms_append_redeemed_pending_evidence(jsonb,jsonb) to service_role;
+revoke all on function public.sms_redeem_invitation_with_pending_evidence(uuid,text,timestamptz,jsonb,jsonb) from public, anon, authenticated;
+grant execute on function public.sms_redeem_invitation_with_pending_evidence(uuid,text,timestamptz,jsonb,jsonb) to service_role;
 comment on table public.sms_consent_invitation_receipts is
   'Private server-issued invitation. Contact identity is created with the invitation; redemption remains pending evidence, never SMS authority.';

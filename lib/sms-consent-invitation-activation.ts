@@ -39,10 +39,9 @@ export interface InvitationRepository {
   findByIdempotency(key: string): Promise<InvitationRow | null>
   insertInvitation(row: InvitationRow): Promise<boolean>
   findByDigest(digest: string): Promise<InvitationRow | null>
-  // Compare-and-set operations must include expiry, revocation and replay predicates in SQL.
-  claimRedemption(id: string, now: string): Promise<boolean>
   revoke(id: string, now: string): Promise<boolean>
-  appendPendingEvidence(evidence: PendingEvidence, binding: {
+  // One database transaction claims the invitation and inserts both evidence rows.
+  redeemWithPendingEvidence(id: string, tokenDigest: string, now: string, evidence: PendingEvidence, binding: {
     evidence_id: string; invitation_id: string; contact_key: string; contact_submission_id: number
     outreach_queue_id: string | null; bound_at: string; binding_source: 'trusted_opt_in_redemption'; binding_receipt_digest: string
   }): Promise<boolean>
@@ -122,7 +121,6 @@ export async function redeemConsentInvitation(repo: InvitationRepository, input:
       Date.parse(row.suppression_checked_at) > Date.parse(row.created_at) ||
       Date.parse(row.created_at) - Date.parse(row.suppression_checked_at) > 24 * 60 * 60_000 ||
       !(await checks.suppressionClear(fingerprint, row))) return blocked('suppressed_or_authority_changed')
-  if (!(await repo.claimRedemption(row.invitation_id, input.now))) return blocked('invalid_or_expired')
   const evidenceId = randomUUID()
   const evidence: PendingEvidence = {
     evidence_id: evidenceId, idempotency_key: randomUUID(), contact_key: row.contact_key,
@@ -139,7 +137,7 @@ export async function redeemConsentInvitation(repo: InvitationRepository, input:
     bound_at: input.now, binding_source: 'trusted_opt_in_redemption' as const,
     binding_receipt_digest: invitationDigest(`${row.invitation_id}:${evidenceId}:${row.contact_key}`),
   }
-  if (!(await repo.appendPendingEvidence(evidence, binding))) return blocked('evidence_storage_failed')
+  if (!(await repo.redeemWithPendingEvidence(row.invitation_id, row.token_digest, input.now, evidence, binding))) return blocked('evidence_storage_failed')
   return { ok: true, state: 'pending_verification', providerCalls: 0, sends: 0 }
 }
 

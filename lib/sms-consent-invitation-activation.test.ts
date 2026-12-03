@@ -19,23 +19,24 @@ function store() {
   const rows = new Map<string, InvitationRow>()
   const evidence: PendingEvidence[] = []
   const bindings: Array<{ contact_key: string; contact_submission_id: number; outreach_queue_id: string | null }> = []
+  const control = { failBinding: false }
   const repo: InvitationRepository = {
     async findByIdempotency(key) { return [...rows.values()].find(r => r.idempotency_key === key) ?? null },
     async insertInvitation(row) { rows.set(row.invitation_id, row); return true },
     async findByDigest(digest) { return [...rows.values()].find(r => r.token_digest === digest) ?? null },
-    async claimRedemption(id, at) {
+    async redeemWithPendingEvidence(id, tokenDigest, at, e, b) {
       const r = rows.get(id)
-      if (!r || r.redeemed_at || r.revoked_at || r.expires_at <= at) return false
-      rows.set(id, { ...r, redeemed_at: at }); return true
+      if (!r || r.token_digest !== tokenDigest || r.redeemed_at || r.revoked_at || r.expires_at <= at ||
+          b.invitation_id !== id || b.contact_key !== r.contact_key || control.failBinding) return false
+      rows.set(id, { ...r, redeemed_at: at }); evidence.push(e); bindings.push(b); return true
     },
     async revoke(id, at) {
       const r = rows.get(id)
       if (!r || r.redeemed_at || r.revoked_at) return false
       rows.set(id, { ...r, revoked_at: at }); return true
     },
-    async appendPendingEvidence(e, b) { evidence.push(e); bindings.push(b); return true },
   }
-  return { repo, rows, evidence, bindings }
+  return { repo, rows, evidence, bindings, control }
 }
 
 const context = () => ({ record, evidence: null, originalMessage, channel: 'reviewed_email' as const,
@@ -69,6 +70,27 @@ describe('server-held SMS consent invitation', () => {
     expect(await redeemConsentInvitation(s.repo, input, checks)).toMatchObject({ ok: true, state: 'pending_verification', providerCalls: 0, sends: 0 })
     expect(s.evidence[0]).toMatchObject({ contact_key: [...s.rows.values()][0].contact_key, capture_state: 'pending_evidence', send_eligible: false })
     expect(s.bindings[0]).toMatchObject({ contact_submission_id: 42, outreach_queue_id: record.outreachQueueId, contact_key: s.evidence[0].contact_key })
+    expect(await redeemConsentInvitation(s.repo, input, checks)).toMatchObject({ ok: false, reason: 'invalid_or_expired' })
+  })
+
+  it('leaves the invitation unredeemed when evidence or binding insertion fails, then allows one safe retry', async () => {
+    const s = store()
+    const issued = await issueConsentInvitation(s.repo, context())
+    if (!issued.ok) throw new Error('fixture issue failed')
+    const input = { token: issued.oneTimeUrlFragment.split('=')[1], phone: '+12025550123',
+      ownershipAttested: true, consentSelected: true, disclosureVersion: SMS_OPT_IN_DISCLOSURE_VERSION,
+      now, fingerprintKey: new Uint8Array(32).fill(7) }
+    const checks = { currentRecord: async () => ({ record, originalMessage }), suppressionClear: async () => true }
+    s.control.failBinding = true
+    expect(await redeemConsentInvitation(s.repo, input, checks)).toMatchObject({ ok: false, reason: 'evidence_storage_failed' })
+    expect(s.rows.get(issued.invitationId)?.redeemed_at).toBeNull()
+    expect(s.evidence).toHaveLength(0)
+    expect(s.bindings).toHaveLength(0)
+    s.control.failBinding = false
+    expect(await redeemConsentInvitation(s.repo, input, checks)).toMatchObject({ ok: true, state: 'pending_verification' })
+    expect(s.rows.get(issued.invitationId)?.redeemed_at).toBe(now)
+    expect(s.evidence).toHaveLength(1)
+    expect(s.bindings).toHaveLength(1)
     expect(await redeemConsentInvitation(s.repo, input, checks)).toMatchObject({ ok: false, reason: 'invalid_or_expired' })
   })
 

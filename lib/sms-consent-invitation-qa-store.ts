@@ -23,21 +23,21 @@ const repo: InvitationRepository = {
     rows.set(row.invitation_id, row); return true
   },
   async findByDigest(digest) { return [...rows.values()].find(r => r.token_digest === digest) ?? null },
-  async claimRedemption(id, now) {
-    const row = rows.get(id)
-    if (!row || row.revoked_at || row.redeemed_at || row.expires_at <= now) return false
-    rows.set(id, { ...row, redeemed_at: now }); return true
-  },
   async revoke(id, now) {
     const row = rows.get(id)
     if (!row || row.revoked_at || row.redeemed_at) return false
     rows.set(id, { ...row, revoked_at: now }); return true
   },
-  async appendPendingEvidence(e, binding) {
-    if (bindings.has(binding.invitation_id) || e.contact_key !== rows.get(binding.invitation_id)?.contact_key ||
+  async redeemWithPendingEvidence(id, tokenDigest, now, e, binding) {
+    const row = rows.get(id)
+    if (!row || row.token_digest !== tokenDigest || !row.issued_at || row.issued_at > now ||
+        row.expires_at <= now || row.revoked_at || row.redeemed_at ||
+        binding.invitation_id !== id || binding.evidence_id !== e.evidence_id ||
+        bindings.has(id) || e.contact_key !== row.contact_key ||
         e.contact_key !== binding.contact_key || binding.contact_submission_id !== fixture.contactId ||
         binding.outreach_queue_id !== fixture.outreachQueueId) return false
-    evidence.set(e.evidence_id, e); bindings.set(binding.invitation_id, binding); return true
+    rows.set(id, { ...row, redeemed_at: now })
+    evidence.set(e.evidence_id, e); bindings.set(id, binding); return true
   },
 }
 
