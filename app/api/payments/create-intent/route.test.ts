@@ -138,6 +138,15 @@ describe('POST /api/payments/create-intent', () => {
     expect(mocks.retrievePaymentIntent).not.toHaveBeenCalled()
   })
 
+  it('blocks a versioned merchandise order whose items were never saved', async () => {
+    mocks.from.mockReturnValue(orderLookup({ id: 12, user_id: 'user-1', status: 'pending', final_amount: 20,
+      fulfillment_contract_version: 1, stripe_payment_intent_id: null }))
+    const response = await POST(request({ orderId: 12 }))
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ blocker: 'order_items_missing' })
+    expect(mocks.createPaymentIntent).not.toHaveBeenCalled()
+  })
+
   it.each([{}, { 'x-guest-email': '   ' }] as Record<string, string>[])('rejects a caller without credentials before any lookup or provider call: %j', async (headers) => {
     const response = await POST(request({ orderId: 12 }, headers))
     expect(response.status).toBe(401)
@@ -189,7 +198,7 @@ describe('POST /api/payments/create-intent', () => {
       amount: 15000, currency: 'usd', receipt_email: kind === 'owner' ? 'owner@example.com' : 'buyer@example.com',
       metadata: { orderId: '12', userId: kind === 'owner' ? 'user-1' : 'guest', guestEmail: kind === 'owner' ? '' : 'buyer@example.com' },
     }), { idempotencyKey: 'portfolio-order-12' })
-    expect(lookup.select).toHaveBeenCalledWith('id, user_id, guest_email, status, final_amount, stripe_payment_intent_id, shipping_address')
+    expect(lookup.select).toHaveBeenCalledWith('id, user_id, guest_email, status, final_amount, stripe_payment_intent_id, shipping_address, fulfillment_contract_version')
     expect(update).toHaveBeenCalledWith({ stripe_payment_intent_id: 'pi_authorized' })
     expect(updateEq).toHaveBeenCalledWith('id', 12)
     if (kind === 'owner') expect(mocks.verifyAuth).toHaveBeenCalledWith(req)

@@ -37,7 +37,7 @@ export async function POST(request: NextRequest) {
     // Fetch order
     const { data: order, error: orderError } = await supabaseAdmin
       .from('orders')
-      .select('id, user_id, guest_email, status, final_amount, stripe_payment_intent_id, shipping_address')
+      .select('id, user_id, guest_email, status, final_amount, stripe_payment_intent_id, shipping_address, fulfillment_contract_version')
       .eq('id', orderId)
       .single()
 
@@ -78,6 +78,9 @@ export async function POST(request: NextRequest) {
       .eq('order_id', orderId)
       .not('product_variant_id', 'is', null)
     if (itemError) return NextResponse.json({ error: 'Unable to verify merchandise readiness' }, { status: 503 })
+    if (order.fulfillment_contract_version === 1 && !merchandise?.length) {
+      return NextResponse.json({ error: 'Merchandise is not ready for payment', blocker: 'order_items_missing' }, { status: 409 })
+    }
     if (merchandise?.length) {
       const variantIds = merchandise.map((item: { product_variant_id: number }) => item.product_variant_id)
       const productIds = merchandise.map((item: { product_id: number }) => item.product_id)
