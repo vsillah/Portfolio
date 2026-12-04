@@ -63,10 +63,10 @@ export function MerchandiseFulfillmentRecovery() {
     return () => { active = false }
   }, [])
 
-  return <section className="bg-gray-900 border border-gray-800 rounded-xl p-4 sm:p-6 mb-8" aria-labelledby="fulfillment-heading">
+  return <section className="bg-gray-900 text-slate-100 border border-gray-800 rounded-xl p-4 sm:p-6 mb-8 min-w-0" aria-labelledby="fulfillment-heading">
     <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
       <div>
-        <h2 id="fulfillment-heading" className="text-xl sm:text-2xl font-bold">Fulfillment recovery</h2>
+        <h2 id="fulfillment-heading" className="text-xl sm:text-2xl font-bold text-white">Fulfillment recovery</h2>
         <p className="text-sm text-gray-400">Review payment to shipment status and blockers.</p>
       </div>
       {synthetic && <span className="text-xs rounded-full bg-blue-900/50 text-blue-200 px-3 py-1">Synthetic review</span>}
@@ -75,11 +75,11 @@ export function MerchandiseFulfillmentRecovery() {
       <p role="alert" className="text-amber-200">{error}</p> : jobs.length === 0 ?
       <p className="text-sm text-gray-400">No fulfillment receipts yet. New paid merchandise orders appear here after submission starts.</p> :
       <div className="space-y-3">
-        {jobs.map((job) => <div key={job.order_id} className="rounded-lg border border-gray-700 bg-gray-800/50 p-3 sm:p-4">
+        {jobs.map((job) => <div key={job.order_id} className="min-w-0 rounded-lg border border-gray-700 bg-gray-800/50 p-3 sm:p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2 min-w-0">
-              <strong>Order #{job.order_id}</strong>
-              <span className="rounded-full bg-gray-700 px-2 py-0.5 text-xs capitalize">{job.state.replaceAll('_', ' ')}</span>
+              <strong className="text-white">Order #{job.order_id}</strong>
+              <span className="rounded-full bg-gray-700 px-2 py-0.5 text-xs capitalize text-slate-100">{job.state.replaceAll('_', ' ')}</span>
               {job.stale && <span className="rounded-full bg-amber-900/60 text-amber-100 px-2 py-0.5 text-xs">Stale processing</span>}
             </div>
             <span className="text-xs text-gray-400">{job.attempt_count} attempt{job.attempt_count === 1 ? '' : 's'}</span>
@@ -90,10 +90,10 @@ export function MerchandiseFulfillmentRecovery() {
             job.state === 'shipped' ? 'Shipment recorded.' : 'Awaiting the next provider update.'}</p>
           <div className="flex flex-wrap items-center gap-3 mt-3">
             <button type="button" disabled aria-describedby={`retry-reason-${job.order_id}`}
-              className="rounded-lg border border-gray-600 px-3 py-1.5 text-sm opacity-50 cursor-not-allowed">
+              className="w-full sm:w-auto rounded-lg border border-slate-400 bg-slate-700 px-3 py-1.5 text-sm font-medium text-slate-100 cursor-not-allowed">
               Retry fulfillment
             </button>
-            <span id={`retry-reason-${job.order_id}`} className="text-xs text-gray-400">
+            <span id={`retry-reason-${job.order_id}`} className="min-w-0 break-words text-xs text-gray-300">
               {job.provider_order_id ? 'Already submitted; reconcile tracking with Printful.' :
                 'Provider reconciliation and separate activation required.'}
             </span>
