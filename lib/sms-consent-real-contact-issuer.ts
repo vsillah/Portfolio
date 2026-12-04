@@ -77,7 +77,7 @@ async function loadApprovedRealContactContext(input: { adminId: string; approval
   return { ok: true as const, approval: a, queueBody: queueResult.data.body, record: check.record, now }
 }
 
-/** Read-only admin projection. It never includes invitation text, contact email, or token material. */
+/** Read-only admin projection. It never includes contact email or token material. */
 export async function reviewApprovedRealContactInvitation(input: { adminId: string; approvalId: string }) {
   const context = await loadApprovedRealContactContext(input)
   if (!context.ok) return context
@@ -86,7 +86,7 @@ export async function reviewApprovedRealContactInvitation(input: { adminId: stri
     contactName: record.contactName, outreachQueueId: a.outreach_queue_id,
     channel: a.channel, approvedAt: a.approved_at, expiresAt: a.expires_at,
     suppressionCheckedAt: a.suppression_checked_at,
-    messageVersionDigest: a.message_version_digest,
+    invitationMessage: a.invitation_message, messageVersionDigest: a.message_version_digest,
     originalMessageDigest: a.original_message_digest,
     recipientIdentityDigest: a.recipient_identity_digest,
     rightsBasisDigest: a.rights_basis_digest,

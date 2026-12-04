@@ -6,6 +6,7 @@ const fixture: Review = {
   ok: true, approvalId: '11111111-1111-4111-8111-111111111111', contactId: 1,
   contactName: 'Review recipient A', outreachQueueId: '22222222-2222-4222-8222-222222222222',
   channel: 'manual_social', approvedAt: '2026-12-03T12:00:00Z', expiresAt: '2026-12-04T12:00:00Z',
+  invitationMessage: 'If text is easier for future follow-ups, you can choose SMS permission through a secure AmaduTown link. Totally optional.',
   suppressionCheckedAt: '2026-12-03T12:00:00Z', messageVersionDigest: digest,
   originalMessageDigest: digest, recipientIdentityDigest: digest, rightsBasisDigest: digest,
   suppressionReceiptDigest: digest, sendEligible: false, providerCallsEnabled: false,

@@ -9,6 +9,7 @@ const digest = 'a'.repeat(64)
 const review = { ok: true, approvalId, contactId: 1, contactName: 'Synthetic recipient',
   outreachQueueId: '22222222-2222-4222-8222-222222222222', channel: 'manual_social',
   approvedAt: '2026-12-03T12:00:00Z', expiresAt: '2026-12-04T12:00:00Z', suppressionCheckedAt: '2026-12-03T12:00:00Z',
+  invitationMessage: 'Synthetic approved wording',
   messageVersionDigest: digest, originalMessageDigest: digest, recipientIdentityDigest: digest,
   rightsBasisDigest: digest, suppressionReceiptDigest: digest, sendEligible: false, providerCallsEnabled: false }
 
@@ -22,6 +23,7 @@ describe('admin SMS consent invitation control', () => {
     vi.mocked(fetch).mockResolvedValueOnce({ ok: true, json: async () => review } as Response)
     fireEvent.click(screen.getByRole('button', { name: 'Review approval' }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Prepare one invitation link' })).toBeDisabled())
+    expect(screen.getByText('Synthetic approved wording')).toBeInTheDocument()
     expect(fetch).toHaveBeenCalledWith('/api/admin/outreach/sms-consent-invitations/review', expect.objectContaining({
       method: 'POST', cache: 'no-store', credentials: 'same-origin',
       headers: expect.objectContaining({ Authorization: 'Bearer synthetic-session' }), body: JSON.stringify({ approvalId }) }))

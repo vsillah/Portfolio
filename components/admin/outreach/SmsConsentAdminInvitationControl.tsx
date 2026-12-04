@@ -5,7 +5,7 @@ import { getCurrentSession } from '@/lib/auth'
 
 export type Review = {
   ok: true; approvalId: string; contactId: number; contactName: string; outreachQueueId: string
-  channel: string; approvedAt: string; expiresAt: string; suppressionCheckedAt: string
+  channel: string; approvedAt: string; expiresAt: string; suppressionCheckedAt: string; invitationMessage: string
   messageVersionDigest: string; originalMessageDigest: string; recipientIdentityDigest: string
   rightsBasisDigest: string; suppressionReceiptDigest: string
   sendEligible: false; providerCallsEnabled: false
@@ -114,6 +114,7 @@ export default function SmsConsentAdminInvitationControl({ qaFixture }: { qaFixt
       <p className="mt-1 text-xs">Channel: manual social · approved {review.approvedAt} · expires {review.expiresAt}</p>
       <p className="mt-1 text-xs">Suppression rechecked: {review.suppressionCheckedAt} · no send authority</p>
       <details className="mt-3 rounded border border-border p-2 text-xs"><summary className="cursor-pointer font-medium">Exact immutable receipt bindings</summary>
+        <p className="mt-2 font-semibold">Approved invitation wording</p><p className="mt-1 whitespace-pre-wrap break-words text-sm leading-6">{review.invitationMessage}</p>
         <dl className="mt-2 grid gap-2 break-all font-mono">
           {([['Approval', review.approvalId], ['Recipient identity', review.recipientIdentityDigest], ['Approved invitation message', review.messageVersionDigest], ['Original outreach message', review.originalMessageDigest], ['Rights basis', review.rightsBasisDigest], ['Suppression receipt', review.suppressionReceiptDigest]] as const).map(([label, value]) => <div key={label}><dt className="font-semibold">{label}</dt><dd>{value}</dd></div>)}
         </dl>
