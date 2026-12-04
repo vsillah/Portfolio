@@ -8,6 +8,7 @@ import Link from 'next/link'
 import { useAuth } from '@/components/AuthProvider'
 import { getCart, clearCart, saveCart, updateCartItemQuantity, updateServiceQuantity, removeFromCart, removeServiceFromCart, isServiceItem, type CartItem } from '@/lib/cart'
 import DiscountCodeForm from '@/components/checkout/DiscountCodeForm'
+import ManualShippingVerification from '@/components/checkout/ManualShippingVerification'
 import AddressAutocomplete from '@/components/checkout/AddressAutocomplete'
 import CampaignEnrollmentBanner from '@/components/checkout/CampaignEnrollmentBanner'
 import InstallmentOption from '@/components/checkout/InstallmentOption'
@@ -966,7 +967,7 @@ export default function CheckoutPage() {
                     )}
                   </button>
                   {hasMerchandise && acceptedAddress !== JSON.stringify(shippingAddress) && (
-                    <p id="shipping-payment-gate" className="mt-3 text-sm text-amber-200" role="status">Validate and accept your address to continue. If verification is unavailable, <a href="/#contact" className="underline underline-offset-2">contact support for manual verification</a>.</p>
+                    <ManualShippingVerification />
                   )}
                 </div>
               </motion.div>
