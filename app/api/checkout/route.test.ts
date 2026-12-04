@@ -96,6 +96,68 @@ describe('POST /api/checkout', () => {
     expect(mocks.from).not.toHaveBeenCalled()
   })
 
+  it('never creates a chargeable merchandise order when store or mapping is incomplete', async () => {
+    signedIn()
+    vi.stubEnv('PRINTFUL_STORE_ID', '')
+    vi.stubEnv('PRINTFUL_API_KEY', '')
+    const insertOrder = vi.fn()
+    mocks.from.mockImplementation((table: string) => {
+      if (table === 'products') return { select: () => ({ in: async () => ({
+        data: [{ id: 1, price: 20, is_print_on_demand: true, printful_product_id: 123 }], error: null,
+      }) }) }
+      if (table === 'product_variants') return { select: () => ({ in: async () => ({
+        data: [{ id: 77, product_id: 1, price: 20, is_available: true, printful_variant_id: 777, printful_sync_variant_id: null }], error: null,
+      }) }) }
+      if (table === 'orders') return { insert: insertOrder }
+      throw new Error(`Unexpected table: ${table}`)
+    })
+    const response = await POST(request({
+      cartItems: [{ itemType: 'product', productId: 1, variantId: 77, quantity: 1 }],
+      shippingAddress: { address1: 'Example St', city: 'Example', state_code: 'NY', zip: '10001', country_code: 'US' },
+      subtotal: 20, finalTotal: 20,
+    }, 'user-token'))
+    expect(response.status).toBe(503)
+    expect(insertOrder).not.toHaveBeenCalled()
+    vi.unstubAllEnvs()
+  })
+
+  it.each([
+    ['sync-only', 777, null],
+    ['variant-only', null, 888],
+  ])('creates a merchandise order with a %s Printful mapping', async (_label, syncId, variantId) => {
+    signedIn()
+    vi.stubEnv('PRINTFUL_STORE_ID', '12345')
+    vi.stubEnv('PRINTFUL_API_KEY', 'fixture-key')
+    const insertOrder = vi.fn()
+    const insertItems = vi.fn().mockResolvedValue({ error: null })
+    mocks.from.mockImplementation((table: string) => {
+      if (table === 'products') return { select: () => ({ in: async () => ({
+        data: [{ id: 1, price: 20, is_print_on_demand: true, printful_product_id: 123 }], error: null,
+      }) }) }
+      if (table === 'product_variants') return { select: () => ({ in: async () => ({
+        data: [{ id: 77, product_id: 1, price: 20, is_available: true,
+          printful_variant_id: variantId, printful_sync_variant_id: syncId }], error: null,
+      }) }) }
+      if (table === 'orders') return { insert: (payload: Record<string, unknown>) => {
+        insertOrder(payload)
+        return { select: () => ({ single: async () => ({ data: { id: 501, ...payload }, error: null }) }) }
+      } }
+      if (table === 'order_items') return { insert: insertItems }
+      if (table === 'user_profiles') return { update: () => ({ eq: async () => ({ error: null }) }) }
+      throw new Error(`Unexpected table: ${table}`)
+    })
+    try {
+      const response = await POST(request({
+        cartItems: [{ itemType: 'product', productId: 1, variantId: 77, quantity: 1 }],
+        shippingAddress: { address1: 'Example St', city: 'Example', state_code: 'NY', zip: '10001', country_code: 'US' },
+        subtotal: 20, finalTotal: 20,
+      }, 'user-token'))
+      expect(response.status).toBe(200)
+      expect(insertOrder).toHaveBeenCalledWith(expect.objectContaining({ fulfillment_contract_version: 1 }))
+      expect(insertItems).toHaveBeenCalledWith([expect.objectContaining({ printful_variant_id: variantId })])
+    } finally { vi.unstubAllEnvs() }
+  })
+
   it('creates a pending order and line items for a priced digital product', async () => {
     signedIn()
     const orderInsert = vi.fn()

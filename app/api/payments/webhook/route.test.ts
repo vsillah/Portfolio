@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
+import { shouldSkipPrintfulSubmission } from '@/lib/printful-fulfillment'
 
 const mocks = vi.hoisted(() => ({
   constructEvent: vi.fn(),
@@ -65,6 +66,7 @@ describe('POST /api/payments/webhook', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.mocked(shouldSkipPrintfulSubmission).mockReturnValue(true)
   })
 
   it('rejects requests with no Stripe signature', async () => {

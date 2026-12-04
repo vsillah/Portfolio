@@ -149,13 +149,17 @@ export async function POST(request: NextRequest) {
           const variantData = {
             product_id: productId,
             printful_variant_id: variant.id,
+            // getProductDetails reads /store/products, where variant.id is a
+            // store sync-variant ID with its configured print files.
+            printful_sync_variant_id: variant.id,
             size: variant.size || null,
             color: variant.color,
             color_code: variant.color_code || null,
             sku: variant.name || null,
             price: variantPrice,
             // Mark as available if enabled and not discontinued (Printful sync variants don't have availability_status)
-            is_available: variant.is_enabled && !variant.is_discontinued,
+            is_available: variant.is_enabled && !variant.is_discontinued &&
+              Array.isArray(variant.files) && variant.files.length > 0,
           }
 
           if (existingVariant) {

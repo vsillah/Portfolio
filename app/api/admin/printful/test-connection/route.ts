@@ -59,11 +59,10 @@ export async function GET(request: NextRequest) {
       message: `Printful connection OK. ${products.length} product(s) in store. Link a variant to a Printful variant and re-run to test cost estimate.`,
       productCount: products.length,
     })
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err)
-    console.error('[admin/printful/test-connection]', err)
+  } catch {
+    console.error('[admin/printful/test-connection] provider request failed')
     return NextResponse.json(
-      { ok: false, error: message },
+      { ok: false, error: 'Printful connection check failed. Review server configuration and retry.' },
       { status: 200 }
     )
   }

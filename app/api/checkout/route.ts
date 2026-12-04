@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { supabase, supabaseAdmin } from '@/lib/supabase'
 import { checkoutAcceleratedMemberCart } from '@/lib/accelerated-member-checkout'
 import type { CartItem } from '@/lib/cart'
+import { completeShipping, positiveId } from '@/lib/printful-fulfillment'
 
 export const dynamic = 'force-dynamic'
 
@@ -86,7 +87,7 @@ export async function POST(request: NextRequest) {
 
     // Merchandise (physical products) require a shipping address
     const hasMerchandise = productItems.some((item: any) => item.variantId != null)
-    if (hasMerchandise && !shippingAddress) {
+    if (hasMerchandise && !completeShipping(shippingAddress)) {
       return NextResponse.json(
         { error: 'Shipping address is required for physical products. Please enter your delivery address.' },
         { status: 400 }
@@ -95,18 +96,18 @@ export async function POST(request: NextRequest) {
 
     // Fetch products and variants to get prices
     const productIds = productItems.map((item: any) => item.productId)
-    const productMap = new Map<number, { price: number | null; isPrintOnDemand: boolean }>()
+    const productMap = new Map<number, { price: number | null; isPrintOnDemand: boolean; printfulProductId: number | null }>()
     
     if (productIds.length > 0) {
       const { data: products, error: productsError } = await supabaseAdmin
         .from('products')
-        .select('id, price, is_print_on_demand')
+        .select('id, price, is_print_on_demand, printful_product_id')
         .in('id', productIds)
 
       if (productsError) throw productsError
 
-      products.forEach((p: { id: number; price: number | null; is_print_on_demand: boolean }) => {
-        productMap.set(p.id, { price: p.price, isPrintOnDemand: p.is_print_on_demand })
+      products.forEach((p: { id: number; price: number | null; is_print_on_demand: boolean; printful_product_id: number | null }) => {
+        productMap.set(p.id, { price: p.price, isPrintOnDemand: p.is_print_on_demand, printfulProductId: p.printful_product_id })
       })
     }
 
@@ -131,18 +132,38 @@ export async function POST(request: NextRequest) {
     const variantIds = productItems
       .filter((item: any) => item.variantId)
       .map((item: any) => item.variantId)
-    const variantMap = new Map<number, { price: number; printfulVariantId: string | null }>()
+    const variantMap = new Map<number, { price: number; productId: number; isAvailable: boolean; printfulVariantId: string | null; syncVariantId: number | null }>()
 
     if (variantIds.length > 0) {
-      const { data: variants } = await supabaseAdmin
+      const { data: variants, error: variantError } = await supabaseAdmin
         .from('product_variants')
-        .select('id, price, printful_variant_id')
+        .select('id, product_id, price, is_available, printful_variant_id, printful_sync_variant_id')
         .in('id', variantIds)
+
+      if (variantError) throw variantError
 
       if (variants) {
         variants.forEach((v: any) => {
-          variantMap.set(v.id, { price: v.price, printfulVariantId: v.printful_variant_id })
+          variantMap.set(v.id, { price: v.price, productId: v.product_id, isAvailable: v.is_available, printfulVariantId: v.printful_variant_id, syncVariantId: v.printful_sync_variant_id })
         })
+      }
+    }
+
+    if (productItems.some((item: any) => item.variantId != null && !productMap.get(item.productId)?.isPrintOnDemand)) {
+      return NextResponse.json({ error: 'Merchandise product is unavailable' }, { status: 409 })
+    }
+
+    if (productItems.some((item: any) => productMap.get(item.productId)?.isPrintOnDemand)) {
+      if (!completeShipping(shippingAddress)) return NextResponse.json({ error: 'Complete shipping address required for merchandise' }, { status: 400 })
+      if (!positiveId(process.env.PRINTFUL_STORE_ID) || !process.env.PRINTFUL_API_KEY?.trim()) return NextResponse.json({ error: 'Merchandise checkout is temporarily unavailable: store configuration is incomplete' }, { status: 503 })
+      for (const item of productItems.filter((row: any) => productMap.get(row.productId)?.isPrintOnDemand)) {
+        const product = productMap.get(item.productId)
+        const variant = variantMap.get(item.variantId)
+        if (!positiveId(product?.printfulProductId) || !variant || variant.productId !== item.productId ||
+            !variant.isAvailable || !positiveId(item.quantity) ||
+            (!positiveId(variant.syncVariantId) && !positiveId(variant.printfulVariantId))) {
+          return NextResponse.json({ error: 'Merchandise variant is unavailable for fulfillment' }, { status: 409 })
+        }
       }
     }
 
@@ -156,6 +177,7 @@ export async function POST(request: NextRequest) {
       final_amount: finalTotal,
       status: hasQuoteBasedItems ? 'quote_pending' : (finalTotal > 0 ? 'pending' : 'completed'),
       discount_code_id: discountCodeId,
+      fulfillment_contract_version: productItems.some((item: any) => productMap.get(item.productId)?.isPrintOnDemand) ? 1 : 0,
     }
 
     // Add shipping info if provided (for merchandise)

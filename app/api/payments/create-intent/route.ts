@@ -3,6 +3,7 @@ import { stripe } from '@/lib/stripe'
 import { supabaseAdmin } from '@/lib/supabase'
 import { verifyOrderCaller, canAccessOrder } from '@/lib/order-access'
 import { formatAmountForStripe } from '@/lib/stripe'
+import { fulfillmentReadiness } from '@/lib/printful-fulfillment'
 
 if (!stripe) {
   console.warn('Stripe is not configured. Set STRIPE_SECRET_KEY environment variable.')
@@ -36,7 +37,7 @@ export async function POST(request: NextRequest) {
     // Fetch order
     const { data: order, error: orderError } = await supabaseAdmin
       .from('orders')
-      .select('id, user_id, guest_email, status, final_amount, stripe_payment_intent_id')
+      .select('id, user_id, guest_email, status, final_amount, stripe_payment_intent_id, shipping_address, fulfillment_contract_version')
       .eq('id', orderId)
       .single()
 
@@ -67,6 +68,36 @@ export async function POST(request: NextRequest) {
         { error: 'Order total must be greater than zero' },
         { status: 400 }
       )
+    }
+
+    // A PaymentIntent is chargeable. Re-check current store and variant mappings
+    // here because an order may have been created before a mapping changed.
+    const { data: merchandise, error: itemError } = await supabaseAdmin
+      .from('order_items')
+      .select('product_id, product_variant_id, printful_variant_id, quantity')
+      .eq('order_id', orderId)
+      .not('product_variant_id', 'is', null)
+    if (itemError) return NextResponse.json({ error: 'Unable to verify merchandise readiness' }, { status: 503 })
+    if (order.fulfillment_contract_version === 1 && !merchandise?.length) {
+      return NextResponse.json({ error: 'Merchandise is not ready for payment', blocker: 'order_items_missing' }, { status: 409 })
+    }
+    if (merchandise?.length) {
+      const variantIds = merchandise.map((item: { product_variant_id: number }) => item.product_variant_id)
+      const productIds = merchandise.map((item: { product_id: number }) => item.product_id)
+      const [{ data: variants, error: variantError }, { data: products, error: productError }] = await Promise.all([
+        supabaseAdmin.from('product_variants').select('id, product_id, is_available, printful_variant_id, printful_sync_variant_id').in('id', variantIds),
+        supabaseAdmin.from('products').select('id, printful_product_id').in('id', productIds),
+      ])
+      if (variantError || productError) return NextResponse.json({ error: 'Unable to verify merchandise readiness' }, { status: 503 })
+      const blocker = fulfillmentReadiness({
+        shippingAddress: order.shipping_address,
+        storeId: process.env.PRINTFUL_STORE_ID,
+        items: merchandise,
+        variants: variants || [],
+        products: products || [],
+      })
+      if (blocker) return NextResponse.json({ error: 'Merchandise is not ready for payment', blocker }, { status: 409 })
+      if (!process.env.PRINTFUL_API_KEY?.trim()) return NextResponse.json({ error: 'Merchandise is not ready for payment', blocker: 'store_unconfigured' }, { status: 409 })
     }
 
     if (!stripe) {

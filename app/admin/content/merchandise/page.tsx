@@ -10,6 +10,7 @@ import { getCurrentSession } from '@/lib/auth'
 import { formatCurrency } from '@/lib/pricing-model'
 import { formatMarginPercent, formatMarginDollar } from '@/lib/margin-display'
 import Breadcrumbs from '@/components/admin/Breadcrumbs'
+import { MerchandiseFulfillmentRecovery } from '@/components/admin/MerchandiseFulfillmentRecovery'
 
 interface MerchandiseProduct {
   id: number
@@ -353,7 +354,7 @@ export default function MerchandiseManagementPage() {
   }
 
   return (
-    <ProtectedRoute>
+    <ProtectedRoute requireAdmin>
       <div className="min-h-screen bg-background text-foreground pt-24 pb-12 px-4">
         <div className="max-w-7xl mx-auto">
           <Breadcrumbs
@@ -368,6 +369,8 @@ export default function MerchandiseManagementPage() {
             <h1 className="text-4xl font-bold mb-2">Merchandise Management</h1>
             <p className="text-gray-400">Manage print-on-demand products from Printful</p>
           </div>
+
+          <MerchandiseFulfillmentRecovery />
 
           {printfulEnv && (!printfulEnv.apiKeySet || !printfulEnv.storeIdSet) && (
             <div
@@ -563,7 +566,11 @@ export default function MerchandiseManagementPage() {
                     setConnectionTestResult(null)
                     setTestingConnection(true)
                     try {
-                      const res = await fetch('/api/admin/printful/test-connection')
+                      const session = await getCurrentSession()
+                      if (!session) throw new Error('Sign in to test the connection')
+                      const res = await fetch('/api/admin/printful/test-connection', {
+                        headers: { Authorization: `Bearer ${session.access_token}` },
+                      })
                       const data = await res.json()
                       if (data.ok) {
                         setConnectionTestResult({ ok: true, message: data.message })
