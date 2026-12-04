@@ -63,7 +63,8 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ received: true }, { status: 200 })
     }
 
-    if (order.fulfillment_status === 'shipped' && order.tracking_number === trackingNumber) {
+    if (order.fulfillment_status === 'delivered' ||
+        (order.fulfillment_status === 'shipped' && order.tracking_number === trackingNumber)) {
       return NextResponse.json({ received: true }, { status: 200 })
     }
 

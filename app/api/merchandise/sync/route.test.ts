@@ -64,6 +64,7 @@ const mugDetails = {
       color: 'White',
       color_code: '#fff',
       name: 'SKU-WHITE',
+      files: [{ type: 'default', url: 'https://img.example/print.png' }],
     },
     {
       id: 102,
@@ -201,6 +202,7 @@ describe('POST /api/merchandise/sync', () => {
     expect(variantInserts[0]).toEqual(
       expect.objectContaining({
         printful_variant_id: 101,
+        printful_sync_variant_id: 101,
         sku: 'SKU-WHITE',
         price: 15,
         is_available: true,

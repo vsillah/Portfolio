@@ -95,7 +95,8 @@ returns boolean language plpgsql security invoker set search_path = public as $$
 begin
   update merchandise_fulfillment_jobs set state = 'shipped', provider_status = 'shipped',
     tracking_updated_at = now(), updated_at = now()
-  where order_id = p_order_id and provider_order_id = p_provider_order_id and state <> 'shipped';
+  where order_id = p_order_id and provider_order_id = p_provider_order_id
+    and state in ('processing', 'awaiting_confirmation');
   if not found then return false; end if;
   insert into merchandise_fulfillment_receipts (order_id, event, provider_order_id)
   values (p_order_id, 'tracking_updated', p_provider_order_id);

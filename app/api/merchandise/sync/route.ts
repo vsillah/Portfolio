@@ -158,7 +158,8 @@ export async function POST(request: NextRequest) {
             sku: variant.name || null,
             price: variantPrice,
             // Mark as available if enabled and not discontinued (Printful sync variants don't have availability_status)
-            is_available: variant.is_enabled && !variant.is_discontinued,
+            is_available: variant.is_enabled && !variant.is_discontinued &&
+              Array.isArray(variant.files) && variant.files.length > 0,
           }
 
           if (existingVariant) {
