@@ -6,7 +6,9 @@ const mocks = vi.hoisted(() => ({
   from: vi.fn(),
   createPaymentIntent: vi.fn(),
   retrievePaymentIntent: vi.fn(),
+  qualify: vi.fn(),
 }))
+vi.mock('@/lib/merchandise-address.server', () => ({ qualifyMerchandiseAddress: mocks.qualify }))
 
 vi.mock('@/lib/auth-server', () => ({
   verifyAuth: mocks.verifyAuth,
@@ -54,6 +56,7 @@ function orderLookup(order: Record<string, unknown> | null) {
 describe('POST /api/payments/create-intent', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.qualify.mockResolvedValue({ qualified: true })
     vi.stubGlobal('fetch', vi.fn(() => { throw new Error('Unexpected network request in API test') }))
     vi.spyOn(console, 'error').mockImplementation(() => {})
     mocks.verifyAuth.mockResolvedValue({ user: { id: 'user-1' }, isAdmin: false })
@@ -120,6 +123,7 @@ describe('POST /api/payments/create-intent', () => {
   })
 
   it('blocks payment before any Stripe call when merchandise shipping is incomplete', async () => {
+    mocks.qualify.mockResolvedValue({ qualified: false, blocker: 'address_incomplete' })
     const order = { id: 12, user_id: 'user-1', status: 'pending', final_amount: 20,
       shipping_address: null, stripe_payment_intent_id: null }
     mocks.from.mockImplementation((table: string) => table === 'order_items'
@@ -133,7 +137,7 @@ describe('POST /api/payments/create-intent', () => {
           : orderLookup(order))
     const response = await POST(request({ orderId: 12 }))
     expect(response.status).toBe(409)
-    expect(await response.json()).toMatchObject({ blocker: 'shipping_incomplete' })
+    expect(await response.json()).toMatchObject({ blocker: 'address_incomplete' })
     expect(mocks.createPaymentIntent).not.toHaveBeenCalled()
     expect(mocks.retrievePaymentIntent).not.toHaveBeenCalled()
   })

@@ -4,6 +4,7 @@ import { supabaseAdmin } from '@/lib/supabase'
 import { verifyOrderCaller, canAccessOrder } from '@/lib/order-access'
 import { formatAmountForStripe } from '@/lib/stripe'
 import { fulfillmentReadiness } from '@/lib/printful-fulfillment'
+import { qualifyMerchandiseAddress } from '@/lib/merchandise-address.server'
 
 if (!stripe) {
   console.warn('Stripe is not configured. Set STRIPE_SECRET_KEY environment variable.')
@@ -82,6 +83,11 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Merchandise is not ready for payment', blocker: 'order_items_missing' }, { status: 409 })
     }
     if (merchandise?.length) {
+      const qualification = await qualifyMerchandiseAddress(order.shipping_address)
+      if (!qualification.qualified) return NextResponse.json({
+        error: 'Shipping address needs verification before payment. Contact support for manual verification.',
+        blocker: qualification.blocker,
+      }, { status: qualification.blocker === 'address_validation_unavailable' ? 503 : 409 })
       const variantIds = merchandise.map((item: { product_variant_id: number }) => item.product_variant_id)
       const productIds = merchandise.map((item: { product_id: number }) => item.product_id)
       const [{ data: variants, error: variantError }, { data: products, error: productError }] = await Promise.all([

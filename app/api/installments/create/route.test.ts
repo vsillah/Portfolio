@@ -152,4 +152,16 @@ describe('POST /api/installments/create', () => {
       }),
     )
   })
+
+  it('blocks merchandise installments before creating a Stripe customer or session', async () => {
+    mocks.from.mockImplementation((table: string) => {
+      if (table === 'orders') return { select: () => ({ eq: () => ({ single: async () => ({ data: { fulfillment_contract_version: 1 }, error: null }) }) }) }
+      if (table === 'order_items') return { select: () => ({ eq: () => ({ not: async () => ({ data: [{ product_variant_id: 7 }], error: null }) }) }) }
+      throw new Error(`Unexpected table: ${table}`)
+    })
+    const response = await POST(makeRequest(validBody({ proposalId: undefined, orderId: 101 })))
+    expect(response.status).toBe(409)
+    expect(mocks.findOrCreateStripeCustomer).not.toHaveBeenCalled()
+    expect(mocks.createInstallmentCheckoutSession).not.toHaveBeenCalled()
+  })
 })

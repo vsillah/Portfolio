@@ -43,6 +43,18 @@ export async function POST(request: NextRequest) {
     if(targetId){const {data:target,error}=await supabaseAdmin.from('proposals').select('payment_schedule').eq('id',targetId).single();
       if(error || !target || target.payment_schedule==='milestones')return NextResponse.json({error:'Use the agreed proposal payment flow'},{status:403});}
 
+    // Merchandise installments bypass the address-qualified PaymentIntent path.
+    // Keep this store payment path closed until it has the same delivery gate.
+    if (orderId) {
+      const { data: order, error: orderError } = await supabaseAdmin.from('orders')
+        .select('fulfillment_contract_version').eq('id', orderId).single();
+      const { data: physicalItems, error: itemError } = await supabaseAdmin.from('order_items')
+        .select('product_variant_id').eq('order_id', orderId).not('product_variant_id', 'is', null);
+      if (orderError || !order || itemError || order.fulfillment_contract_version === 1 || physicalItems?.length) {
+        return NextResponse.json({ error: 'Merchandise installments are unavailable. Use the standard payment path after address verification.' }, { status: 409 });
+      }
+    }
+
     if (!clientEmail || !baseAmount || !numInstallments || !successUrl || !cancelUrl) {
       return NextResponse.json(
         { error: 'Missing required fields: clientEmail, baseAmount, numInstallments, successUrl, cancelUrl' },

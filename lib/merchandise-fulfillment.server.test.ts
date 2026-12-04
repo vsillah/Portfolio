@@ -60,4 +60,18 @@ describe('paid merchandise submission', () => {
       [{ sync_variant_id: 200, quantity: 1 }], expect.any(Object))
     expect(mocks.createOrder).toHaveBeenCalledTimes(1)
   })
+
+  it('records a provider draft as reconciliation required, never as confirmed fulfillment', async () => {
+    mocks.createOrder.mockResolvedValue({ id: 701, status: 'draft', costs: { total: '10' } })
+    expect(await submitPaidMerchandise(order)).toEqual({ state: 'reconciliation_required', code: 'provider_not_confirmed' })
+    expect(mocks.rpc).toHaveBeenCalledWith('finish_merchandise_fulfillment', expect.objectContaining({
+      p_provider_order_id: 701, p_provider_status: 'draft', p_failure_code: 'provider_not_confirmed',
+    }))
+    expect(mocks.createOrder).toHaveBeenCalledTimes(1)
+  })
+
+  it('makes no provider call for a completed order that already has a provider order', async () => {
+    expect(await submitPaidMerchandise({ ...order, printful_order_id: 701 })).toEqual({ state: 'blocked', blocker: 'already_submitted' })
+    expect(mocks.createOrder).not.toHaveBeenCalled()
+  })
 })
