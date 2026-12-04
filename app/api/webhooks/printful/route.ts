@@ -125,10 +125,10 @@ export async function POST(request: NextRequest) {
           carrier: shipment.carrier || null,
           purchasesUrl: `${siteUrl}/purchases?orderId=${order.id}`,
         })
-        console.log(`[Printful webhook] Shipment email sent to ${recipientEmail} for order ${order.id}`)
+        console.log(`[Printful webhook] Shipment email sent for order ${order.id}`)
       }
-    } catch (emailErr) {
-      console.error('[Printful webhook] Failed to send shipment email:', emailErr)
+    } catch {
+      console.error('[Printful webhook] Failed to send shipment email')
     }
 
     return NextResponse.json({ received: true }, { status: 200 })

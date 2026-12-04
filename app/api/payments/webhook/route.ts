@@ -657,10 +657,10 @@ export async function POST(request: NextRequest) {
                   invoicePdfBuffer,
                 })
 
-                console.log(`[Order Email] Confirmation sent to ${recipientEmail} for order ${order.id}`)
+                console.log(`[Order Email] Confirmation sent for order ${order.id}`)
               }
-            } catch (emailErr) {
-              console.error('[Order Email] Failed to send confirmation:', emailErr)
+            } catch {
+              console.error('[Order Email] Failed to send confirmation')
             }
           }
 
