@@ -92,6 +92,7 @@ export default function CheckoutPage() {
     valid: true
     standardized: ShippingAddressForm
   } | { valid: false; message: string } | null>(null)
+  const [acceptedAddress, setAcceptedAddress] = useState<string | null>(null)
   const [storePaymentMode, setStorePaymentMode] = useState<'full' | 'installments'>('full')
   const [storeNumInstallments, setStoreNumInstallments] = useState(3)
 
@@ -480,6 +481,7 @@ export default function CheckoutPage() {
 
   const handleValidateAddress = async () => {
     if (shippingAddress.country_code !== 'US') return
+    setAcceptedAddress(null)
     setAddressValidateResult(null)
     setAddressValidateLoading(true)
     try {
@@ -509,10 +511,12 @@ export default function CheckoutPage() {
           },
         })
       } else {
-        setAddressValidateResult({ valid: false, message: data.message || 'Validation failed.' })
+        setAddressValidateResult({ valid: false, message: res.status === 503
+          ? 'Address verification is unavailable. Payment is paused. Please try again later or contact support for manual verification.'
+          : 'We could not verify this address. Review it and try again, or contact support for manual verification.' })
       }
     } catch {
-      setAddressValidateResult({ valid: false, message: 'Could not validate address. Please try again.' })
+      setAddressValidateResult({ valid: false, message: 'Address verification is unavailable. Payment is paused. Please try again later or contact support for manual verification.' })
     } finally {
       setAddressValidateLoading(false)
     }
@@ -521,6 +525,7 @@ export default function CheckoutPage() {
   const handleUseValidatedAddress = () => {
     if (addressValidateResult?.valid && addressValidateResult.standardized) {
       setShippingAddress(addressValidateResult.standardized)
+      setAcceptedAddress(JSON.stringify(addressValidateResult.standardized))
       setAddressValidateResult(null)
     }
   }
@@ -534,6 +539,10 @@ export default function CheckoutPage() {
       }
       if (hasMerchandise && !isShippingAddressComplete()) {
         alert('Please enter your full shipping address so we can deliver your order.')
+        return
+      }
+      if (hasMerchandise && acceptedAddress !== JSON.stringify(shippingAddress)) {
+        setAddressValidateResult({ valid: false, message: 'Validate and accept your shipping address before payment. If verification is unavailable, contact support for manual verification.' })
         return
       }
       const subtotal = calculateSubtotal()
@@ -777,7 +786,7 @@ export default function CheckoutPage() {
                         <label className="block text-sm font-medium text-foreground/90 mb-1">Street address</label>
                         <AddressAutocomplete
                           value={shippingAddress.address1}
-                          onChange={(v) => setShippingAddress((a) => ({ ...a, address1: v }))}
+                          onChange={(v) => { setAcceptedAddress(null); setShippingAddress((a) => ({ ...a, address1: v })) }}
                           onPlaceSelect={(addr) => {
                             const country = ['US', 'CA', 'GB'].includes(addr.country_code) ? addr.country_code : 'OTHER'
                             setShippingAddress((prev) => ({
@@ -790,6 +799,7 @@ export default function CheckoutPage() {
                               country_code: country,
                             }))
                             setAddressValidateResult(null)
+                            setAcceptedAddress(null)
                           }}
                           placeholder="Start typing your address…"
                           className="w-full rounded-lg border border-silicon-slate/70 bg-silicon-slate/25 px-4 py-2 text-foreground placeholder:text-muted-foreground/90 outline-none transition-colors focus:border-radiant-gold/70"
@@ -800,7 +810,7 @@ export default function CheckoutPage() {
                         <input
                           type="text"
                           value={shippingAddress.address2}
-                          onChange={(e) => setShippingAddress((a) => ({ ...a, address2: e.target.value }))}
+                          onChange={(e) => { setAcceptedAddress(null); setShippingAddress((a) => ({ ...a, address2: e.target.value })) }}
                           placeholder="Address line 2 (optional)"
                           className="w-full rounded-lg border border-silicon-slate/70 bg-silicon-slate/25 px-4 py-2 text-foreground placeholder:text-muted-foreground/90 outline-none transition-colors focus:border-radiant-gold/70"
                         />
@@ -810,7 +820,7 @@ export default function CheckoutPage() {
                         <input
                           type="text"
                           value={shippingAddress.city}
-                          onChange={(e) => setShippingAddress((a) => ({ ...a, city: e.target.value }))}
+                          onChange={(e) => { setAcceptedAddress(null); setShippingAddress((a) => ({ ...a, city: e.target.value })) }}
                           placeholder="City"
                           className="w-full rounded-lg border border-silicon-slate/70 bg-silicon-slate/25 px-4 py-2 text-foreground placeholder:text-muted-foreground/90 outline-none transition-colors focus:border-radiant-gold/70"
                         />
@@ -820,7 +830,7 @@ export default function CheckoutPage() {
                         <input
                           type="text"
                           value={shippingAddress.state_code}
-                          onChange={(e) => setShippingAddress((a) => ({ ...a, state_code: e.target.value }))}
+                          onChange={(e) => { setAcceptedAddress(null); setShippingAddress((a) => ({ ...a, state_code: e.target.value })) }}
                           placeholder="e.g. CA"
                           className="w-full rounded-lg border border-silicon-slate/70 bg-silicon-slate/25 px-4 py-2 text-foreground placeholder:text-muted-foreground/90 outline-none transition-colors focus:border-radiant-gold/70"
                         />
@@ -830,7 +840,7 @@ export default function CheckoutPage() {
                         <input
                           type="text"
                           value={shippingAddress.zip}
-                          onChange={(e) => setShippingAddress((a) => ({ ...a, zip: e.target.value }))}
+                          onChange={(e) => { setAcceptedAddress(null); setShippingAddress((a) => ({ ...a, zip: e.target.value })) }}
                           placeholder="ZIP code"
                           className="w-full rounded-lg border border-silicon-slate/70 bg-silicon-slate/25 px-4 py-2 text-foreground placeholder:text-muted-foreground/90 outline-none transition-colors focus:border-radiant-gold/70"
                         />
@@ -845,6 +855,7 @@ export default function CheckoutPage() {
                           onChange={(e) => {
                             setShippingAddress((a) => ({ ...a, country_code: e.target.value }))
                             setAddressValidateResult(null)
+                            setAcceptedAddress(null)
                           }}
                           className="w-full rounded-lg border border-silicon-slate/70 bg-silicon-slate/25 px-4 py-2 text-foreground outline-none transition-colors focus:border-radiant-gold/70"
                         >
@@ -894,6 +905,9 @@ export default function CheckoutPage() {
                         )}
                       </div>
                     )}
+                    {acceptedAddress === JSON.stringify(shippingAddress) && (
+                      <p role="status" className="mt-3 text-sm text-green-300">Address reviewed and accepted. We will verify it again before payment.</p>
+                    )}
                     {shippingLoading && (
                       <p className="text-sm text-muted-foreground mt-2">Calculating shipping…</p>
                     )}
@@ -916,7 +930,7 @@ export default function CheckoutPage() {
                 </div> : <p className="text-sm text-muted-foreground">Reviewed offers use the approved price; discounts and installments are unavailable for this cart.</p>}
 
                 {/* Payment Options */}
-                {hasPaidItems && effectiveFinalTotal > 0 && !hasReviewedItems && (
+                {hasPaidItems && effectiveFinalTotal > 0 && !hasReviewedItems && !hasMerchandise && (
                   <div className="agent-ops-card rounded-xl border p-5 sm:p-6">
                     <p className="agent-ops-eyebrow mb-2">Payment path</p>
                     <h2 className="text-xl font-bold mb-4">Payment options</h2>
@@ -938,6 +952,8 @@ export default function CheckoutPage() {
                 <div className="agent-ops-command-card rounded-xl border p-5 sm:p-6">
                   <button
                     onClick={handleCheckout}
+                    disabled={hasMerchandise && acceptedAddress !== JSON.stringify(shippingAddress)}
+                    aria-describedby={hasMerchandise ? 'shipping-payment-gate' : undefined}
                     className="agent-ops-button-primary w-full px-6 py-4 text-base"
                   >
                     {hasPaidItems ? (
@@ -949,6 +965,9 @@ export default function CheckoutPage() {
                       'Complete Free Order'
                     )}
                   </button>
+                  {hasMerchandise && acceptedAddress !== JSON.stringify(shippingAddress) && (
+                    <p id="shipping-payment-gate" className="mt-3 text-sm text-amber-200" role="status">Validate and accept your address to continue. If verification is unavailable, <a href="/#contact" className="underline underline-offset-2">contact support for manual verification</a>.</p>
+                  )}
                 </div>
               </motion.div>
             )}

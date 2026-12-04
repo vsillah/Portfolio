@@ -4,7 +4,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   getUser: vi.fn(),
   from: vi.fn(),
+  qualify: vi.fn(),
 }))
+vi.mock('@/lib/merchandise-address.server', () => ({ qualifyMerchandiseAddress: mocks.qualify }))
 
 vi.mock('@/lib/supabase', () => ({
   supabase: {
@@ -41,6 +43,7 @@ function signedIn() {
 describe('POST /api/checkout', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.qualify.mockResolvedValue({ qualified: true })
     vi.spyOn(console, 'error').mockImplementation(() => {})
   })
 
@@ -79,6 +82,7 @@ describe('POST /api/checkout', () => {
 
   it('requires a shipping address for merchandise variants', async () => {
     signedIn()
+    mocks.qualify.mockResolvedValue({ qualified: false, blocker: 'address_incomplete' })
 
     const response = await POST(request({
       cartItems: [{
@@ -89,10 +93,22 @@ describe('POST /api/checkout', () => {
       }],
     }, 'user-token'))
 
-    expect(response.status).toBe(400)
+    expect(response.status).toBe(409)
     expect(await response.json()).toMatchObject({
-      error: expect.stringContaining('Shipping address is required'),
+      blocker: 'address_incomplete',
     })
+    expect(mocks.from).not.toHaveBeenCalled()
+  })
+
+  it.each(['address_invalid', 'address_correction_required', 'address_validation_unavailable'])('blocks %s before order persistence', async (blocker) => {
+    signedIn()
+    mocks.qualify.mockResolvedValue({ qualified: false, blocker })
+    const response = await POST(request({
+      cartItems: [{ itemType: 'product', productId: 1, variantId: 77, quantity: 1 }],
+      shippingAddress: { address1: 'synthetic', city: 'synthetic', state_code: 'NY', zip: '10001', country_code: 'US' },
+    }, 'user-token'))
+    expect(response.status).toBe(blocker === 'address_validation_unavailable' ? 503 : 409)
+    expect(await response.json()).toMatchObject({ blocker })
     expect(mocks.from).not.toHaveBeenCalled()
   })
 

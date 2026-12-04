@@ -3,6 +3,7 @@ import { supabase, supabaseAdmin } from '@/lib/supabase'
 import { checkoutAcceleratedMemberCart } from '@/lib/accelerated-member-checkout'
 import type { CartItem } from '@/lib/cart'
 import { completeShipping, positiveId } from '@/lib/printful-fulfillment'
+import { qualifyMerchandiseAddress } from '@/lib/merchandise-address.server'
 
 export const dynamic = 'force-dynamic'
 
@@ -40,6 +41,14 @@ export async function POST(request: NextRequest) {
         { error: 'Cart is empty' },
         { status: 400 }
       )
+    }
+
+    if (cartItems.some((item: CartItem) => item.itemType === 'product' && item.variantId != null)) {
+      const qualification = await qualifyMerchandiseAddress(shippingAddress)
+      if (!qualification.qualified) return NextResponse.json({
+        error: 'Shipping address needs verification before payment. Check the address or contact support for manual verification.',
+        blocker: qualification.blocker,
+      }, { status: qualification.blocker === 'address_validation_unavailable' ? 503 : 409 })
     }
 
     // The reviewed path is transactional and prices every item on the server.
@@ -268,10 +277,10 @@ export async function POST(request: NextRequest) {
       order,
       hasQuoteBasedItems,
     })
-  } catch (error: any) {
-    console.error('Error processing checkout:', error)
+  } catch {
+    console.error('Error processing checkout')
     return NextResponse.json(
-      { error: error.message || 'Failed to process checkout' },
+      { error: 'Failed to process checkout' },
       { status: 500 }
     )
   }

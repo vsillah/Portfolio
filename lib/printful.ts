@@ -189,7 +189,7 @@ class PrintfulClient {
     // Merge any additional headers
     Object.assign(headers, options.headers || {})
 
-    console.log('[Printful] Requesting:', url)
+    // Order requests and responses can contain a recipient address.
 
     try {
       const response = await fetch(url, {
@@ -198,21 +198,16 @@ class PrintfulClient {
       })
 
       const responseText = await response.text()
-      console.log('[Printful] Response status:', response.status)
-      console.log('[Printful] Response body:', responseText.substring(0, 500))
 
       if (!response.ok) {
-        let error: any = { error: 'Unknown error' }
-        try {
-          error = JSON.parse(responseText)
-        } catch {}
-        throw new Error(error.result || error.message || error.error || `Printful API error: ${response.statusText}`)
+        // Provider errors can echo the recipient. Never forward or log them.
+        throw new Error(`Printful API request failed (${response.status})`)
       }
 
       const data = JSON.parse(responseText)
       return data.result !== undefined ? data.result : data
     } catch (error: any) {
-      console.error('Printful API request failed:', error)
+      console.error('Printful API request failed')
       throw error
     }
   }
@@ -417,7 +412,9 @@ class PrintfulClient {
       body.retail_costs = retail_costs
     }
 
-    return this.request<PrintfulOrder>('/orders', {
+    // A paid merchandise receipt must submit the new order for fulfillment.
+    // Never set update_existing: a replay must not mutate a provider order.
+    return this.request<PrintfulOrder>('/orders?confirm=1', {
       method: 'POST',
       body: JSON.stringify(body),
     })

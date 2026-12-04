@@ -95,8 +95,8 @@ export async function POST(request: NextRequest) {
           // Use the first (cheapest) shipping rate
           shippingCost = parseFloat(shippingRates[0].rate) || FLAT_SHIPPING_RATE
         }
-      } catch (error) {
-        console.error('Error calculating Printful shipping:', error)
+      } catch {
+        console.error('Error calculating Printful shipping')
         // Fall back to flat rate
       }
     }
@@ -110,10 +110,10 @@ export async function POST(request: NextRequest) {
       free_shipping: false,
       free_shipping_threshold: FREE_SHIPPING_THRESHOLD,
     })
-  } catch (error: any) {
-    console.error('Error calculating shipping:', error)
+  } catch {
+    console.error('Error calculating shipping')
     return NextResponse.json(
-      { error: error.message || 'Failed to calculate shipping' },
+      { error: 'Failed to calculate shipping' },
       { status: 500 }
     )
   }

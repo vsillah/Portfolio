@@ -71,6 +71,16 @@ export async function submitPaidMerchandise(order: PaidOrder): Promise<Submissio
       subtotal: String(order.total_amount || 0), shipping: String(order.shipping_cost || 0), tax: String(order.tax || 0),
     })
     if (!positiveId(providerOrder.id)) throw new Error('invalid_provider_result')
+    // Printful may return draft after asynchronous cost calculation. Record it
+    // for manual reconciliation; never claim that draft means fulfillment.
+    if (!['pending', 'inreview', 'inprocess', 'onhold', 'partial', 'fulfilled'].includes(providerOrder.status)) {
+      const { error: finishError } = await supabaseAdmin.rpc('finish_merchandise_fulfillment', {
+        p_order_id: order.id, p_provider_order_id: providerOrder.id,
+        p_provider_status: providerOrder.status, p_failure_code: 'provider_not_confirmed',
+      })
+      if (finishError) throw new Error('provider_result_persistence_failed')
+      return { state: 'reconciliation_required', code: 'provider_not_confirmed' }
+    }
     const { data: persisted, error: finishError } = await supabaseAdmin.rpc('finish_merchandise_fulfillment', {
       p_order_id: order.id, p_provider_order_id: providerOrder.id,
       p_provider_status: providerOrder.status || 'accepted', p_failure_code: null,
