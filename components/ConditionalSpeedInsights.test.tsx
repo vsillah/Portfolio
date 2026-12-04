@@ -31,7 +31,7 @@ describe("Speed Insights route boundary", () => {
     expect(screen.getByTestId("speed-insights")).toBeInTheDocument();
   });
 
-  it.each(["/sms-opt-in", "/admin/outreach/sms-authorization-qa", "/admin/outreach/sms-consent-qa"])("omits telemetry from private SMS review route %s", (pathname) => {
+  it.each(["/sms-opt-in", "/admin/outreach/sms-authorization-qa", "/admin/outreach/sms-consent-qa", "/admin/outreach/sms-invitation-control-qa"])("omits telemetry from private SMS review route %s", (pathname) => {
     usePathname.mockReturnValue(pathname);
     render(<ConditionalSpeedInsights />);
     expect(screen.queryByTestId("speed-insights")).not.toBeInTheDocument();

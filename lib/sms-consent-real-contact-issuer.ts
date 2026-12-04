@@ -50,8 +50,8 @@ export function assessRealContactIssuer(input: {
 }
 
 /** Server-owned reads only. Browser input is limited to approval and retry IDs. */
-export async function issueApprovedRealContactInvitation(input: { adminId: string; approvalId: string; idempotencyKey: string }) {
-  if (!uuid(input.adminId) || !uuid(input.approvalId) || !uuid(input.idempotencyKey)) return blocked('invalid_request')
+async function loadApprovedRealContactContext(input: { adminId: string; approvalId: string }) {
+  if (!uuid(input.adminId) || !uuid(input.approvalId)) return blocked('invalid_request')
   const db = supabaseAdmin
   if (!db) return blocked('issuer_unavailable')
   const { data: approval, error: approvalError } = await db.from('sms_consent_invitation_approvals')
@@ -74,6 +74,32 @@ export async function issueApprovedRealContactInvitation(input: { adminId: strin
     suppressionBlocked: Boolean(communicationResult.data?.length),
   })
   if (!check.ok) return check
+  return { ok: true as const, approval: a, queueBody: queueResult.data.body, record: check.record, now }
+}
+
+/** Read-only admin projection. It never includes invitation text, contact email, or token material. */
+export async function reviewApprovedRealContactInvitation(input: { adminId: string; approvalId: string }) {
+  const context = await loadApprovedRealContactContext(input)
+  if (!context.ok) return context
+  const { approval: a, record } = context
+  return { ok: true as const, approvalId: a.approval_id, contactId: record.contactId,
+    contactName: record.contactName, outreachQueueId: a.outreach_queue_id,
+    channel: a.channel, approvedAt: a.approved_at, expiresAt: a.expires_at,
+    suppressionCheckedAt: a.suppression_checked_at,
+    messageVersionDigest: a.message_version_digest,
+    originalMessageDigest: a.original_message_digest,
+    recipientIdentityDigest: a.recipient_identity_digest,
+    rightsBasisDigest: a.rights_basis_digest,
+    suppressionReceiptDigest: a.suppression_receipt_digest,
+    sendEligible: false as const, providerCallsEnabled: false as const }
+}
+
+export async function issueApprovedRealContactInvitation(input: { adminId: string; approvalId: string; idempotencyKey: string }) {
+  if (!uuid(input.idempotencyKey)) return blocked('invalid_request')
+  const context = await loadApprovedRealContactContext(input)
+  if (!context.ok) return context
+  const { approval: a, record, queueBody, now } = context
+  const db = supabaseAdmin!
   const repo: InvitationRepository = {
     async findByIdempotency(key) {
       const { data, error } = await db.from('sms_consent_invitation_receipts').select('*').eq('idempotency_key', key).maybeSingle()
@@ -90,7 +116,7 @@ export async function issueApprovedRealContactInvitation(input: { adminId: strin
     async revoke() { return false },
     async redeemWithPendingEvidence() { return false },
   }
-  return issueConsentInvitation(repo, { record: check.record, evidence: null, originalMessage: queueResult.data.body,
+  return issueConsentInvitation(repo, { record, evidence: null, originalMessage: queueBody,
     channel: 'manual_social', approvedBy: input.adminId, idempotencyKey: input.idempotencyKey,
     invitationMessage: a.invitation_message, now, expiresAt: a.expires_at })
 }

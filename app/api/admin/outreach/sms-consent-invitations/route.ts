@@ -10,8 +10,8 @@ const headers = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
 export async function POST(request: NextRequest) {
   const auth = await verifyAdmin(request)
   if (isAuthError(auth)) return NextResponse.json({ error: auth.error }, { status: auth.status, headers })
-  // The public recipient route does not yet redeem real invitations. A separate
-  // reviewed activation must precede any real-contact issuance.
+  // Redemption has its own gate. Real-contact issuance still requires this
+  // separately reviewed activation and the immutable server-side approval.
   if (process.env.SMS_CONSENT_REAL_ISSUER_ENABLED !== 'true') {
     return NextResponse.json({ error: 'Issuer inactive' }, { status: 404, headers })
   }

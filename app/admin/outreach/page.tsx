@@ -56,6 +56,7 @@ import TechStackModal from '@/components/admin/outreach/TechStackModal'
 import SocialIntelModal from '@/components/admin/outreach/SocialIntelModal'
 import EvidenceDrawer from '@/components/admin/outreach/EvidenceDrawer'
 import AddLeadModal from '@/components/admin/outreach/AddLeadModal'
+import SmsConsentAdminInvitationControl from '@/components/admin/outreach/SmsConsentAdminInvitationControl'
 import RelationshipPacketPanel, {
   type GmailDraftCanaryResult,
   type RelationshipPacketApiResponse,
@@ -357,6 +358,7 @@ export default function OutreachAdminPage() {
 
 function OutreachContent() {
   const searchParams = useSearchParams()
+  const [showSmsInvitation, setShowSmsInvitation] = useState(() => searchParams?.get('smsInvitation') === '1')
   const warmAcaQaFixture = searchParams?.get('qa_fixture') === 'synthetic-100-candidates'
   const router = useRouter()
   const [warmCalendarItems, setWarmCalendarItems] = useState<SocialContentCalendarItem[]>([])
@@ -1908,6 +1910,10 @@ function OutreachContent() {
                 Dashboard & Triggers
               </button>
             </Link>
+            {activeTab === 'leads' && <button type="button" onClick={() => setShowSmsInvitation(value => !value)}
+              aria-expanded={showSmsInvitation} aria-controls="sms-invitation-control" className="admin-console-button-secondary">
+              <Phone size={16} /> SMS permission invitation
+            </button>}
             <button
               onClick={() => {
                 if (activeTab === 'leads') void fetchLeads()
@@ -1920,6 +1926,8 @@ function OutreachContent() {
             </button>
           </div>
         </div>
+
+        {activeTab === 'leads' && showSmsInvitation && <div id="sms-invitation-control" className="mb-6"><SmsConsentAdminInvitationControl /></div>}
 
         <MobileWorkflowSummary
           title={outreachWorkroomLead ? `Lead: ${outreachWorkroomLead.name}` : 'Outreach workroom'}
