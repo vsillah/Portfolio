@@ -161,7 +161,7 @@ export async function POST(request: NextRequest) {
         const variant = variantMap.get(item.variantId)
         if (!positiveId(product?.printfulProductId) || !variant || variant.productId !== item.productId ||
             !variant.isAvailable || !positiveId(item.quantity) ||
-            !positiveId(variant.syncVariantId) || !positiveId(variant.printfulVariantId)) {
+            (!positiveId(variant.syncVariantId) && !positiveId(variant.printfulVariantId))) {
           return NextResponse.json({ error: 'Merchandise variant is unavailable for fulfillment' }, { status: 409 })
         }
       }

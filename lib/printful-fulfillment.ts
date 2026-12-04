@@ -92,7 +92,7 @@ export function fulfillmentReadiness(input: {
         (variant.product_id != null && variant.product_id !== item.product_id)) return 'variant_invalid'
     const product = products.get(Number(item.product_id))
     if (!product || !positiveId(product.printful_product_id)) return 'product_unlinked'
-    if (!positiveId(variant.printful_sync_variant_id) || !positiveId(variant.printful_variant_id)) return 'variant_unmapped'
+    if (!positiveId(variant.printful_sync_variant_id) && !positiveId(variant.printful_variant_id)) return 'variant_unmapped'
   }
   return null
 }

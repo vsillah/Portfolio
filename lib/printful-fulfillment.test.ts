@@ -26,6 +26,24 @@ describe('fulfillmentReadiness', () => {
     products: [{ id: 7, printful_product_id: 300 }],
   }
   it('accepts a complete matching mapping', () => expect(fulfillmentReadiness(ready)).toBeNull())
+  it.each([
+    ['sync-only', { printful_sync_variant_id: 200, printful_variant_id: null }],
+    ['variant-only', { printful_sync_variant_id: null, printful_variant_id: 100 }],
+  ])('accepts a %s Printful mapping', (_label, mapping) => {
+    expect(fulfillmentReadiness({
+      ...ready,
+      variants: [{ ...ready.variants[0], ...mapping }],
+    })).toBeNull()
+  })
+  it.each([
+    ['both absent', { printful_sync_variant_id: null, printful_variant_id: null }],
+    ['both invalid', { printful_sync_variant_id: 0, printful_variant_id: -1 }],
+  ])('rejects a mapping with %s', (_label, mapping) => {
+    expect(fulfillmentReadiness({
+      ...ready,
+      variants: [{ ...ready.variants[0], ...mapping }],
+    })).toBe('variant_unmapped')
+  })
   it('blocks missing shipping and store configuration', () => {
     expect(fulfillmentReadiness({ ...ready, shippingAddress: { ...ready.shippingAddress, zip: '' } })).toBe('shipping_incomplete')
     expect(fulfillmentReadiness({ ...ready, storeId: '' })).toBe('store_unconfigured')
