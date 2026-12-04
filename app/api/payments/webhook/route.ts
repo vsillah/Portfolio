@@ -2,7 +2,6 @@ import { handleMilestoneEvent } from '@/lib/proposal-milestones'
 import { NextRequest, NextResponse } from 'next/server'
 import { stripe } from '@/lib/stripe'
 import { supabaseAdmin } from '@/lib/supabase'
-import { printful } from '@/lib/printful'
 import Stripe from 'stripe'
 import type { GuaranteeCondition } from '@/lib/guarantees'
 import { materializeCriteria, calculateDeadline } from '@/lib/campaigns'
@@ -11,11 +10,8 @@ import { recordCostEvent } from '@/lib/cost-calculator'
 import { parsePrintfulPrice } from '@/lib/printful'
 import { notifyOrderConfirmation, type OrderConfirmationItem } from '@/lib/notifications'
 import { generateInvoicePDFBuffer, type InvoicePDFData } from '@/lib/invoice-pdf'
-import {
-  buildPrintfulSubmissionItems,
-  shouldSkipPrintfulSubmission,
-  type PrintfulOrderItemRow,
-} from '@/lib/printful-fulfillment'
+import { shouldSkipPrintfulSubmission } from '@/lib/printful-fulfillment'
+import { submitPaidMerchandise } from '@/lib/merchandise-fulfillment.server'
 
 export const dynamic = 'force-dynamic'
 
@@ -689,117 +685,33 @@ export async function POST(request: NextRequest) {
             )
           }
 
-          // Submit merchandise to Printful — skip in non-production environments
-          const appEnv = process.env.NEXT_PUBLIC_APP_ENV
-          const skipPrintful = shouldSkipPrintfulSubmission(appEnv, event.livemode)
-
-          if (!order) {
-            // order already handled above
-          } else if (skipPrintful) {
-            console.log(`[Printful] Non-production environment (APP_ENV=${appEnv}): skipping Printful submission. Order ${order.id} would have been submitted.`)
-          } else if (!order.shipping_address) {
-            console.warn(`[Printful] Order ${order.id} skipped: no shipping_address (required for fulfillment)`)
-          } else if (order.printful_order_id) {
-            console.log(`[Printful] Order ${order.id} already submitted (printful_order_id=${order.printful_order_id})`)
-          } else {
+          // Submission is guarded by a durable atomic claim. A duplicate signed
+          // Stripe event cannot create a second Printful order.
+          const skipFulfillment = shouldSkipPrintfulSubmission(process.env.NEXT_PUBLIC_APP_ENV, event.livemode)
+          const fulfillmentOrder = skipFulfillment ? null : order || (await supabaseAdmin.from('orders')
+            .select('id, status, printful_order_id, fulfillment_contract_version, shipping_address, guest_email, guest_name, user_id, total_amount, shipping_cost, tax')
+            .eq('id', parseInt(orderId)).eq('stripe_payment_intent_id', paymentIntent.id)
+            .eq('status', 'completed').eq('fulfillment_contract_version', 1).single()).data
+          if (fulfillmentOrder && fulfillmentOrder.fulfillment_contract_version === 1) {
             try {
-              // Check if order has merchandise items
-              const { data: orderItems } = await supabaseAdmin
-                .from('order_items')
-                .select('product_variant_id, printful_variant_id, quantity')
-                .eq('order_id', order.id)
-                .not('product_variant_id', 'is', null)
-
-              if (!orderItems || orderItems.length === 0) {
-                console.warn(`[Printful] Order ${order.id} skipped: no merchandise order items (product_variant_id)`)
-              } else {
-                // Look up Printful sync_variant_ids (includes print files) from product_variants
-                const pvIds = orderItems
-                  .map((item: PrintfulOrderItemRow) => item.product_variant_id)
-                  .filter(Boolean)
-                const { data: pvRows } = pvIds.length > 0
-                  ? await supabaseAdmin
-                      .from('product_variants')
-                      .select('id, printful_variant_id, printful_sync_variant_id')
-                      .in('id', pvIds)
-                  : { data: [] }
-                const printfulItems = buildPrintfulSubmissionItems(orderItems || [], (pvRows || []) as Array<{ id: number; printful_sync_variant_id: number | null }>)
-
-                if (printfulItems.length === 0) {
-                  console.warn(`[Printful] Order ${order.id} skipped: merchandise items have no printful_variant_id (sync products from Printful and ensure variants are linked)`)
-                } else if (printfulItems.length < orderItems.length) {
-                  console.warn(`[Printful] Order ${order.id}: only ${printfulItems.length}/${orderItems.length} items have printful_variant_id; submitting those`)
-                }
-
-                if (printfulItems.length > 0) {
-                  const shippingAddress = order.shipping_address as any
-                  let customerEmail = order.guest_email
-                  let customerName = order.guest_name
-
-                  if (order.user_id) {
-                    const { data: userProfile } = await supabaseAdmin
-                      .from('user_profiles')
-                      .select('email, full_name')
-                      .eq('id', order.user_id)
-                      .single()
-
-                    if (userProfile) {
-                      customerEmail = userProfile.email
-                      customerName = userProfile.full_name || customerName
-                    }
-                  }
-
-                  // Submit to Printful
-                  const printfulOrder = await printful.createOrder(
-                    order.id.toString(),
-                    {
-                      name: customerName || 'Customer',
-                      email: customerEmail || '',
-                      phone: shippingAddress.phone || '',
-                      address1: shippingAddress.address1 || '',
-                      address2: shippingAddress.address2 || '',
-                      city: shippingAddress.city || '',
-                      state_code: shippingAddress.state_code || '',
-                      country_code: shippingAddress.country_code || 'US',
-                      zip: shippingAddress.zip || '',
-                    },
-                    printfulItems,
-                    {
-                      subtotal: order.total_amount?.toString() || '0',
-                      shipping: order.shipping_cost?.toString() || '0',
-                      tax: order.tax?.toString() || '0',
-                    }
-                  )
-
-                  // Update order with Printful order ID
-                  await supabaseAdmin
-                    .from('orders')
-                    .update({
-                      printful_order_id: printfulOrder.id,
-                      fulfillment_status: 'processing',
-                    })
-                    .eq('id', order.id)
-
-                  // Log Printful fulfillment cost for P&L tracking
-                  const fulfillmentCost = printfulOrder.costs?.total != null ? parsePrintfulPrice(printfulOrder.costs.total) : 0
-                  if (fulfillmentCost > 0) {
-                    recordCostEvent({
-                      occurred_at: new Date().toISOString(),
-                      source: 'printful_fulfillment',
-                      amount: fulfillmentCost,
-                      reference_type: 'order',
-                      reference_id: String(order.id),
-                      metadata: { printful_order_id: printfulOrder.id },
-                    }).catch(() => {})
-                  }
-
-                  console.log(`[Printful] Order ${order.id} automatically submitted to Printful: ${printfulOrder.id}`)
+              const outcome = await submitPaidMerchandise(fulfillmentOrder)
+              if (outcome.state === 'accepted' && outcome.providerStatus !== 'draft' && outcome.cost) {
+                const fulfillmentCost = parsePrintfulPrice(outcome.cost)
+                if (fulfillmentCost > 0) {
+                  recordCostEvent({
+                    occurred_at: new Date().toISOString(),
+                    source: 'printful_fulfillment',
+                    amount: fulfillmentCost,
+                    reference_type: 'order',
+                    reference_id: String(fulfillmentOrder.id),
+                    metadata: { printful_order_id: outcome.providerOrderId },
+                  }).catch(() => {})
                 }
               }
-            } catch (fulfillError: any) {
-              console.error('[Printful] Auto-fulfill failed for order', order.id, fulfillError?.message || fulfillError)
-              if (fulfillError?.message) console.error('[Printful] Full error:', fulfillError.message)
-              // Don't fail the webhook - order is still marked as paid; admin can manually fulfill via POST /api/orders/fulfill
+            } catch {
+              // A failed claim must be visible to Stripe for redelivery. No
+              // provider call can occur before the claim succeeds.
+              return NextResponse.json({ error: 'Fulfillment claim unavailable' }, { status: 500 })
             }
           }
         }

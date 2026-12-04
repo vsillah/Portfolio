@@ -3,18 +3,22 @@ import { NextRequest } from 'next/server'
 
 const mocks = vi.hoisted(() => ({
   from: vi.fn(),
+  rpc: vi.fn(),
+  getOrder: vi.fn(),
   notifyShipmentUpdate: vi.fn(),
 }))
 
 vi.mock('@/lib/supabase', () => ({
   supabaseAdmin: {
     from: mocks.from,
+    rpc: mocks.rpc,
   },
 }))
 
 vi.mock('@/lib/notifications', () => ({
   notifyShipmentUpdate: mocks.notifyShipmentUpdate,
 }))
+vi.mock('@/lib/printful', () => ({ printful: { getOrder: mocks.getOrder } }))
 
 import { POST } from './route'
 
@@ -50,6 +54,7 @@ describe('POST /api/webhooks/printful', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.notifyShipmentUpdate.mockResolvedValue(undefined)
+    mocks.getOrder.mockResolvedValue({ id: 4242, shipments: [{ tracking_number: '1Z999' }] })
     process.env.NEXT_PUBLIC_SITE_URL = 'https://amadutown.com'
     vi.spyOn(console, 'error').mockImplementation(() => {})
     vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -67,6 +72,14 @@ describe('POST /api/webhooks/printful', () => {
     )
     expect(incomplete.status).toBe(200)
     expect(mocks.from).not.toHaveBeenCalled()
+  })
+
+  it('rejects an unverified shipment before changing an order', async () => {
+    mocks.getOrder.mockResolvedValueOnce({ id: 4242, shipments: [] })
+    const response = await POST(makeRequest(shippedPayload()))
+    expect(response.status).toBe(403)
+    expect(mocks.from).not.toHaveBeenCalled()
+    expect(mocks.notifyShipmentUpdate).not.toHaveBeenCalled()
   })
 
   it('acks when no local order matches the Printful order id', async () => {

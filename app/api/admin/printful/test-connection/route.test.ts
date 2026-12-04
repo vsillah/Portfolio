@@ -157,7 +157,7 @@ describe('GET /api/admin/printful/test-connection', () => {
     expect(response.status).toBe(200)
     await expect(response.json()).resolves.toEqual({
       ok: false,
-      error: '401 Unauthorized',
+      error: 'Printful connection check failed. Review server configuration and retry.',
     })
     expect(mocks.estimateOrder).not.toHaveBeenCalled()
   })

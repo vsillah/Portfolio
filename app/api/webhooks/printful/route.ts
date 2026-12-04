@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase'
 import { notifyShipmentUpdate } from '@/lib/notifications'
+import { printful } from '@/lib/printful'
 
 export const dynamic = 'force-dynamic'
 
@@ -34,6 +35,14 @@ export async function POST(request: NextRequest) {
     const printfulOrderId = body.data.order.id
     const shipment = body.data.shipment
 
+    // Legacy Printful webhooks are unsigned. Verify the claimed order and
+    // shipment against the authenticated provider API before local mutation.
+    const providerOrder = await printful.getOrder(printfulOrderId)
+    if (providerOrder.id !== printfulOrderId ||
+        !providerOrder.shipments?.some((row) => String(row.tracking_number) === String(shipment.tracking_number))) {
+      return NextResponse.json({ error: 'Shipment could not be verified' }, { status: 403 })
+    }
+
     const trackingNumber =
       shipment.tracking_number != null && shipment.tracking_number !== ''
         ? String(shipment.tracking_number)
@@ -45,12 +54,16 @@ export async function POST(request: NextRequest) {
 
     const { data: order, error: findError } = await supabaseAdmin
       .from('orders')
-      .select('id, user_id, guest_email, guest_name')
+      .select('id, user_id, guest_email, guest_name, fulfillment_status, tracking_number')
       .eq('printful_order_id', printfulOrderId)
       .single()
 
     if (findError || !order) {
       console.warn(`[Printful webhook] No order found for printful_order_id ${printfulOrderId}:`, findError?.message)
+      return NextResponse.json({ received: true }, { status: 200 })
+    }
+
+    if (order.fulfillment_status === 'shipped' && order.tracking_number === trackingNumber) {
       return NextResponse.json({ received: true }, { status: 200 })
     }
 
@@ -76,6 +89,10 @@ export async function POST(request: NextRequest) {
         { status: 500 }
       )
     }
+
+    await supabaseAdmin.rpc('record_merchandise_tracking', {
+      p_order_id: order.id, p_provider_order_id: printfulOrderId,
+    })
 
     console.log(`[Printful webhook] Order ${order.id} marked shipped, tracking: ${trackingNumber || 'n/a'}`)
 
@@ -114,8 +131,8 @@ export async function POST(request: NextRequest) {
     }
 
     return NextResponse.json({ received: true }, { status: 200 })
-  } catch (error) {
-    console.error('[Printful webhook] Error:', error)
+  } catch {
+    console.error('[Printful webhook] Provider verification or update failed')
     return NextResponse.json(
       { error: 'Webhook processing failed' },
       { status: 500 }
