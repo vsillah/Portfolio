@@ -5,7 +5,8 @@ import type { CartItem } from '@/lib/cart'
 import { completeShipping, positiveId } from '@/lib/printful-fulfillment'
 import { qualifyMerchandiseAddress } from '@/lib/merchandise-address.server'
 import { currentManualReceipt } from '@/lib/merchandise-qualification-receipts.server'
-import { verifyBoundShippingQuote } from '@/lib/merchandise-shipping-quotes.server'
+import { currentBoundShippingQuote } from '@/lib/merchandise-shipping-quotes.server'
+import { merchandiseCharge, merchandiseDiscount, moneyCents, type PricedLine } from '@/lib/merchandise-charge.server'
 
 export const dynamic = 'force-dynamic'
 
@@ -46,8 +47,11 @@ export async function POST(request: NextRequest) {
       )
     }
 
+    const merchandiseCart = cartItems.some((item: CartItem) => item.itemType === 'product' && item.variantId != null)
     let qualificationReceiptId: string | null = null
-    if (cartItems.some((item: CartItem) => item.itemType === 'product' && item.variantId != null)) {
+    let shippingQuoteCents: number | null = null
+    let quotedMerchandiseSubtotalCents: number | null = null
+    if (merchandiseCart) {
       const qualification = await qualifyMerchandiseAddress(shippingAddress)
       if (!qualification.qualified) {
         qualificationReceiptId = await currentManualReceipt(user.id, shippingAddress, cartItems)
@@ -56,9 +60,12 @@ export async function POST(request: NextRequest) {
           blocker: qualification.blocker,
         }, { status: qualification.blocker === 'address_validation_unavailable' ? 503 : 409 })
       }
-      if (!(await verifyBoundShippingQuote(shippingQuoteId, user.id, shippingAddress, cartItems, shippingCost))) {
+      const quote = await currentBoundShippingQuote(shippingQuoteId, user.id, shippingAddress, cartItems)
+      if (!quote) {
         return NextResponse.json({ error: 'Shipping quote has expired or changed. Recalculate shipping before payment.', blocker: 'shipping_quote_invalid' }, { status: 409 })
       }
+      shippingQuoteCents = quote.amountCents
+      quotedMerchandiseSubtotalCents = quote.merchandiseSubtotalCents
     }
 
     // The reviewed path is transactional and prices every item on the server.
@@ -78,7 +85,7 @@ export async function POST(request: NextRequest) {
 
     // Get discount code ID if provided
     let discountCodeId = null
-    if (discountCode) {
+    if (discountCode && !merchandiseCart) {
       const { data: codeData } = await supabaseAdmin
         .from('discount_codes')
         .select('id')
@@ -186,15 +193,48 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    let serverCharge: ReturnType<typeof merchandiseCharge> = null
+    if (merchandiseCart) {
+      if (typeof discountCode !== 'string' && discountCode != null) return NextResponse.json({ error: 'Invalid discount code' }, { status: 400 })
+      if (serviceItems.some((item: CartItem) => serviceMap.get(item.serviceId!)?.isQuoteBased))
+        return NextResponse.json({ error: 'Quote-based services require a separate checkout' }, { status: 409 })
+      const lines: PricedLine[] = []
+      for (const item of cartItems as CartItem[]) {
+        if (!positiveId(item.quantity)) return NextResponse.json({ error: 'Invalid cart item' }, { status: 400 })
+        if (item.itemType === 'product') {
+          const product = productMap.get(item.productId!)
+          const variant = item.variantId != null ? variantMap.get(item.variantId) : null
+          const price = variant ? variant.price : product?.price
+          if (!product || (item.variantId != null && (!variant || variant.productId !== item.productId)) || price == null)
+            return NextResponse.json({ error: 'Cart price unavailable' }, { status: 409 })
+          lines.push({ productId: item.productId, variantId: item.variantId, quantity: item.quantity, price })
+        } else if (item.itemType === 'service') {
+          const service = serviceMap.get(item.serviceId!)
+          if (!service || service.price == null) return NextResponse.json({ error: 'Cart price unavailable' }, { status: 409 })
+          lines.push({ serviceId: item.serviceId, quantity: item.quantity, price: service.price })
+        } else return NextResponse.json({ error: 'Invalid cart item' }, { status: 400 })
+      }
+      const discount = await merchandiseDiscount({ code: discountCode || undefined }, user.id, productIds, true)
+      if (!discount.ok) return NextResponse.json({ error: 'Discount code is unavailable' }, { status: 409 })
+      serverCharge = merchandiseCharge(lines, shippingQuoteCents!, discount.code)
+      if (!serverCharge) return NextResponse.json({ error: 'Cart total is unavailable' }, { status: 409 })
+      const merchandiseSubtotalCents = lines.filter((line) => line.variantId != null)
+        .reduce((sum, line) => sum + moneyCents(line.price)! * line.quantity, 0)
+      if (merchandiseSubtotalCents !== quotedMerchandiseSubtotalCents)
+        return NextResponse.json({ error: 'Merchandise price changed after shipping was quoted. Recalculate shipping.', blocker: 'shipping_quote_invalid' }, { status: 409 })
+      discountCodeId = discount.code?.id ?? null
+    }
+
     // Create order (user is required above)
     const orderData: any = {
       user_id: user.id,
       guest_email: null,
       guest_name: null,
-      total_amount: subtotal,
-      discount_amount: discountAmount,
-      final_amount: finalTotal,
-      status: hasQuoteBasedItems ? 'quote_pending' : (finalTotal > 0 ? 'pending' : 'completed'),
+      total_amount: serverCharge ? serverCharge.subtotalCents / 100 : subtotal,
+      discount_amount: serverCharge ? serverCharge.discountCents / 100 : discountAmount,
+      final_amount: serverCharge ? serverCharge.finalCents / 100 : finalTotal,
+      status: merchandiseCart ? (serverCharge!.finalCents > 0 ? 'pending' : 'completed') :
+        (hasQuoteBasedItems ? 'quote_pending' : (finalTotal > 0 ? 'pending' : 'completed')),
       discount_code_id: discountCodeId,
       fulfillment_contract_version: productItems.some((item: any) => productMap.get(item.productId)?.isPrintOnDemand) ? 1 : 0,
       ...(qualificationReceiptId ? { qualification_receipt_id: qualificationReceiptId } : {}),
@@ -204,8 +244,8 @@ export async function POST(request: NextRequest) {
     // Add shipping info if provided (for merchandise)
     if (shippingAddress) {
       orderData.shipping_address = shippingAddress
-      orderData.shipping_cost = shippingCost || 0
-      orderData.tax = tax || 0
+      orderData.shipping_cost = serverCharge ? serverCharge.shippingCents / 100 : (shippingCost || 0)
+      orderData.tax = serverCharge ? serverCharge.taxCents / 100 : (tax || 0)
       orderData.fulfillment_status = 'pending'
     }
 
@@ -216,6 +256,13 @@ export async function POST(request: NextRequest) {
       .single()
 
     if (orderError) throw orderError
+
+    if (merchandiseCart && discountCodeId) {
+      const { error: usageError } = await supabaseAdmin.from('user_discount_codes').insert({
+        user_id: user.id, discount_code_id: discountCodeId,
+      })
+      if (usageError) return NextResponse.json({ error: 'Discount use could not be recorded; payment remains paused' }, { status: 503 })
+    }
 
     // Create order items for products
     const productOrderItems = productItems.map((item: any) => {

@@ -5,10 +5,10 @@ const mocks = vi.hoisted(() => ({
   getUser: vi.fn(),
   from: vi.fn(),
   qualify: vi.fn(),
-  verifyQuote: vi.fn(),
+  currentQuote: vi.fn(),
 }))
 vi.mock('@/lib/merchandise-address.server', () => ({ qualifyMerchandiseAddress: mocks.qualify }))
-vi.mock('@/lib/merchandise-shipping-quotes.server', () => ({ verifyBoundShippingQuote: mocks.verifyQuote }))
+vi.mock('@/lib/merchandise-shipping-quotes.server', () => ({ currentBoundShippingQuote: mocks.currentQuote }))
 
 vi.mock('@/lib/supabase', () => ({
   supabase: {
@@ -46,7 +46,7 @@ describe('POST /api/checkout', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.qualify.mockResolvedValue({ qualified: true })
-    mocks.verifyQuote.mockResolvedValue(true)
+    mocks.currentQuote.mockResolvedValue({ amountCents: 550, merchandiseSubtotalCents: 2000 })
     vi.spyOn(console, 'error').mockImplementation(() => {})
   })
 
@@ -142,7 +142,7 @@ describe('POST /api/checkout', () => {
 
   it('rejects missing, changed, or expired shipping quotes before order persistence', async () => {
     signedIn()
-    mocks.verifyQuote.mockResolvedValue(false)
+    mocks.currentQuote.mockResolvedValue(null)
     const response = await POST(request({
       cartItems: [{ itemType: 'product', productId: 1, variantId: 77, quantity: 1 }],
       shippingAddress: { address1: 'Fiction Way', city: 'Example', state_code: 'NY', zip: '00000', country_code: 'US' },
@@ -150,7 +150,7 @@ describe('POST /api/checkout', () => {
     }, 'user-token'))
     expect(response.status).toBe(409)
     expect(await response.json()).toMatchObject({ blocker: 'shipping_quote_invalid' })
-    expect(mocks.verifyQuote).toHaveBeenCalledWith('stale-quote', 'user-1', expect.any(Object), expect.any(Array), 0)
+    expect(mocks.currentQuote).toHaveBeenCalledWith('stale-quote', 'user-1', expect.any(Object), expect.any(Array))
     expect(mocks.from).not.toHaveBeenCalled()
   })
 
@@ -183,12 +183,24 @@ describe('POST /api/checkout', () => {
       const response = await POST(request({
         cartItems: [{ itemType: 'product', productId: 1, variantId: 77, quantity: 1 }],
         shippingAddress: { address1: 'Example St', city: 'Example', state_code: 'NY', zip: '10001', country_code: 'US' },
-        subtotal: 20, finalTotal: 20,
-        shippingQuoteId: 'quote-1', shippingCost: 0,
+        subtotal: 1, discountAmount: 999, tax: 999, finalTotal: 1,
+        shippingQuoteId: 'quote-1', shippingCost: 999,
       }, 'user-token'))
       expect(response.status).toBe(200)
-      expect(insertOrder).toHaveBeenCalledWith(expect.objectContaining({ fulfillment_contract_version: 1, shipping_quote_id: 'quote-1' }))
+      expect(insertOrder).toHaveBeenCalledWith(expect.objectContaining({
+        fulfillment_contract_version: 1, shipping_quote_id: 'quote-1',
+        total_amount: 20, discount_amount: 0, tax: 0, shipping_cost: 5.5, final_amount: 25.5,
+      }))
       expect(insertItems).toHaveBeenCalledWith([expect.objectContaining({ printful_variant_id: variantId })])
+      mocks.currentQuote.mockResolvedValue({ amountCents: 550, merchandiseSubtotalCents: 3000 })
+      const stale = await POST(request({
+        cartItems: [{ itemType: 'product', productId: 1, variantId: 77, quantity: 1 }],
+        shippingAddress: { address1: 'Example St', city: 'Example', state_code: 'NY', zip: '10001', country_code: 'US' },
+        shippingQuoteId: 'quote-1', shippingCost: 5.5,
+      }, 'user-token'))
+      expect(stale.status).toBe(409)
+      expect(await stale.json()).toMatchObject({ blocker: 'shipping_quote_invalid' })
+      expect(insertOrder).toHaveBeenCalledTimes(1)
     } finally { vi.unstubAllEnvs() }
   })
 

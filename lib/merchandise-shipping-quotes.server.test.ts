@@ -10,7 +10,8 @@ const cart = [{ itemType: 'product', productId: 7, variantId: 9, quantity: 1 }]
 
 function quoteDb(overrides: Record<string, unknown> = {}) {
   const quote = { id: 'quote-1', customer_id: 'buyer-1', address_fingerprint: addressFingerprint(address),
-    cart_fingerprint: cartFingerprint(cart), amount_cents: 799,
+    cart_fingerprint: cartFingerprint(cart), amount_cents: 799, merchandise_subtotal_cents: 2000,
+    provider_rate_cents: 799, source: 'printful',
     expires_at: new Date(Date.now() + 60_000).toISOString(), ...overrides }
   mocks.from.mockImplementation((table: string) => {
     if (table !== 'merchandise_shipping_quotes') throw new Error('Unexpected table')
@@ -46,6 +47,16 @@ describe('server-bound merchandise shipping quote', () => {
     expect(await verifyBoundShippingQuote('quote-1', 'buyer-1', address, cart, 7.99)).toBe(false)
     expect(await verifyBoundShippingQuote(null, 'buyer-1', address, cart, 7.99)).toBe(false)
     vi.stubEnv('MERCHANDISE_QUALIFICATION_HMAC_KEY', '')
+    expect(await verifyBoundShippingQuote('quote-1', 'buyer-1', address, cart, 7.99)).toBe(false)
+  })
+  it('rejects a legacy fallback quote even when its address and amount match', async () => {
+    quoteDb({ source: 'flat_rate_fallback' })
+    expect(await verifyBoundShippingQuote('quote-1', 'buyer-1', address, cart, 7.99)).toBe(false)
+  })
+  it('rejects a free quote without threshold-priced merchandise or provider evidence', async () => {
+    quoteDb({ amount_cents: 0, source: 'free_threshold', merchandise_subtotal_cents: 2000 })
+    expect(await verifyBoundShippingQuote('quote-1', 'buyer-1', address, cart, 0)).toBe(false)
+    quoteDb({ provider_rate_cents: null })
     expect(await verifyBoundShippingQuote('quote-1', 'buyer-1', address, cart, 7.99)).toBe(false)
   })
 })

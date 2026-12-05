@@ -8,7 +8,6 @@ import { completeShipping, positiveId } from '@/lib/printful-fulfillment'
 export const dynamic = 'force-dynamic'
 
 const FREE_SHIPPING_THRESHOLD_CENTS = 7500
-const FLAT_SHIPPING_CENTS = 799
 
 /** A server-priced quote is required in addition to address qualification. */
 export async function POST(request: NextRequest) {
@@ -41,34 +40,33 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: 'Merchandise variant is unavailable for shipping' }, { status: 409 })
       }
       merchandiseSubtotalCents += Math.round(Number(variant.price) * 100) * item.quantity
-      if (positiveId(variant.printful_variant_id)) printfulItems.push({
+      if (!positiveId(variant.printful_variant_id)) {
+        return NextResponse.json({ error: 'Shipping rate unavailable for this variant' }, { status: 409 })
+      }
+      printfulItems.push({
         variant_id: Number(variant.printful_variant_id), quantity: item.quantity,
       })
     }
-    if (!printfulItems.length && !items.some((item) => item.itemType === 'product' && item.variantId != null))
+    if (!printfulItems.length)
       return NextResponse.json({ error: 'Merchandise items are required' }, { status: 400 })
 
-    let amountCents = FLAT_SHIPPING_CENTS
-    let source: 'printful' | 'free_threshold' | 'flat_rate_fallback' = 'flat_rate_fallback'
-    if (merchandiseSubtotalCents >= FREE_SHIPPING_THRESHOLD_CENTS) {
-      amountCents = 0
-      source = 'free_threshold'
-    } else if (printfulItems.length) {
-      try {
-        const address = recipient as { address1: string; city: string; state_code: string; country_code: string; zip: string }
-        const rates = await printful.calculateShipping({
-          address1: address.address1, city: address.city, state_code: address.state_code,
-          country_code: address.country_code, zip: address.zip,
-        }, printfulItems)
-        const rate = Number(rates?.[0]?.rate)
-        if (Number.isFinite(rate) && rate >= 0 && rate <= 1000) {
-          amountCents = Math.round(rate * 100)
-          source = 'printful'
-        }
-      } catch {
-        // Existing flat-rate policy is explicit and is recorded in the quote source.
-      }
+    let providerRateCents: number
+    try {
+      const address = recipient as { address1: string; city: string; state_code: string; country_code: string; zip: string }
+      const rates = await printful.calculateShipping({
+        address1: address.address1, city: address.city, state_code: address.state_code,
+        country_code: address.country_code, zip: address.zip,
+      }, printfulItems)
+      const rate = rates?.[0]?.rate
+      const value = typeof rate === 'string' || typeof rate === 'number' ? Number(rate) : NaN
+      if (!Number.isFinite(value) || value < 0 || value > 1000) throw new Error('No usable provider rate')
+      providerRateCents = Math.round(value * 100)
+    } catch {
+      return NextResponse.json({ error: 'Shipping rate is temporarily unavailable' }, { status: 503 })
     }
+    const freeShipping = merchandiseSubtotalCents >= FREE_SHIPPING_THRESHOLD_CENTS
+    const amountCents = freeShipping ? 0 : providerRateCents
+    const source = freeShipping ? 'free_threshold' : 'printful'
 
     const { data: quote, error: quoteError } = await supabaseAdmin.from('merchandise_shipping_quotes')
       .insert({
@@ -76,6 +74,8 @@ export async function POST(request: NextRequest) {
         address_fingerprint: addressFingerprint(recipient),
         cart_fingerprint: cartFingerprint(items),
         amount_cents: amountCents,
+        merchandise_subtotal_cents: merchandiseSubtotalCents,
+        provider_rate_cents: providerRateCents,
         source,
         expires_at: new Date(Date.now() + 15 * 60_000).toISOString(),
       }).select('id, expires_at').single()

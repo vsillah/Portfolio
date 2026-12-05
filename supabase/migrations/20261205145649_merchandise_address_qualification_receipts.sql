@@ -45,7 +45,9 @@ create table public.merchandise_shipping_quotes (
   address_fingerprint text not null check (length(address_fingerprint) = 64),
   cart_fingerprint text not null check (length(cart_fingerprint) = 64),
   amount_cents integer not null check (amount_cents >= 0),
-  source text not null check (source in ('printful', 'free_threshold', 'flat_rate_fallback')),
+  merchandise_subtotal_cents integer not null check (merchandise_subtotal_cents >= 0),
+  provider_rate_cents integer not null check (provider_rate_cents >= 0),
+  source text not null check (source in ('printful', 'free_threshold')),
   created_at timestamptz not null default now(),
   expires_at timestamptz not null,
   constraint shipping_quote_expiry check (expires_at > created_at and expires_at <= created_at + interval '15 minutes')

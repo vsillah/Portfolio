@@ -55,23 +55,30 @@ describe('POST /api/checkout/shipping', () => {
     expect(response.headers.get('Cache-Control')).toBe('private, no-store')
     expect(mocks.calculateShipping).toHaveBeenCalledWith(expect.objectContaining({ address1: recipient.address1 }),
       [{ variant_id: 222, quantity: 1 }])
-    expect(mocks.insert).toHaveBeenCalledWith(expect.objectContaining({ customer_id: 'buyer-1', amount_cents: 550, source: 'printful' }))
+    expect(mocks.insert).toHaveBeenCalledWith(expect.objectContaining({ customer_id: 'buyer-1', amount_cents: 550, merchandise_subtotal_cents: 2000, provider_rate_cents: 550, source: 'printful' }))
     expect(JSON.stringify(mocks.insert.mock.calls[0][0])).not.toContain(recipient.address1)
   })
-  it('free quotes are persisted without a provider call', async () => {
+  it('free customer quotes still require current provider-rate evidence', async () => {
     db(80)
     const response = await POST(request({ items, recipient }))
     expect(response.status).toBe(200)
     expect(await response.json()).toMatchObject({ shipping_cost: 0, free_shipping: true })
-    expect(mocks.calculateShipping).not.toHaveBeenCalled()
-    expect(mocks.insert).toHaveBeenCalledWith(expect.objectContaining({ amount_cents: 0, source: 'free_threshold' }))
+    expect(mocks.calculateShipping).toHaveBeenCalledTimes(1)
+    expect(mocks.insert).toHaveBeenCalledWith(expect.objectContaining({ amount_cents: 0, provider_rate_cents: 550, source: 'free_threshold' }))
   })
-  it('records the existing flat-rate policy on provider outage', async () => {
+  it('fails closed without minting a quote on provider outage', async () => {
     mocks.calculateShipping.mockRejectedValue(new Error('synthetic outage'))
     const response = await POST(request({ items, recipient }))
-    expect(response.status).toBe(200)
-    expect(await response.json()).toMatchObject({ shipping_cost: 7.99 })
-    expect(mocks.insert).toHaveBeenCalledWith(expect.objectContaining({ amount_cents: 799, source: 'flat_rate_fallback' }))
+    expect(response.status).toBe(503)
+    expect(mocks.insert).not.toHaveBeenCalled()
+  })
+  it('fails closed on an empty or malformed provider rate', async () => {
+    for (const rates of [[], [{ rate: 'not-a-rate' }]]) {
+      mocks.calculateShipping.mockResolvedValueOnce(rates)
+      const response = await POST(request({ items, recipient }))
+      expect(response.status).toBe(503)
+    }
+    expect(mocks.insert).not.toHaveBeenCalled()
   })
   it('rejects an unavailable mapping before a provider call or receipt write', async () => {
     db(20, false)
