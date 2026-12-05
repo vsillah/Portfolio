@@ -1,120 +1,93 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { printful } from '@/lib/printful'
-import { supabaseAdmin } from '@/lib/supabase'
+import { supabase, supabaseAdmin } from '@/lib/supabase'
+import type { CartItem } from '@/lib/cart'
+import { addressFingerprint, cartFingerprint } from '@/lib/merchandise-qualification-receipts.server'
+import { completeShipping, positiveId } from '@/lib/printful-fulfillment'
 
 export const dynamic = 'force-dynamic'
 
-const FREE_SHIPPING_THRESHOLD = 75
-const FLAT_SHIPPING_RATE = 7.99
+const FREE_SHIPPING_THRESHOLD_CENTS = 7500
+const FLAT_SHIPPING_CENTS = 799
 
-/**
- * Calculate shipping costs for merchandise items
- * POST /api/checkout/shipping
- */
+/** A server-priced quote is required in addition to address qualification. */
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json()
-    const { items, recipient } = body
+    const token = request.headers.get('Authorization')?.replace(/^Bearer /, '')
+    const { data: { user }, error: authError } = token
+      ? await supabase.auth.getUser(token)
+      : { data: { user: null }, error: null }
+    if (authError || !user) return NextResponse.json({ error: 'Authentication required' }, { status: 401 })
 
-    if (!items || !Array.isArray(items) || items.length === 0) {
-      return NextResponse.json(
-        { error: 'Items are required' },
-        { status: 400 }
-      )
-    }
+    const { items, recipient } = await request.json() as { items: CartItem[]; recipient: unknown }
+    if (!Array.isArray(items) || !items.length || !cartFingerprint(items))
+      return NextResponse.json({ error: 'Valid cart items are required' }, { status: 400 })
+    if (!completeShipping(recipient) || !addressFingerprint(recipient))
+      return NextResponse.json({ error: 'Complete recipient address is required' }, { status: 400 })
 
-    if (!recipient) {
-      return NextResponse.json(
-        { error: 'Recipient address is required' },
-        { status: 400 }
-      )
-    }
-
-    // Calculate subtotal
-    let subtotal = 0
+    let merchandiseSubtotalCents = 0
     const printfulItems: Array<{ variant_id: number; quantity: number }> = []
-
     for (const item of items) {
-      if (item.printfulVariantId) {
-        // Fetch variant to get price
-        const { data: variant } = await supabaseAdmin
-          .from('product_variants')
-          .select('price')
-          .eq('id', item.variantId)
-          .single()
-
-        if (variant) {
-          subtotal += variant.price * item.quantity
-          printfulItems.push({
-            variant_id: item.printfulVariantId,
-            quantity: item.quantity,
-          })
-        }
-      } else {
-        // Regular product (digital)
-        const { data: product } = await supabaseAdmin
-          .from('products')
-          .select('price')
-          .eq('id', item.productId)
-          .single()
-
-        if (product && product.price) {
-          subtotal += product.price * item.quantity
-        }
+      if (item.itemType !== 'product' || item.variantId == null) continue
+      const { data: variant, error: variantError } = await supabaseAdmin.from('product_variants')
+        .select('id, product_id, price, is_available, printful_variant_id, printful_sync_variant_id')
+        .eq('id', item.variantId).single()
+      const { data: product, error: productError } = await supabaseAdmin.from('products')
+        .select('id, is_print_on_demand, printful_product_id').eq('id', item.productId).single()
+      if (variantError || productError || !variant || !product || variant.product_id !== item.productId ||
+          !variant.is_available || !product.is_print_on_demand || !positiveId(product.printful_product_id) ||
+          (!positiveId(variant.printful_sync_variant_id) && !positiveId(variant.printful_variant_id)) ||
+          !Number.isFinite(Number(variant.price)) || Number(variant.price) < 0 || !positiveId(item.quantity)) {
+        return NextResponse.json({ error: 'Merchandise variant is unavailable for shipping' }, { status: 409 })
       }
-    }
-
-    // Check if free shipping applies
-    if (subtotal >= FREE_SHIPPING_THRESHOLD) {
-      return NextResponse.json({
-        shipping_cost: 0,
-        subtotal,
-        total: subtotal,
-        free_shipping: true,
-        free_shipping_threshold: FREE_SHIPPING_THRESHOLD,
+      merchandiseSubtotalCents += Math.round(Number(variant.price) * 100) * item.quantity
+      if (positiveId(variant.printful_variant_id)) printfulItems.push({
+        variant_id: Number(variant.printful_variant_id), quantity: item.quantity,
       })
     }
+    if (!printfulItems.length && !items.some((item) => item.itemType === 'product' && item.variantId != null))
+      return NextResponse.json({ error: 'Merchandise items are required' }, { status: 400 })
 
-    // Calculate shipping via Printful if we have merchandise items
-    let shippingCost = FLAT_SHIPPING_RATE
-
-    if (printfulItems.length > 0) {
+    let amountCents = FLAT_SHIPPING_CENTS
+    let source: 'printful' | 'free_threshold' | 'flat_rate_fallback' = 'flat_rate_fallback'
+    if (merchandiseSubtotalCents >= FREE_SHIPPING_THRESHOLD_CENTS) {
+      amountCents = 0
+      source = 'free_threshold'
+    } else if (printfulItems.length) {
       try {
-        const shippingRates = await printful.calculateShipping(
-          {
-            address1: recipient.address1 || '',
-            city: recipient.city || '',
-            state_code: recipient.state_code || '',
-            country_code: recipient.country_code || 'US',
-            zip: recipient.zip || '',
-          },
-          printfulItems
-        )
-
-        if (shippingRates && shippingRates.length > 0) {
-          // Use the first (cheapest) shipping rate
-          shippingCost = parseFloat(shippingRates[0].rate) || FLAT_SHIPPING_RATE
+        const address = recipient as { address1: string; city: string; state_code: string; country_code: string; zip: string }
+        const rates = await printful.calculateShipping({
+          address1: address.address1, city: address.city, state_code: address.state_code,
+          country_code: address.country_code, zip: address.zip,
+        }, printfulItems)
+        const rate = Number(rates?.[0]?.rate)
+        if (Number.isFinite(rate) && rate >= 0 && rate <= 1000) {
+          amountCents = Math.round(rate * 100)
+          source = 'printful'
         }
       } catch {
-        console.error('Error calculating Printful shipping')
-        // Fall back to flat rate
+        // Existing flat-rate policy is explicit and is recorded in the quote source.
       }
     }
 
-    const total = subtotal + shippingCost
-
+    const { data: quote, error: quoteError } = await supabaseAdmin.from('merchandise_shipping_quotes')
+      .insert({
+        customer_id: user.id,
+        address_fingerprint: addressFingerprint(recipient),
+        cart_fingerprint: cartFingerprint(items),
+        amount_cents: amountCents,
+        source,
+        expires_at: new Date(Date.now() + 15 * 60_000).toISOString(),
+      }).select('id, expires_at').single()
+    if (quoteError || !quote) return NextResponse.json({ error: 'Unable to save shipping quote' }, { status: 503 })
     return NextResponse.json({
-      shipping_cost: shippingCost,
-      subtotal,
-      total,
-      free_shipping: false,
-      free_shipping_threshold: FREE_SHIPPING_THRESHOLD,
-    })
+      quote_id: quote.id,
+      expires_at: quote.expires_at,
+      shipping_cost: amountCents / 100,
+      free_shipping: amountCents === 0,
+      free_shipping_threshold: FREE_SHIPPING_THRESHOLD_CENTS / 100,
+    }, { headers: { 'Cache-Control': 'private, no-store' } })
   } catch {
-    console.error('Error calculating shipping')
-    return NextResponse.json(
-      { error: 'Failed to calculate shipping' },
-      { status: 500 }
-    )
+    return NextResponse.json({ error: 'Unable to calculate shipping' }, { status: 503 })
   }
 }

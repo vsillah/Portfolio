@@ -5,6 +5,7 @@ import type { CartItem } from '@/lib/cart'
 import { completeShipping, positiveId } from '@/lib/printful-fulfillment'
 import { qualifyMerchandiseAddress } from '@/lib/merchandise-address.server'
 import { currentManualReceipt } from '@/lib/merchandise-qualification-receipts.server'
+import { verifyBoundShippingQuote } from '@/lib/merchandise-shipping-quotes.server'
 
 export const dynamic = 'force-dynamic'
 
@@ -33,6 +34,7 @@ export async function POST(request: NextRequest) {
       finalTotal,
       shippingAddress,
       shippingCost,
+      shippingQuoteId,
       tax,
       hasQuoteBasedItems,
     } = body
@@ -53,6 +55,9 @@ export async function POST(request: NextRequest) {
           error: 'Shipping address needs verification before payment. Check the address or request manual verification.',
           blocker: qualification.blocker,
         }, { status: qualification.blocker === 'address_validation_unavailable' ? 503 : 409 })
+      }
+      if (!(await verifyBoundShippingQuote(shippingQuoteId, user.id, shippingAddress, cartItems, shippingCost))) {
+        return NextResponse.json({ error: 'Shipping quote has expired or changed. Recalculate shipping before payment.', blocker: 'shipping_quote_invalid' }, { status: 409 })
       }
     }
 
@@ -193,6 +198,7 @@ export async function POST(request: NextRequest) {
       discount_code_id: discountCodeId,
       fulfillment_contract_version: productItems.some((item: any) => productMap.get(item.productId)?.isPrintOnDemand) ? 1 : 0,
       ...(qualificationReceiptId ? { qualification_receipt_id: qualificationReceiptId } : {}),
+      ...(hasMerchandise ? { shipping_quote_id: shippingQuoteId } : {}),
     }
 
     // Add shipping info if provided (for merchandise)

@@ -6,6 +6,7 @@ import { formatAmountForStripe } from '@/lib/stripe'
 import { fulfillmentReadiness } from '@/lib/printful-fulfillment'
 import { qualifyMerchandiseAddress } from '@/lib/merchandise-address.server'
 import { verifyBoundReceipt } from '@/lib/merchandise-qualification-receipts.server'
+import { verifyBoundShippingQuote } from '@/lib/merchandise-shipping-quotes.server'
 
 if (!stripe) {
   console.warn('Stripe is not configured. Set STRIPE_SECRET_KEY environment variable.')
@@ -39,7 +40,7 @@ export async function POST(request: NextRequest) {
     // Fetch order
     const { data: order, error: orderError } = await supabaseAdmin
       .from('orders')
-      .select('id, user_id, guest_email, status, final_amount, stripe_payment_intent_id, shipping_address, fulfillment_contract_version, qualification_receipt_id')
+      .select('id, user_id, guest_email, status, final_amount, stripe_payment_intent_id, shipping_address, shipping_cost, shipping_quote_id, fulfillment_contract_version, qualification_receipt_id')
       .eq('id', orderId)
       .single()
 
@@ -96,6 +97,13 @@ export async function POST(request: NextRequest) {
           error: 'Shipping address needs verification before payment. Request manual verification and start checkout again.',
           blocker: qualification.blocker,
         }, { status: qualification.blocker === 'address_validation_unavailable' ? 503 : 409 })
+      }
+      const { data: allItems, error: allItemsError } = await supabaseAdmin.from('order_items')
+        .select('product_id, service_id, product_variant_id, quantity').eq('order_id', orderId)
+      if (allItemsError || !allItems || order.shipping_cost == null || !(await verifyBoundShippingQuote(
+        order.shipping_quote_id, order.user_id, order.shipping_address, allItems, Number(order.shipping_cost),
+      ))) {
+        return NextResponse.json({ error: 'Shipping quote has expired or changed. Start checkout again.', blocker: 'shipping_quote_invalid' }, { status: 409 })
       }
       const variantIds = merchandise.map((item: { product_variant_id: number }) => item.product_variant_id)
       const productIds = merchandise.map((item: { product_id: number }) => item.product_id)

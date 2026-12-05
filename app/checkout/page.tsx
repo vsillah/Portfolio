@@ -86,6 +86,7 @@ export default function CheckoutPage() {
   const [discountCodeData, setDiscountCodeData] = useState<DiscountCode | null>(null)
   const [shippingAddress, setShippingAddress] = useState<ShippingAddressForm>(emptyShipping)
   const [shippingCost, setShippingCost] = useState(0)
+  const [shippingQuote, setShippingQuote] = useState<{ id: string; expiresAt: string; key: string } | null>(null)
   const [shippingLoading, setShippingLoading] = useState(false)
   const [addressSuggestLoading, setAddressSuggestLoading] = useState(false)
   const [addressValidateLoading, setAddressValidateLoading] = useState(false)
@@ -328,25 +329,24 @@ export default function CheckoutPage() {
     )
   }, [hasMerchandise, shippingAddress])
 
+  const shippingQuoteKey = JSON.stringify({ items: cartItems, address: shippingAddress })
+
   // Fetch shipping cost when address is complete (merchandise only)
   useEffect(() => {
-    if (!hasMerchandise || !isShippingAddressComplete()) {
+    setShippingQuote(null)
+    if (!hasMerchandise || !isShippingAddressComplete() || !authSession?.access_token) {
       setShippingCost(0)
       return
     }
+    let cancelled = false
+    const key = shippingQuoteKey
     const timer = setTimeout(async () => {
       setShippingLoading(true)
       try {
         const items = cartItems
-          .filter((item) => item.itemType === 'product' && item.variantId != null)
-          .map((item) => ({
-            productId: item.productId,
-            variantId: item.variantId,
-            printfulVariantId: item.printfulVariantId,
-            quantity: item.quantity,
-          }))
         const recipient = {
           address1: shippingAddress.address1.trim(),
+          address2: shippingAddress.address2?.trim() || undefined,
           city: shippingAddress.city.trim(),
           state_code: shippingAddress.state_code.trim(),
           zip: shippingAddress.zip.trim(),
@@ -354,31 +354,35 @@ export default function CheckoutPage() {
         }
         const res = await fetch('/api/checkout/shipping', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authSession.access_token}` },
           body: JSON.stringify({ items, recipient }),
         })
-        if (res.ok) {
+        if (res.ok && !cancelled) {
           const data = await res.json()
           setShippingCost(data.shipping_cost ?? 0)
+          setShippingQuote(data.quote_id && data.expires_at ? { id: data.quote_id, expiresAt: data.expires_at, key } : null)
         } else {
-          setShippingCost(0)
+          if (!cancelled) setShippingCost(0)
         }
       } catch {
-        setShippingCost(0)
+        if (!cancelled) setShippingCost(0)
       } finally {
-        setShippingLoading(false)
+        if (!cancelled) setShippingLoading(false)
       }
     }, 600)
-    return () => clearTimeout(timer)
+    return () => { cancelled = true; clearTimeout(timer) }
   }, [
     hasMerchandise,
     isShippingAddressComplete,
     shippingAddress.address1,
+    shippingAddress.address2,
     shippingAddress.city,
     shippingAddress.state_code,
     shippingAddress.zip,
     shippingAddress.country_code,
     cartItems,
+    authSession?.access_token,
+    shippingQuoteKey,
   ])
 
   // Cart management handlers
@@ -579,6 +583,11 @@ export default function CheckoutPage() {
         setAddressValidateResult({ valid: false, message: 'Validate and accept your shipping address before payment. If verification is unavailable, contact support for manual verification.' })
         return
       }
+      if (hasMerchandise && (!shippingQuote || shippingQuote.key !== shippingQuoteKey ||
+          Date.parse(shippingQuote.expiresAt) <= Date.now())) {
+        alert('Shipping quote has expired or changed. Recalculate shipping before checkout.')
+        return
+      }
       const subtotal = calculateSubtotal()
       const hasPaidItems = subtotal > 0 || hasQuoteBasedItems
 
@@ -609,6 +618,7 @@ export default function CheckoutPage() {
           phone: shippingAddress.phone?.trim() || undefined,
         }
         orderData.shippingCost = shippingCost
+        orderData.shippingQuoteId = shippingQuote?.id
         orderData.tax = 0
       }
 
@@ -997,7 +1007,8 @@ export default function CheckoutPage() {
                 <div className="agent-ops-command-card rounded-xl border p-5 sm:p-6">
                   <button
                     onClick={handleCheckout}
-                    disabled={hasMerchandise && acceptedAddress !== JSON.stringify(shippingAddress)}
+                    disabled={hasMerchandise && (acceptedAddress !== JSON.stringify(shippingAddress) ||
+                      !shippingQuote || shippingQuote.key !== shippingQuoteKey || Date.parse(shippingQuote.expiresAt) <= Date.now())}
                     aria-describedby={hasMerchandise ? 'shipping-payment-gate' : undefined}
                     className="agent-ops-button-primary w-full px-6 py-4 text-base"
                   >
