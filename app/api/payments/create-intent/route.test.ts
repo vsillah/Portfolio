@@ -7,8 +7,10 @@ const mocks = vi.hoisted(() => ({
   createPaymentIntent: vi.fn(),
   retrievePaymentIntent: vi.fn(),
   qualify: vi.fn(),
+  currentQuote: vi.fn(),
 }))
 vi.mock('@/lib/merchandise-address.server', () => ({ qualifyMerchandiseAddress: mocks.qualify }))
+vi.mock('@/lib/merchandise-shipping-quotes.server', () => ({ currentBoundShippingQuote: mocks.currentQuote }))
 
 vi.mock('@/lib/auth-server', () => ({
   verifyAuth: mocks.verifyAuth,
@@ -57,6 +59,7 @@ describe('POST /api/payments/create-intent', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.qualify.mockResolvedValue({ qualified: true })
+    mocks.currentQuote.mockResolvedValue({ amountCents: 799, merchandiseSubtotalCents: 2000 })
     vi.stubGlobal('fetch', vi.fn(() => { throw new Error('Unexpected network request in API test') }))
     vi.spyOn(console, 'error').mockImplementation(() => {})
     mocks.verifyAuth.mockResolvedValue({ user: { id: 'user-1' }, isAdmin: false })
@@ -151,6 +154,25 @@ describe('POST /api/payments/create-intent', () => {
     expect(mocks.createPaymentIntent).not.toHaveBeenCalled()
   })
 
+  it.each([null, 'pi_existing'])('blocks an invalid merchandise quote before Stripe create or retrieve: %s', async (existingIntent) => {
+    mocks.currentQuote.mockResolvedValue(null)
+    const order = { id: 12, user_id: 'user-1', status: 'pending', final_amount: 27.99,
+      shipping_address: { address1: 'Fiction Way', city: 'Example', state_code: 'NY', zip: '00000', country_code: 'US' },
+      shipping_cost: 7.99, shipping_quote_id: 'expired-quote', stripe_payment_intent_id: existingIntent }
+    mocks.from.mockImplementation((table: string) => table === 'order_items'
+      ? { select: () => ({ eq: () => ({
+        not: async () => ({ data: [{ product_id: 7, product_variant_id: 9, printful_variant_id: '100', quantity: 1 }], error: null }),
+        then: undefined,
+        data: [{ product_id: 7, product_variant_id: 9, quantity: 1 }], error: null,
+      }) }) }
+      : orderLookup(order))
+    const response = await POST(request({ orderId: 12 }))
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ blocker: 'shipping_quote_invalid' })
+    expect(mocks.createPaymentIntent).not.toHaveBeenCalled()
+    expect(mocks.retrievePaymentIntent).not.toHaveBeenCalled()
+  })
+
   it.each([{}, { 'x-guest-email': '   ' }] as Record<string, string>[])('rejects a caller without credentials before any lookup or provider call: %j', async (headers) => {
     const response = await POST(request({ orderId: 12 }, headers))
     expect(response.status).toBe(401)
@@ -202,7 +224,7 @@ describe('POST /api/payments/create-intent', () => {
       amount: 15000, currency: 'usd', receipt_email: kind === 'owner' ? 'owner@example.com' : 'buyer@example.com',
       metadata: { orderId: '12', userId: kind === 'owner' ? 'user-1' : 'guest', guestEmail: kind === 'owner' ? '' : 'buyer@example.com' },
     }), { idempotencyKey: 'portfolio-order-12' })
-    expect(lookup.select).toHaveBeenCalledWith('id, user_id, guest_email, status, final_amount, stripe_payment_intent_id, shipping_address, fulfillment_contract_version')
+    expect(lookup.select).toHaveBeenCalledWith('id, user_id, guest_email, status, total_amount, discount_amount, discount_code_id, final_amount, tax, stripe_payment_intent_id, shipping_address, shipping_cost, shipping_quote_id, fulfillment_contract_version, qualification_receipt_id')
     expect(update).toHaveBeenCalledWith({ stripe_payment_intent_id: 'pi_authorized' })
     expect(updateEq).toHaveBeenCalledWith('id', 12)
     if (kind === 'owner') expect(mocks.verifyAuth).toHaveBeenCalledWith(req)
