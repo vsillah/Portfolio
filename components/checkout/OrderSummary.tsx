@@ -77,6 +77,13 @@ const SIZE_ORDER: Record<string, number> = {
   '2XL': 6, 'XXL': 6, '3XL': 7, 'XXXL': 7, '4XL': 8, '5XL': 9,
 }
 
+const merchandiseCurrency = new Intl.NumberFormat('en-US', {
+  style: 'currency',
+  currency: 'USD',
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+})
+
 const sortSizes = (sizes: string[]): string[] => {
   return sizes.sort((a, b) => {
     const orderA = SIZE_ORDER[a.toUpperCase()] ?? 100
@@ -96,7 +103,7 @@ export default function OrderSummary({
   subtotal,
   discountAmount,
   finalTotal,
-  shippingCost = 0,
+  shippingCost,
   hasQuoteBasedItems = false,
   editable = false,
   onQuantityChange,
@@ -124,6 +131,9 @@ export default function OrderSummary({
   }, [activeCampaignProp])
 
   const activeCampaign = activeCampaignProp !== undefined ? activeCampaignProp : activeCampaignFetched
+  const formattedTotal = shippingCost === undefined
+    ? formatCurrency(finalTotal)
+    : merchandiseCurrency.format(finalTotal)
 
   const getItemPrice = (item: CartItem): number | null => {
     if (item.recommendationId && Number.isFinite(item.reviewedPrice)) return item.reviewedPrice!
@@ -430,19 +440,19 @@ export default function OrderSummary({
             <span>-{formatCurrency(discountAmount)}</span>
           </motion.div>
         )}
-        {shippingCost > 0 && (
+        {shippingCost !== undefined && shippingCost > 0 && (
           <div className="flex justify-between text-muted-foreground">
             <span>Shipping</span>
-            <span>{formatCurrency(shippingCost)}</span>
+            <span>{merchandiseCurrency.format(shippingCost)}</span>
           </div>
         )}
         <div className="flex justify-between text-xl font-bold text-foreground pt-2 border-t border-silicon-slate">
           <span>Total</span>
           <span>
             {hasQuoteBasedItems 
-              ? `${formatCurrency(finalTotal)}+`
+              ? `${formattedTotal}+`
               : hasPaidItems 
-                ? formatCurrency(finalTotal) 
+                ? formattedTotal
                 : 'Free'}
           </span>
         </div>
