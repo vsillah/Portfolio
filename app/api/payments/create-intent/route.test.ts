@@ -122,8 +122,8 @@ describe('POST /api/payments/create-intent', () => {
     expect(mocks.createPaymentIntent).not.toHaveBeenCalled()
   })
 
-  it('blocks payment before any Stripe call when merchandise shipping is incomplete', async () => {
-    mocks.qualify.mockResolvedValue({ qualified: false, blocker: 'address_incomplete' })
+  it.each(['address_incomplete', 'address_validation_unavailable'])('blocks payment before any Stripe call when shipping is %s', async (blocker) => {
+    mocks.qualify.mockResolvedValue({ qualified: false, blocker })
     const order = { id: 12, user_id: 'user-1', status: 'pending', final_amount: 20,
       shipping_address: null, stripe_payment_intent_id: null }
     mocks.from.mockImplementation((table: string) => table === 'order_items'
@@ -136,8 +136,8 @@ describe('POST /api/payments/create-intent', () => {
           ? { select: () => ({ in: async () => ({ data: [{ id: 7, printful_product_id: 300 }], error: null }) }) }
           : orderLookup(order))
     const response = await POST(request({ orderId: 12 }))
-    expect(response.status).toBe(409)
-    expect(await response.json()).toMatchObject({ blocker: 'address_incomplete' })
+    expect(response.status).toBe(blocker === 'address_validation_unavailable' ? 503 : 409)
+    expect(await response.json()).toMatchObject({ blocker })
     expect(mocks.createPaymentIntent).not.toHaveBeenCalled()
     expect(mocks.retrievePaymentIntent).not.toHaveBeenCalled()
   })

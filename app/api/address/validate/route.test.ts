@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NextRequest } from 'next/server'
+import { UspsValidationError } from '@/lib/usps-validation-diagnostics'
 
 const { uspsStandardizeAddressMock } = vi.hoisted(() => ({
   uspsStandardizeAddressMock: vi.fn(),
@@ -22,6 +23,7 @@ function makeRequest(body: Record<string, unknown>): NextRequest {
 describe('POST /api/address/validate', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
     process.env.USPS_CLIENT_ID = 'test-client-id'
     process.env.USPS_CLIENT_SECRET = 'test-client-secret'
   })
@@ -100,8 +102,8 @@ describe('POST /api/address/validate', () => {
         ZIPCode: '78701',
         ZIPPlus4: '1234',
       },
-      corrections: [{ code: 'A1', text: 'Normalized street case' }],
-      warnings: ['Apartment inferred'],
+      corrections: [{ code: 'A1', text: 'SECRET ADDRESS' }],
+      warnings: ['SECRET ADDRESS AND TOKEN'],
     })
 
     const response = await POST(
@@ -127,9 +129,8 @@ describe('POST /api/address/validate', () => {
         zip: '78701-1234',
         zip4: '1234',
       },
-      corrections: [{ code: 'A1', text: 'Normalized street case' }],
-      warnings: ['Apartment inferred'],
     })
+    expect(JSON.stringify(payload)).not.toContain('SECRET')
     expect(uspsStandardizeAddressMock).toHaveBeenCalledWith({
       streetAddress: '123 Main St',
       secondaryAddress: 'Apt 2',
@@ -140,7 +141,7 @@ describe('POST /api/address/validate', () => {
   })
 
   it('returns temporary-unavailable message for USPS outage errors', async () => {
-    uspsStandardizeAddressMock.mockRejectedValueOnce(new Error('503 Service Unavailable'))
+    uspsStandardizeAddressMock.mockRejectedValueOnce(new UspsValidationError('provider_outage'))
 
     const response = await POST(
       makeRequest({
@@ -158,6 +159,7 @@ describe('POST /api/address/validate', () => {
       valid: false,
       message: 'Address validation is temporarily unavailable. Please try again in a moment.',
     })
+    expect(console.warn).toHaveBeenCalledWith('[usps-validation]', { category: 'provider_outage' })
   })
 
   it('returns generic error for unexpected failures', async () => {
@@ -179,5 +181,15 @@ describe('POST /api/address/validate', () => {
       valid: false,
       message: 'Something went wrong. Please try again.',
     })
+    expect(console.warn).toHaveBeenCalledWith('[usps-validation]', { category: 'unknown_failure' })
+  })
+
+  it('does not return provider text when an invalid result has warnings', async () => {
+    uspsStandardizeAddressMock.mockResolvedValueOnce({ warnings: ['SECRET ADDRESS AND TOKEN'] })
+    const response = await POST(makeRequest({
+      address1: '123 Main St', city: 'Austin', state_code: 'TX', zip: '78701', country_code: 'US',
+    }))
+    expect(await response.json()).toEqual({ valid: false, message: 'Address could not be standardized.' })
+    expect(console.warn).toHaveBeenCalledWith('[usps-validation]', { category: 'invalid_address' })
   })
 })

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { UspsValidationError } from './usps-validation-diagnostics'
 
 const standardize = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/usps', () => ({ uspsStandardizeAddress: standardize }))
@@ -10,6 +11,7 @@ const result = { address: { streetAddress: '10 EXAMPLE ST', secondaryAddress: ''
 describe('merchandise address qualification', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
     vi.stubEnv('USPS_CLIENT_ID', 'fixture-id')
     vi.stubEnv('USPS_CLIENT_SECRET', 'fixture-secret')
   })
@@ -30,6 +32,14 @@ describe('merchandise address qualification', () => {
     standardize.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('private address in provider error'))
     expect(await qualifyMerchandiseAddress(address)).toEqual({ qualified: false, blocker: 'address_invalid' })
     expect(await qualifyMerchandiseAddress(address)).toEqual({ qualified: false, blocker: 'address_validation_unavailable' })
+    expect(console.warn).toHaveBeenNthCalledWith(1, '[usps-validation]', { category: 'invalid_address' })
+    expect(console.warn).toHaveBeenNthCalledWith(2, '[usps-validation]', { category: 'unknown_failure' })
+  })
+
+  it('records only the typed provider category and keeps payment blocked', async () => {
+    standardize.mockRejectedValueOnce(new UspsValidationError('addresses_entitlement_rejected'))
+    expect(await qualifyMerchandiseAddress(address)).toEqual({ qualified: false, blocker: 'address_validation_unavailable' })
+    expect(console.warn).toHaveBeenCalledExactlyOnceWith('[usps-validation]', { category: 'addresses_entitlement_rejected' })
   })
 
   it('requires reviewed correction before a qualified result', async () => {
