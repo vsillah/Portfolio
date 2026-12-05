@@ -87,8 +87,13 @@ describe('lib/usps', () => {
     expect(fetchMock).toHaveBeenCalledTimes(3)
     expect(fetchMock).toHaveBeenNthCalledWith(
       1,
-      'https://api.usps.com/oauth/v2/token',
+      'https://apis.usps.com/oauth2/v3/token',
       expect.objectContaining({ method: 'POST' })
+    )
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      expect.stringContaining('https://apis.usps.com/addresses/v3/city-state?ZIPCode=78701'),
+      expect.objectContaining({ method: 'GET' })
     )
   })
 
