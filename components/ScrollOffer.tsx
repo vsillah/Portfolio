@@ -67,11 +67,12 @@ export default function ScrollOffer({
           initial={{ opacity: 0, y: 100 }}
           animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0, y: 100 }}
-          className="fixed bottom-0 left-0 right-0 z-40 p-4"
+          className="relative z-40 p-4 sm:fixed sm:bottom-0 sm:left-0 sm:right-0"
         >
           <div className="max-w-md mx-auto bg-gradient-to-r from-bronze to-radiant-gold rounded-xl p-6 shadow-2xl">
             <button
               onClick={handleClose}
+              aria-label="Close special offer"
               className="absolute top-2 right-2 text-imperial-navy/70 hover:text-imperial-navy transition-colors"
             >
               <X size={20} />
