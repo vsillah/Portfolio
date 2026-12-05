@@ -4,6 +4,7 @@ import { checkoutAcceleratedMemberCart } from '@/lib/accelerated-member-checkout
 import type { CartItem } from '@/lib/cart'
 import { completeShipping, positiveId } from '@/lib/printful-fulfillment'
 import { qualifyMerchandiseAddress } from '@/lib/merchandise-address.server'
+import { currentManualReceipt } from '@/lib/merchandise-qualification-receipts.server'
 
 export const dynamic = 'force-dynamic'
 
@@ -43,12 +44,16 @@ export async function POST(request: NextRequest) {
       )
     }
 
+    let qualificationReceiptId: string | null = null
     if (cartItems.some((item: CartItem) => item.itemType === 'product' && item.variantId != null)) {
       const qualification = await qualifyMerchandiseAddress(shippingAddress)
-      if (!qualification.qualified) return NextResponse.json({
-        error: 'Shipping address needs verification before payment. Check the address or contact support for manual verification.',
-        blocker: qualification.blocker,
-      }, { status: qualification.blocker === 'address_validation_unavailable' ? 503 : 409 })
+      if (!qualification.qualified) {
+        qualificationReceiptId = await currentManualReceipt(user.id, shippingAddress, cartItems)
+        if (!qualificationReceiptId) return NextResponse.json({
+          error: 'Shipping address needs verification before payment. Check the address or request manual verification.',
+          blocker: qualification.blocker,
+        }, { status: qualification.blocker === 'address_validation_unavailable' ? 503 : 409 })
+      }
     }
 
     // The reviewed path is transactional and prices every item on the server.
@@ -187,6 +192,7 @@ export async function POST(request: NextRequest) {
       status: hasQuoteBasedItems ? 'quote_pending' : (finalTotal > 0 ? 'pending' : 'completed'),
       discount_code_id: discountCodeId,
       fulfillment_contract_version: productItems.some((item: any) => productMap.get(item.productId)?.isPrintOnDemand) ? 1 : 0,
+      ...(qualificationReceiptId ? { qualification_receipt_id: qualificationReceiptId } : {}),
     }
 
     // Add shipping info if provided (for merchandise)
@@ -274,7 +280,7 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({
       success: true,
-      order,
+      order: { id: order.id, status: order.status },
       hasQuoteBasedItems,
     })
   } catch {

@@ -202,7 +202,7 @@ describe('POST /api/payments/create-intent', () => {
       amount: 15000, currency: 'usd', receipt_email: kind === 'owner' ? 'owner@example.com' : 'buyer@example.com',
       metadata: { orderId: '12', userId: kind === 'owner' ? 'user-1' : 'guest', guestEmail: kind === 'owner' ? '' : 'buyer@example.com' },
     }), { idempotencyKey: 'portfolio-order-12' })
-    expect(lookup.select).toHaveBeenCalledWith('id, user_id, guest_email, status, final_amount, stripe_payment_intent_id, shipping_address, fulfillment_contract_version')
+    expect(lookup.select).toHaveBeenCalledWith('id, user_id, guest_email, status, final_amount, stripe_payment_intent_id, shipping_address, fulfillment_contract_version, qualification_receipt_id')
     expect(update).toHaveBeenCalledWith({ stripe_payment_intent_id: 'pi_authorized' })
     expect(updateEq).toHaveBeenCalledWith('id', 12)
     if (kind === 'owner') expect(mocks.verifyAuth).toHaveBeenCalledWith(req)

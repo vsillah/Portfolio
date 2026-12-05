@@ -5,6 +5,7 @@ import { verifyOrderCaller, canAccessOrder } from '@/lib/order-access'
 import { formatAmountForStripe } from '@/lib/stripe'
 import { fulfillmentReadiness } from '@/lib/printful-fulfillment'
 import { qualifyMerchandiseAddress } from '@/lib/merchandise-address.server'
+import { verifyBoundReceipt } from '@/lib/merchandise-qualification-receipts.server'
 
 if (!stripe) {
   console.warn('Stripe is not configured. Set STRIPE_SECRET_KEY environment variable.')
@@ -38,7 +39,7 @@ export async function POST(request: NextRequest) {
     // Fetch order
     const { data: order, error: orderError } = await supabaseAdmin
       .from('orders')
-      .select('id, user_id, guest_email, status, final_amount, stripe_payment_intent_id, shipping_address, fulfillment_contract_version')
+      .select('id, user_id, guest_email, status, final_amount, stripe_payment_intent_id, shipping_address, fulfillment_contract_version, qualification_receipt_id')
       .eq('id', orderId)
       .single()
 
@@ -83,11 +84,19 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Merchandise is not ready for payment', blocker: 'order_items_missing' }, { status: 409 })
     }
     if (merchandise?.length) {
-      const qualification = await qualifyMerchandiseAddress(order.shipping_address)
-      if (!qualification.qualified) return NextResponse.json({
-        error: 'Shipping address needs verification before payment. Contact support for manual verification.',
-        blocker: qualification.blocker,
-      }, { status: qualification.blocker === 'address_validation_unavailable' ? 503 : 409 })
+      if (order.qualification_receipt_id) {
+        const { data: allItems, error: allItemsError } = await supabaseAdmin.from('order_items')
+          .select('product_id, service_id, product_variant_id, quantity').eq('order_id', orderId)
+        if (allItemsError || !allItems || !(await verifyBoundReceipt(order.qualification_receipt_id, order.user_id, order.shipping_address, allItems))) {
+          return NextResponse.json({ error: 'Shipping address qualification has expired or changed. Start checkout again.', blocker: 'address_receipt_invalid' }, { status: 409 })
+        }
+      } else {
+        const qualification = await qualifyMerchandiseAddress(order.shipping_address)
+        if (!qualification.qualified) return NextResponse.json({
+          error: 'Shipping address needs verification before payment. Request manual verification and start checkout again.',
+          blocker: qualification.blocker,
+        }, { status: qualification.blocker === 'address_validation_unavailable' ? 503 : 409 })
+      }
       const variantIds = merchandise.map((item: { product_variant_id: number }) => item.product_variant_id)
       const productIds = merchandise.map((item: { product_id: number }) => item.product_id)
       const [{ data: variants, error: variantError }, { data: products, error: productError }] = await Promise.all([

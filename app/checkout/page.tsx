@@ -94,6 +94,8 @@ export default function CheckoutPage() {
     standardized: ShippingAddressForm
   } | { valid: false; message: string } | null>(null)
   const [acceptedAddress, setAcceptedAddress] = useState<string | null>(null)
+  const [manualReviewBusy, setManualReviewBusy] = useState(false)
+  const [manualReviewMessage, setManualReviewMessage] = useState<string | null>(null)
   const [storePaymentMode, setStorePaymentMode] = useState<'full' | 'installments'>('full')
   const [storeNumInstallments, setStoreNumInstallments] = useState(3)
 
@@ -531,6 +533,37 @@ export default function CheckoutPage() {
     }
   }
 
+  const handleManualReview = async (action: 'request' | 'status') => {
+    setManualReviewBusy(true)
+    setManualReviewMessage(null)
+    try {
+      const session = authSession ?? await getCurrentSession()
+      if (!session?.access_token) {
+        router.push('/auth/login?redirect=/checkout')
+        return
+      }
+      const response = await fetch(`/api/address/manual-review${action === 'status' ? '/status' : ''}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
+        body: JSON.stringify({ shippingAddress, cartItems }),
+      })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error || 'Manual review is unavailable')
+      if (action === 'status' && result.approved) {
+        setAcceptedAddress(JSON.stringify(shippingAddress))
+        setManualReviewMessage('Manual verification is approved for this address and cart. You can continue checkout.')
+      } else if (action === 'status') {
+        setManualReviewMessage('Review is still pending. Payment remains paused.')
+      } else {
+        setManualReviewMessage('Review requested. Return here and check approval before checkout.')
+      }
+    } catch {
+      setManualReviewMessage('Manual review is unavailable. Payment remains paused. Please contact support.')
+    } finally {
+      setManualReviewBusy(false)
+    }
+  }
+
   const handleCheckout = async () => {
     try {
       const session = authSession ?? (await getCurrentSession())
@@ -877,11 +910,22 @@ export default function CheckoutPage() {
                         >
                           {addressValidateLoading ? 'Validating…' : 'Validate with USPS'}
                         </button>
+                        <button type="button" onClick={() => handleManualReview('request')}
+                          disabled={manualReviewBusy || !isShippingAddressComplete()}
+                          className="agent-ops-button-secondary text-sm disabled:pointer-events-none disabled:opacity-50">
+                          Request manual review
+                        </button>
+                        <button type="button" onClick={() => handleManualReview('status')}
+                          disabled={manualReviewBusy || !isShippingAddressComplete()}
+                          className="agent-ops-button-secondary text-sm disabled:pointer-events-none disabled:opacity-50">
+                          Check approval
+                        </button>
                         {addressSuggestLoading && (
                           <span className="text-xs text-muted-foreground">Suggesting city & state…</span>
                         )}
                       </div>
                     )}
+                    {manualReviewMessage && <p role="status" className="mt-2 text-sm text-foreground/90">{manualReviewMessage}</p>}
                     {addressValidateResult && (
                       <div className={`mt-3 p-3 rounded-lg border ${addressValidateResult.valid ? 'border-green-500/50 bg-green-500/10' : 'border-amber-500/50 bg-amber-500/10'}`}>
                         {addressValidateResult.valid ? (
