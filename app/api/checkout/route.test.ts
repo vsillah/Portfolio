@@ -5,8 +5,10 @@ const mocks = vi.hoisted(() => ({
   getUser: vi.fn(),
   from: vi.fn(),
   qualify: vi.fn(),
+  verifyQuote: vi.fn(),
 }))
 vi.mock('@/lib/merchandise-address.server', () => ({ qualifyMerchandiseAddress: mocks.qualify }))
+vi.mock('@/lib/merchandise-shipping-quotes.server', () => ({ verifyBoundShippingQuote: mocks.verifyQuote }))
 
 vi.mock('@/lib/supabase', () => ({
   supabase: {
@@ -44,6 +46,7 @@ describe('POST /api/checkout', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.qualify.mockResolvedValue({ qualified: true })
+    mocks.verifyQuote.mockResolvedValue(true)
     vi.spyOn(console, 'error').mockImplementation(() => {})
   })
 
@@ -137,6 +140,20 @@ describe('POST /api/checkout', () => {
     vi.unstubAllEnvs()
   })
 
+  it('rejects missing, changed, or expired shipping quotes before order persistence', async () => {
+    signedIn()
+    mocks.verifyQuote.mockResolvedValue(false)
+    const response = await POST(request({
+      cartItems: [{ itemType: 'product', productId: 1, variantId: 77, quantity: 1 }],
+      shippingAddress: { address1: 'Fiction Way', city: 'Example', state_code: 'NY', zip: '00000', country_code: 'US' },
+      shippingQuoteId: 'stale-quote', shippingCost: 0,
+    }, 'user-token'))
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ blocker: 'shipping_quote_invalid' })
+    expect(mocks.verifyQuote).toHaveBeenCalledWith('stale-quote', 'user-1', expect.any(Object), expect.any(Array), 0)
+    expect(mocks.from).not.toHaveBeenCalled()
+  })
+
   it.each([
     ['sync-only', 777, null],
     ['variant-only', null, 888],
@@ -167,9 +184,10 @@ describe('POST /api/checkout', () => {
         cartItems: [{ itemType: 'product', productId: 1, variantId: 77, quantity: 1 }],
         shippingAddress: { address1: 'Example St', city: 'Example', state_code: 'NY', zip: '10001', country_code: 'US' },
         subtotal: 20, finalTotal: 20,
+        shippingQuoteId: 'quote-1', shippingCost: 0,
       }, 'user-token'))
       expect(response.status).toBe(200)
-      expect(insertOrder).toHaveBeenCalledWith(expect.objectContaining({ fulfillment_contract_version: 1 }))
+      expect(insertOrder).toHaveBeenCalledWith(expect.objectContaining({ fulfillment_contract_version: 1, shipping_quote_id: 'quote-1' }))
       expect(insertItems).toHaveBeenCalledWith([expect.objectContaining({ printful_variant_id: variantId })])
     } finally { vi.unstubAllEnvs() }
   })
