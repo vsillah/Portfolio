@@ -7,9 +7,9 @@
 import { UspsValidationError } from './usps-validation-diagnostics'
 
 const USPS_OAUTH_URL =
-  process.env.USPS_OAUTH_URL || 'https://api.usps.com/oauth/v2/token'
+  process.env.USPS_OAUTH_URL || 'https://apis.usps.com/oauth2/v3/token'
 const USPS_API_BASE =
-  process.env.USPS_API_BASE || 'https://api.usps.com'
+  process.env.USPS_API_BASE || 'https://apis.usps.com'
 
 const ADDRESSES_PREFIX = '/addresses/v3'
 
