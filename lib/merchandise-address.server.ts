@@ -1,4 +1,5 @@
 import { uspsStandardizeAddress } from '@/lib/usps'
+import { recordUspsValidationFailure, uspsFailureCategory } from '@/lib/usps-validation-diagnostics'
 import { completeShipping } from '@/lib/printful-fulfillment'
 
 type Address = { address1: string; address2?: string; city: string; state_code: string; zip: string; country_code: string; phone?: string }
@@ -24,7 +25,10 @@ export async function qualifyMerchandiseAddress(input: unknown): Promise<Address
       state: address.state_code.trim().toUpperCase(),
       ZIPCode: address.zip.replace(/\D/g, '').slice(0, 5),
     })
-    if (!result?.address) return { qualified: false, blocker: 'address_invalid' }
+    if (!result?.address) {
+      recordUspsValidationFailure('invalid_address')
+      return { qualified: false, blocker: 'address_invalid' }
+    }
     const standard = result.address
     const standardized: Address = {
       address1: (standard.streetAddress ?? '').trim(),
@@ -35,14 +39,18 @@ export async function qualifyMerchandiseAddress(input: unknown): Promise<Address
       country_code: 'US',
       ...(address.phone ? { phone: address.phone } : {}),
     }
-    if (!completeShipping(standardized)) return { qualified: false, blocker: 'address_invalid' }
+    if (!completeShipping(standardized)) {
+      recordUspsValidationFailure('invalid_address')
+      return { qualified: false, blocker: 'address_invalid' }
+    }
     for (const key of ['address1', 'address2', 'city', 'state_code', 'zip'] as const) {
       if (canonical(address[key]) !== canonical(standardized[key])) {
         return { qualified: false, blocker: 'address_correction_required', standardized }
       }
     }
     return { qualified: true }
-  } catch {
+  } catch (error) {
+    recordUspsValidationFailure(uspsFailureCategory(error))
     return { qualified: false, blocker: 'address_validation_unavailable' }
   }
 }

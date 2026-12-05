@@ -131,13 +131,19 @@ describe('lib/usps', () => {
     )
   })
 
-  it('throws on non-400/404 USPS standardization failures', async () => {
+  it.each([
+    [401, 'addresses_entitlement_rejected'],
+    [403, 'addresses_entitlement_rejected'],
+    [405, 'endpoint_mismatch'],
+    [500, 'provider_outage'],
+    [503, 'provider_outage'],
+  ])('classifies address API status %i without provider detail', async (status, category) => {
     const usps = await loadUspsModule()
     fetchMock
       .mockResolvedValueOnce(
         new Response(JSON.stringify({ access_token: 'token-1', expires_in: 3600 }), { status: 200 })
       )
-      .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'server-error' }), { status: 500 }))
+      .mockResolvedValueOnce(new Response('SECRET ADDRESS AND TOKEN', { status }))
 
     await expect(
       usps.uspsStandardizeAddress({
@@ -145,6 +151,29 @@ describe('lib/usps', () => {
         city: 'Austin',
         state: 'TX',
       })
-    ).rejects.toThrow('USPS address standardization failed: 500')
+    ).rejects.toMatchObject({ category, message: `USPS validation failed: ${category}` })
+  })
+
+  it.each([
+    [401, 'oauth_rejected'],
+    [403, 'oauth_rejected'],
+    [404, 'endpoint_mismatch'],
+    [503, 'provider_outage'],
+  ])('classifies OAuth status %i without response contents', async (status, category) => {
+    const usps = await loadUspsModule()
+    fetchMock.mockResolvedValueOnce(new Response('SECRET CLIENT ID AND TOKEN', { status }))
+    await expect(usps.uspsStandardizeAddress({
+      streetAddress: '123 Main St', city: 'Austin', state: 'TX',
+    })).rejects.toMatchObject({ category, message: `USPS validation failed: ${category}` })
+  })
+
+  it('treats a 404 address response as invalid without reading its body', async () => {
+    const usps = await loadUspsModule()
+    fetchMock
+      .mockResolvedValueOnce(new Response(JSON.stringify({ access_token: 'token-1' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response('SECRET ADDRESS', { status: 404 }))
+    expect(await usps.uspsStandardizeAddress({
+      streetAddress: '123 Main St', city: 'Austin', state: 'TX',
+    })).toBeNull()
   })
 })

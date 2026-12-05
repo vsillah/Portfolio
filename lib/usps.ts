@@ -4,6 +4,7 @@
  * @see https://devs.usps.com/api/93 (Addresses 3.0)
  * @see https://devs.usps.com/api/81 (OAuth 2.0)
  */
+import { UspsValidationError } from './usps-validation-diagnostics'
 
 const USPS_OAUTH_URL =
   process.env.USPS_OAUTH_URL || 'https://api.usps.com/oauth/v2/token'
@@ -31,10 +32,14 @@ async function getAccessToken(): Promise<string> {
       client_id: clientId,
       client_secret: clientSecret,
     }),
-  })
+  }).catch(() => { throw new UspsValidationError('provider_outage') })
   if (!res.ok) {
-    const text = await res.text()
-    throw new Error(`USPS OAuth failed: ${res.status} ${text}`)
+    const category = res.status === 404 || res.status === 405
+      ? 'endpoint_mismatch'
+      : res.status === 400 || res.status === 401 || res.status === 403
+        ? 'oauth_rejected'
+        : 'provider_outage'
+    throw new UspsValidationError(category)
   }
   const data = (await res.json()) as {
     access_token: string
@@ -58,7 +63,7 @@ async function uspsGet(path: string, params: Record<string, string>): Promise<Re
       Authorization: `Bearer ${token}`,
       Accept: 'application/json',
     },
-  })
+  }).catch(() => { throw new UspsValidationError('provider_outage') })
 }
 
 /** Response from City/State Lookup (ZIP → city, state) */
@@ -166,7 +171,14 @@ export async function uspsStandardizeAddress(params: {
 
   const res = await uspsGet('/address', q)
   if (res.status === 404 || res.status === 400) return null
-  if (!res.ok) throw new Error(`USPS address standardization failed: ${res.status}`)
+  if (!res.ok) {
+    const category = res.status === 401 || res.status === 403
+      ? 'addresses_entitlement_rejected'
+      : res.status === 405
+        ? 'endpoint_mismatch'
+        : 'provider_outage'
+    throw new UspsValidationError(category)
+  }
   const data = (await res.json()) as UspsStandardizeResult
   return data
 }

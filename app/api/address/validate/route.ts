@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { uspsStandardizeAddress } from '@/lib/usps'
+import { recordUspsValidationFailure, uspsFailureCategory } from '@/lib/usps-validation-diagnostics'
 
 export const dynamic = 'force-dynamic'
 
@@ -81,6 +82,7 @@ export async function POST(request: NextRequest) {
     })
 
     if (!result) {
+      recordUspsValidationFailure('invalid_address')
       return NextResponse.json({
         valid: false,
         message: 'Address could not be validated. Please check the address and try again.',
@@ -89,9 +91,10 @@ export async function POST(request: NextRequest) {
 
     const addr = result.address
     if (!addr) {
+      recordUspsValidationFailure('invalid_address')
       return NextResponse.json({
         valid: false,
-        message: result.warnings?.join(' ') || 'Address could not be standardized.',
+        message: 'Address could not be standardized.',
       })
     }
 
@@ -99,19 +102,17 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({
       valid: true,
       standardized,
-      corrections: result.corrections,
-      warnings: result.warnings,
     })
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Validation failed.'
-    console.error('[address/validate] provider request failed')
-    const isUspsOutage = message.includes('503') || message.includes('502') || message.includes('Service Unavailable')
-    const userMessage = isUspsOutage
+    const category = uspsFailureCategory(err)
+    recordUspsValidationFailure(category)
+    const isUnavailable = category !== 'unknown_failure' && category !== 'invalid_address'
+    const userMessage = isUnavailable
       ? 'Address validation is temporarily unavailable. Please try again in a moment.'
       : 'Something went wrong. Please try again.'
     return NextResponse.json(
       { valid: false, message: userMessage },
-      { status: isUspsOutage ? 503 : 500 }
+      { status: isUnavailable ? 503 : 500 }
     )
   }
 }
