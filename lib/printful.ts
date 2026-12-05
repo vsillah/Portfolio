@@ -357,7 +357,7 @@ class PrintfulClient {
       items,
     }
 
-    const response = await this.request<{ items: PrintfulShippingRate[] }>(
+    const response = await this.request<unknown>(
       '/shipping/rates',
       {
         method: 'POST',
@@ -365,7 +365,7 @@ class PrintfulClient {
       }
     )
 
-    return response.items || []
+    return Array.isArray(response) ? response : []
   }
 
   /**

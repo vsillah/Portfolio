@@ -32,7 +32,7 @@ describe('POST /api/checkout/shipping', () => {
     vi.clearAllMocks()
     vi.stubEnv('MERCHANDISE_QUALIFICATION_HMAC_KEY', 'synthetic-local-only-key-longer-than-32-characters')
     mocks.getUser.mockResolvedValue({ data: { user: { id: 'buyer-1' } }, error: null })
-    mocks.calculateShipping.mockResolvedValue([{ rate: '5.50' }])
+    mocks.calculateShipping.mockResolvedValue([{ id: 'STANDARD', rate: '8.79', currency: 'USD' }])
     db()
     vi.stubGlobal('fetch', vi.fn(() => { throw new Error('Unexpected network call') }))
   })
@@ -51,12 +51,15 @@ describe('POST /api/checkout/shipping', () => {
   it('uses only the server mapping and returns a private, bound quote', async () => {
     const response = await POST(request({ items, recipient }))
     expect(response.status).toBe(200)
-    expect(await response.json()).toMatchObject({ quote_id: 'quote-1', shipping_cost: 5.5, free_shipping: false })
+    expect(await response.json()).toMatchObject({ quote_id: 'quote-1', shipping_cost: 8.79, free_shipping: false })
     expect(response.headers.get('Cache-Control')).toBe('private, no-store')
     expect(mocks.calculateShipping).toHaveBeenCalledWith(expect.objectContaining({ address1: recipient.address1 }),
       [{ variant_id: 222, quantity: 1 }])
-    expect(mocks.insert).toHaveBeenCalledWith(expect.objectContaining({ customer_id: 'buyer-1', amount_cents: 550, merchandise_subtotal_cents: 2000, provider_rate_cents: 550, source: 'printful' }))
+    expect(mocks.insert).toHaveBeenCalledWith(expect.objectContaining({ customer_id: 'buyer-1', amount_cents: 879, merchandise_subtotal_cents: 2000, provider_rate_cents: 879, source: 'printful' }))
     expect(JSON.stringify(mocks.insert.mock.calls[0][0])).not.toContain(recipient.address1)
+    expect(mocks.calculateShipping).toHaveBeenCalledTimes(1)
+    expect(mocks.from.mock.calls.map(([table]) => table)).toEqual(['product_variants', 'products', 'merchandise_shipping_quotes'])
+    expect(fetch).not.toHaveBeenCalled()
   })
   it('free customer quotes still require current provider-rate evidence', async () => {
     db(80)
@@ -64,7 +67,26 @@ describe('POST /api/checkout/shipping', () => {
     expect(response.status).toBe(200)
     expect(await response.json()).toMatchObject({ shipping_cost: 0, free_shipping: true })
     expect(mocks.calculateShipping).toHaveBeenCalledTimes(1)
-    expect(mocks.insert).toHaveBeenCalledWith(expect.objectContaining({ amount_cents: 0, provider_rate_cents: 550, source: 'free_threshold' }))
+    expect(mocks.insert).toHaveBeenCalledWith(expect.objectContaining({ amount_cents: 0, provider_rate_cents: 879, source: 'free_threshold' }))
+  })
+  it('repeating the same request keeps the authoritative charge and makes no extra provider or order calls', async () => {
+    const first = await POST(request({ items, recipient }))
+    const second = await POST(request({ items, recipient }))
+    expect(first.status).toBe(200)
+    expect(second.status).toBe(200)
+    expect(await first.json()).toMatchObject({ shipping_cost: 8.79 })
+    expect(await second.json()).toMatchObject({ shipping_cost: 8.79 })
+    expect(mocks.calculateShipping).toHaveBeenCalledTimes(2)
+    expect(mocks.insert).toHaveBeenCalledTimes(2)
+    expect(mocks.insert.mock.calls[0][0]).toMatchObject({
+      address_fingerprint: mocks.insert.mock.calls[1][0].address_fingerprint,
+      cart_fingerprint: mocks.insert.mock.calls[1][0].cart_fingerprint,
+      amount_cents: 879, provider_rate_cents: 879, source: 'printful',
+    })
+    expect(new Set(mocks.from.mock.calls.map(([table]) => table))).toEqual(new Set([
+      'product_variants', 'products', 'merchandise_shipping_quotes',
+    ]))
+    expect(fetch).not.toHaveBeenCalled()
   })
   it('fails closed without minting a quote on provider outage', async () => {
     mocks.calculateShipping.mockRejectedValue(new Error('synthetic outage'))
@@ -73,7 +95,7 @@ describe('POST /api/checkout/shipping', () => {
     expect(mocks.insert).not.toHaveBeenCalled()
   })
   it('fails closed on an empty or malformed provider rate', async () => {
-    for (const rates of [[], [{ rate: 'not-a-rate' }]]) {
+    for (const rates of [[], [{}], [{ rate: 'not-a-rate' }]]) {
       mocks.calculateShipping.mockResolvedValueOnce(rates)
       const response = await POST(request({ items, recipient }))
       expect(response.status).toBe(503)
