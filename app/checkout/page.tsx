@@ -553,13 +553,18 @@ export default function CheckoutPage() {
       })
       const result = await response.json()
       if (!response.ok) throw new Error(result.error || 'Manual review is unavailable')
-      if (action === 'status' && result.approved) {
+      if (result.approved || result.status === 'approved') {
         setAcceptedAddress(JSON.stringify(shippingAddress))
         setManualReviewMessage('Manual verification is approved for this address and cart. You can continue checkout.')
+      } else if (action === 'status' && result.reviewStatus === 'renewal_required') {
+        setAcceptedAddress(null)
+        setManualReviewMessage('The prior qualification is no longer current. Request a new manual review before checkout. Payment remains paused.')
       } else if (action === 'status') {
+        setAcceptedAddress(null)
         setManualReviewMessage('Review is still pending. Payment remains paused.')
       } else {
-        setManualReviewMessage('Review requested. Return here and check approval before checkout.')
+        setAcceptedAddress(null)
+        setManualReviewMessage('Review requested. Check approval here before checkout. Payment remains paused.')
       }
     } catch {
       setManualReviewMessage('Manual review is unavailable. Payment remains paused. Please contact support.')

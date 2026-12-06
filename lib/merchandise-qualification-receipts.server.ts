@@ -37,6 +37,11 @@ export function cartFingerprint(input: unknown): string | null {
   return digest(rows.sort())
 }
 
+export function reviewRequestKey(userId: string, addressHash: string, cartHash: string, predecessorId?: string): string | null {
+  if (!userId || !/^[0-9a-f]{64}$/i.test(addressHash) || !/^[0-9a-f]{64}$/i.test(cartHash)) return null
+  return digest(['merchandise-review-request-v1', userId, addressHash, cartHash, predecessorId ?? 'initial'])
+}
+
 export async function currentManualReceipt(userId: string, address: unknown, cart: unknown): Promise<string | null> {
   const addressHash = addressFingerprint(address)
   const cartHash = cartFingerprint(cart)
@@ -48,12 +53,15 @@ export async function currentManualReceipt(userId: string, address: unknown, car
     .eq('cart_fingerprint', cartHash)
     .gt('expires_at', new Date().toISOString())
     .order('created_at', { ascending: false })
-    .limit(1)
   if (error || !data?.length) return null
-  const receiptId = data[0].id as string
-  const revocation = await supabaseAdmin.from('merchandise_address_qualification_revocations')
-    .select('receipt_id').eq('receipt_id', receiptId).maybeSingle()
-  return revocation.error || revocation.data ? null : receiptId
+  for (const row of data) {
+    const receiptId = row.id as string
+    const revocation = await supabaseAdmin.from('merchandise_address_qualification_revocations')
+      .select('receipt_id').eq('receipt_id', receiptId).maybeSingle()
+    if (revocation.error) return null
+    if (!revocation.data) return receiptId
+  }
+  return null
 }
 
 export async function verifyBoundReceipt(receiptId: string | null | undefined, userId: string | null | undefined, address: unknown, cart: unknown): Promise<boolean> {
