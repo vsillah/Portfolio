@@ -41,9 +41,8 @@ const label: Record<Classification, string> = {
   payment_incomplete_no_provider_order: 'Payment incomplete',
 }
 
-export function MerchandiseHistoricalRecovery() {
+export function MerchandiseHistoricalRecovery({ synthetic = false }: { synthetic?: boolean }) {
   const [cases, setCases] = useState<RecoveryCase[]>([])
-  const [synthetic, setSynthetic] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
@@ -55,8 +54,8 @@ export function MerchandiseHistoricalRecovery() {
 
   useEffect(() => {
     let active = true
-    if (new URLSearchParams(window.location.search).get('historicalQa') === 'synthetic') {
-      setSynthetic(true); setCases(syntheticCases); setLoading(false)
+    if (synthetic) {
+      setCases(syntheticCases); setLoading(false)
       return () => { active = false }
     }
     ;(async () => {
@@ -73,7 +72,7 @@ export function MerchandiseHistoricalRecovery() {
       finally { if (active) setLoading(false) }
     })()
     return () => { active = false }
-  }, [])
+  }, [synthetic])
 
   async function post(body: object) {
     const session = await getCurrentSession()

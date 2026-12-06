@@ -25,7 +25,7 @@ for (const [name, viewport] of [
     }
     return route.continue()
   })
-  const url = `${base}/admin/content/merchandise/historical-review?historicalQa=synthetic&rev=${revision}`
+  const url = `${base}/admin/content/merchandise/historical-review?rev=${revision}`
   await page.goto(url, { waitUntil: 'networkidle' })
   await page.getByRole('heading', { name: 'Historical merchandise recovery' }).waitFor()
   for (const id of [201, 202, 203]) await page.getByText(`Order #${id}`).waitFor()

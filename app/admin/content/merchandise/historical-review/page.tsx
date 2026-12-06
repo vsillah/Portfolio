@@ -5,6 +5,6 @@ import { MerchandiseHistoricalRecovery } from '@/components/admin/MerchandiseHis
 export default function HistoricalMerchandiseReviewFixture() {
   if (process.env.NODE_ENV !== 'development') notFound()
   return <main className="mx-auto max-w-6xl bg-gray-950 px-4 py-8 sm:px-6">
-    <MerchandiseHistoricalRecovery />
+    <MerchandiseHistoricalRecovery synthetic />
   </main>
 }
