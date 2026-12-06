@@ -335,6 +335,7 @@ export default function CheckoutPage() {
   const currentShippingQuote = !!shippingQuote && shippingQuote.key === shippingQuoteKey &&
     Date.parse(shippingQuote.expiresAt) > Date.now()
   const merchandisePaymentBlocked = hasMerchandise && (!addressAccepted || !currentShippingQuote)
+  const quotePaymentBlocked = hasMerchandise && addressAccepted && !currentShippingQuote
 
   useEffect(() => {
     if (!shippingQuote) return
@@ -1024,12 +1025,14 @@ export default function CheckoutPage() {
                 )}
 
                 {/* Checkout Button */}
-                <div className="agent-ops-command-card rounded-xl border p-5 sm:p-6">
+                <div className="agent-ops-command-card rounded-xl border p-5 sm:p-6"
+                  style={quotePaymentBlocked ? { background: '#121e31' } : undefined}>
                   <button
                     onClick={handleCheckout}
                     disabled={merchandisePaymentBlocked}
                     aria-describedby={merchandisePaymentBlocked ? 'shipping-payment-gate' : undefined}
                     className={`${merchandisePaymentBlocked ? 'agent-ops-button-muted cursor-not-allowed opacity-70' : 'agent-ops-button-primary'} w-full px-6 py-4 text-base`}
+                    style={quotePaymentBlocked ? { backgroundColor: '#334155', borderColor: '#94a3b8', color: '#f8fafc', opacity: 1 } : undefined}
                   >
                     {hasPaidItems ? (
                       <>
