@@ -25,6 +25,18 @@ describe("Speed Insights route boundary", () => {
     expect(screen.queryByTestId("speed-insights")).not.toBeInTheDocument();
   });
 
+  it("omits telemetry only from the historical merchandise fixture route", () => {
+    usePathname.mockReturnValue("/admin/content/merchandise/historical-review");
+    render(<ConditionalSpeedInsights />);
+    expect(screen.queryByTestId("speed-insights")).not.toBeInTheDocument();
+  });
+
+  it.each(["/admin/content/merchandise", "/admin/content/merchandise/historical-review/other"])("keeps merchandise telemetry on %s", (pathname) => {
+    usePathname.mockReturnValue(pathname);
+    render(<ConditionalSpeedInsights />);
+    expect(screen.getByTestId("speed-insights")).toBeInTheDocument();
+  });
+
   it.each(["/admin/outreach", "/admin/outreach/aca-review-qa/other", "/admin/outreach/sms-consent-qa/other"])("preserves outreach telemetry on %s", (pathname) => {
     usePathname.mockReturnValue(pathname);
     render(<ConditionalSpeedInsights />);
