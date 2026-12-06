@@ -336,6 +336,15 @@ export default function CheckoutPage() {
     Date.parse(shippingQuote.expiresAt) > Date.now()
   const merchandisePaymentBlocked = hasMerchandise && (!addressAccepted || !currentShippingQuote)
 
+  useEffect(() => {
+    if (!shippingQuote) return
+    const expiresAt = Date.parse(shippingQuote.expiresAt)
+    const timer = window.setTimeout(() => {
+      setShippingQuote((current) => current === shippingQuote ? null : current)
+    }, Math.max(0, expiresAt - Date.now() + 1))
+    return () => window.clearTimeout(timer)
+  }, [shippingQuote])
+
   // Fetch shipping cost when address is complete (merchandise only)
   useEffect(() => {
     setShippingQuote(null)
