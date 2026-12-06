@@ -162,4 +162,3 @@ begin
     values (p_case_id, p_state, p_reviewer_id) on conflict (case_id, state) do nothing;
   return true;
 end $$;
-
