@@ -88,6 +88,7 @@ export default function CheckoutPage() {
   const [shippingCost, setShippingCost] = useState(0)
   const [shippingQuote, setShippingQuote] = useState<{ id: string; expiresAt: string; key: string } | null>(null)
   const [shippingLoading, setShippingLoading] = useState(false)
+  const [shippingRetry, setShippingRetry] = useState(0)
   const [addressSuggestLoading, setAddressSuggestLoading] = useState(false)
   const [addressValidateLoading, setAddressValidateLoading] = useState(false)
   const [addressValidateResult, setAddressValidateResult] = useState<{
@@ -330,6 +331,10 @@ export default function CheckoutPage() {
   }, [hasMerchandise, shippingAddress])
 
   const shippingQuoteKey = JSON.stringify({ items: cartItems, address: shippingAddress })
+  const addressAccepted = acceptedAddress === JSON.stringify(shippingAddress)
+  const currentShippingQuote = !!shippingQuote && shippingQuote.key === shippingQuoteKey &&
+    Date.parse(shippingQuote.expiresAt) > Date.now()
+  const merchandisePaymentBlocked = hasMerchandise && (!addressAccepted || !currentShippingQuote)
 
   // Fetch shipping cost when address is complete (merchandise only)
   useEffect(() => {
@@ -383,6 +388,7 @@ export default function CheckoutPage() {
     cartItems,
     authSession?.access_token,
     shippingQuoteKey,
+    shippingRetry,
   ])
 
   // Cart management handlers
@@ -1012,10 +1018,9 @@ export default function CheckoutPage() {
                 <div className="agent-ops-command-card rounded-xl border p-5 sm:p-6">
                   <button
                     onClick={handleCheckout}
-                    disabled={hasMerchandise && (acceptedAddress !== JSON.stringify(shippingAddress) ||
-                      !shippingQuote || shippingQuote.key !== shippingQuoteKey || Date.parse(shippingQuote.expiresAt) <= Date.now())}
-                    aria-describedby={hasMerchandise ? 'shipping-payment-gate' : undefined}
-                    className="agent-ops-button-primary w-full px-6 py-4 text-base"
+                    disabled={merchandisePaymentBlocked}
+                    aria-describedby={merchandisePaymentBlocked ? 'shipping-payment-gate' : undefined}
+                    className={`${merchandisePaymentBlocked ? 'agent-ops-button-muted cursor-not-allowed opacity-70' : 'agent-ops-button-primary'} w-full px-6 py-4 text-base`}
                   >
                     {hasPaidItems ? (
                       <>
@@ -1026,8 +1031,21 @@ export default function CheckoutPage() {
                       'Complete Free Order'
                     )}
                   </button>
-                  {hasMerchandise && acceptedAddress !== JSON.stringify(shippingAddress) && (
+                  {hasMerchandise && !addressAccepted && (
                     <ManualShippingVerification />
+                  )}
+                  {hasMerchandise && addressAccepted && !currentShippingQuote && (
+                    <div className="mt-3 space-y-2 text-sm">
+                      <p id="shipping-payment-gate" role="status" className="text-amber-200">
+                        {shippingLoading
+                          ? 'Calculating a current shipping quote. Payment remains paused.'
+                          : 'A current shipping quote is unavailable or expired. Payment remains paused until we can calculate one.'}
+                      </p>
+                      {!shippingLoading && <button type="button" className="agent-ops-button-secondary"
+                        onClick={() => setShippingRetry((value) => value + 1)}>
+                        Retry shipping quote
+                      </button>}
+                    </div>
                   )}
                 </div>
               </motion.div>
