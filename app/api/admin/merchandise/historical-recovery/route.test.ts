@@ -66,4 +66,19 @@ describe('historical merchandise recovery admin boundary', () => {
     expect(JSON.stringify(await response.json())).not.toContain('private provider detail')
     expect(fetch).not.toHaveBeenCalled()
   })
+
+  it('routes an incomplete-payment evidence receipt only through the guarded case function', async () => {
+    mocks.rpc.mockResolvedValue({ data: uuid, error: null })
+    const response = await POST(post({ action: 'open', orderId: 27,
+      classification: 'payment_incomplete_no_provider_order', evidenceId: uuid,
+      rollbackOwnerId: uuid, idempotencyKey: uuid }))
+    expect(response.status).toBe(200)
+    expect(mocks.rpc).toHaveBeenCalledExactlyOnceWith('open_merchandise_recovery_case', {
+      p_order_id: 27, p_classification: 'payment_incomplete_no_provider_order',
+      p_evidence_id: uuid, p_reviewer_id: uuid, p_rollback_owner_id: uuid,
+      p_idempotency_key: uuid,
+    })
+    expect(mocks.from).not.toHaveBeenCalled()
+    expect(fetch).not.toHaveBeenCalled()
+  })
 })
