@@ -46,11 +46,20 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Request, evidence reference, and explicit verification attestation are required' }, { status: 400 })
   }
   const { data: prior, error: priorError } = await supabaseAdmin.from('merchandise_address_qualification_receipts')
-    .select('id, request_id, reviewer_id, evidence_reference').eq('idempotency_key', idempotencyKey).maybeSingle()
+    .select('id, request_id, reviewer_id, evidence_reference, expires_at').eq('idempotency_key', idempotencyKey).maybeSingle()
   if (priorError) return NextResponse.json({ error: 'Receipt lookup unavailable' }, { status: 503 })
-  if (prior) return prior.request_id === requestId && prior.reviewer_id === auth.user.id && prior.evidence_reference === evidenceReference
-    ? NextResponse.json({ receiptId: prior.id, replay: true })
-    : NextResponse.json({ error: 'Idempotency key belongs to another review' }, { status: 409 })
+  if (prior) {
+    if (prior.request_id !== requestId || prior.reviewer_id !== auth.user.id || prior.evidence_reference !== evidenceReference) {
+      return NextResponse.json({ error: 'Idempotency key belongs to another review' }, { status: 409 })
+    }
+    if (Date.parse(prior.expires_at) <= Date.now()) return NextResponse.json({ error: 'Qualification expired; a new review is required' }, { status: 409 })
+    const { data: revoked, error: revocationError } = await supabaseAdmin.from('merchandise_address_qualification_revocations')
+      .select('receipt_id').eq('receipt_id', prior.id).maybeSingle()
+    if (revocationError) return NextResponse.json({ error: 'Revocation lookup unavailable' }, { status: 503 })
+    return revoked
+      ? NextResponse.json({ error: 'Qualification revoked; a new review is required' }, { status: 409 })
+      : NextResponse.json({ receiptId: prior.id, replay: true })
+  }
 
   const { data: review, error: reviewError } = await supabaseAdmin.from('merchandise_address_review_requests')
     .select('id, customer_id, address, cart, address_fingerprint, cart_fingerprint, expires_at')

@@ -88,6 +88,7 @@ export default function CheckoutPage() {
   const [shippingCost, setShippingCost] = useState(0)
   const [shippingQuote, setShippingQuote] = useState<{ id: string; expiresAt: string; key: string } | null>(null)
   const [shippingLoading, setShippingLoading] = useState(false)
+  const [shippingRetry, setShippingRetry] = useState(0)
   const [addressSuggestLoading, setAddressSuggestLoading] = useState(false)
   const [addressValidateLoading, setAddressValidateLoading] = useState(false)
   const [addressValidateResult, setAddressValidateResult] = useState<{
@@ -330,6 +331,20 @@ export default function CheckoutPage() {
   }, [hasMerchandise, shippingAddress])
 
   const shippingQuoteKey = JSON.stringify({ items: cartItems, address: shippingAddress })
+  const addressAccepted = acceptedAddress === JSON.stringify(shippingAddress)
+  const currentShippingQuote = !!shippingQuote && shippingQuote.key === shippingQuoteKey &&
+    Date.parse(shippingQuote.expiresAt) > Date.now()
+  const merchandisePaymentBlocked = hasMerchandise && (!addressAccepted || !currentShippingQuote)
+  const quotePaymentBlocked = hasMerchandise && addressAccepted && !currentShippingQuote
+
+  useEffect(() => {
+    if (!shippingQuote) return
+    const expiresAt = Date.parse(shippingQuote.expiresAt)
+    const timer = window.setTimeout(() => {
+      setShippingQuote((current) => current === shippingQuote ? null : current)
+    }, Math.max(0, expiresAt - Date.now() + 1))
+    return () => window.clearTimeout(timer)
+  }, [shippingQuote])
 
   // Fetch shipping cost when address is complete (merchandise only)
   useEffect(() => {
@@ -383,6 +398,7 @@ export default function CheckoutPage() {
     cartItems,
     authSession?.access_token,
     shippingQuoteKey,
+    shippingRetry,
   ])
 
   // Cart management handlers
@@ -553,13 +569,18 @@ export default function CheckoutPage() {
       })
       const result = await response.json()
       if (!response.ok) throw new Error(result.error || 'Manual review is unavailable')
-      if (action === 'status' && result.approved) {
+      if (result.approved || result.status === 'approved') {
         setAcceptedAddress(JSON.stringify(shippingAddress))
         setManualReviewMessage('Manual verification is approved for this address and cart. You can continue checkout.')
+      } else if (action === 'status' && result.reviewStatus === 'renewal_required') {
+        setAcceptedAddress(null)
+        setManualReviewMessage('The prior qualification is no longer current. Request a new manual review before checkout. Payment remains paused.')
       } else if (action === 'status') {
+        setAcceptedAddress(null)
         setManualReviewMessage('Review is still pending. Payment remains paused.')
       } else {
-        setManualReviewMessage('Review requested. Return here and check approval before checkout.')
+        setAcceptedAddress(null)
+        setManualReviewMessage('Review requested. Check approval here before checkout. Payment remains paused.')
       }
     } catch {
       setManualReviewMessage('Manual review is unavailable. Payment remains paused. Please contact support.')
@@ -1004,13 +1025,14 @@ export default function CheckoutPage() {
                 )}
 
                 {/* Checkout Button */}
-                <div className="agent-ops-command-card rounded-xl border p-5 sm:p-6">
+                <div className="agent-ops-command-card rounded-xl border p-5 sm:p-6"
+                  style={quotePaymentBlocked ? { background: '#121e31' } : undefined}>
                   <button
                     onClick={handleCheckout}
-                    disabled={hasMerchandise && (acceptedAddress !== JSON.stringify(shippingAddress) ||
-                      !shippingQuote || shippingQuote.key !== shippingQuoteKey || Date.parse(shippingQuote.expiresAt) <= Date.now())}
-                    aria-describedby={hasMerchandise ? 'shipping-payment-gate' : undefined}
-                    className="agent-ops-button-primary w-full px-6 py-4 text-base"
+                    disabled={merchandisePaymentBlocked}
+                    aria-describedby={merchandisePaymentBlocked ? 'shipping-payment-gate' : undefined}
+                    className={`${merchandisePaymentBlocked ? 'agent-ops-button-muted cursor-not-allowed opacity-70' : 'agent-ops-button-primary'} w-full px-6 py-4 text-base`}
+                    style={quotePaymentBlocked ? { backgroundColor: '#334155', borderColor: '#94a3b8', color: '#f8fafc', opacity: 1 } : undefined}
                   >
                     {hasPaidItems ? (
                       <>
@@ -1021,8 +1043,21 @@ export default function CheckoutPage() {
                       'Complete Free Order'
                     )}
                   </button>
-                  {hasMerchandise && acceptedAddress !== JSON.stringify(shippingAddress) && (
+                  {hasMerchandise && !addressAccepted && (
                     <ManualShippingVerification />
+                  )}
+                  {hasMerchandise && addressAccepted && !currentShippingQuote && (
+                    <div className="mt-3 space-y-2 text-sm">
+                      <p id="shipping-payment-gate" role="status" className="text-amber-200">
+                        {shippingLoading
+                          ? 'Calculating a current shipping quote. Payment remains paused.'
+                          : 'A current shipping quote is unavailable or expired. Payment remains paused until we can calculate one.'}
+                      </p>
+                      {!shippingLoading && <button type="button" className="agent-ops-button-secondary"
+                        onClick={() => setShippingRetry((value) => value + 1)}>
+                        Retry shipping quote
+                      </button>}
+                    </div>
                   )}
                 </div>
               </motion.div>

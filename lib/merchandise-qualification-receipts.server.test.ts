@@ -11,15 +11,17 @@ const cart = [{ itemType: 'product', productId: 7, variantId: 9, quantity: 1 }]
 function db(receipt: Record<string, unknown> | null, revoked = false) {
   mocks.from.mockImplementation((table: string) => {
     const clauses: Record<string, unknown> = {}
+    const current = () => table.endsWith('receipts') && receipt &&
+      clauses.customer_id === receipt.customer_id && clauses.address_fingerprint === receipt.address_fingerprint &&
+      clauses.cart_fingerprint === receipt.cart_fingerprint && Date.parse(String(receipt.expires_at)) > Date.parse(String(clauses.expires_at))
+      ? [receipt] : []
     const query = {
       select: () => query,
       eq: (key: string, value: unknown) => { clauses[key] = value; return query },
       gt: (key: string, value: unknown) => { clauses[key] = value; return query },
       order: () => query,
-      limit: async () => ({ data: table.endsWith('receipts') && receipt &&
-        clauses.customer_id === receipt.customer_id && clauses.address_fingerprint === receipt.address_fingerprint &&
-        clauses.cart_fingerprint === receipt.cart_fingerprint && Date.parse(String(receipt.expires_at)) > Date.parse(String(clauses.expires_at))
-        ? [receipt] : [], error: null }),
+      then: (resolve: (value: { data: Record<string, unknown>[]; error: null }) => unknown) =>
+        resolve({ data: current(), error: null }),
       maybeSingle: async () => ({ data: table.endsWith('revocations')
         ? (revoked ? { receipt_id: clauses.receipt_id } : null)
         : receipt && clauses.id === receipt.id && clauses.customer_id === receipt.customer_id &&
@@ -71,5 +73,31 @@ describe('manual merchandise qualification receipt', () => {
     db({ ...receipt, expires_at: new Date(Date.now() - 60000).toISOString() })
     expect(await currentManualReceipt('buyer-1', address, cart)).toBeNull()
     expect(await verifyBoundReceipt(receipt.id, 'buyer-1', address, cart)).toBe(false)
+  })
+
+  it('uses an older current receipt when a newer matching receipt was revoked', async () => {
+    const base = { customer_id: 'buyer-1', address_fingerprint: addressFingerprint(address),
+      cart_fingerprint: cartFingerprint(cart), expires_at: new Date(Date.now() + 60000).toISOString() }
+    const rows = [{ ...base, id: 'newer-revoked' }, { ...base, id: 'older-current' }]
+    mocks.from.mockImplementation((table: string) => {
+      const clauses: Record<string, unknown> = {}
+      const q = {
+        select: () => q,
+        eq: (name: string, value: unknown) => { clauses[name] = value; return q },
+        gt: () => q,
+        order: () => q,
+        then: (resolve: (value: { data: typeof rows; error: null }) => unknown) =>
+          resolve({ data: table.endsWith('receipts') && clauses.customer_id === 'buyer-1' &&
+            clauses.address_fingerprint === base.address_fingerprint &&
+            clauses.cart_fingerprint === base.cart_fingerprint ? rows : [], error: null }),
+        maybeSingle: async () => ({ data: table.endsWith('revocations') && clauses.receipt_id === 'newer-revoked'
+          ? { receipt_id: 'newer-revoked' } : null, error: null }),
+      }
+      return q
+    })
+    expect(await currentManualReceipt('buyer-1', address, cart)).toBe('older-current')
+    expect(await currentManualReceipt('buyer-2', address, cart)).toBeNull()
+    expect(await currentManualReceipt('buyer-1', { ...address, zip: '00001' }, cart)).toBeNull()
+    expect(await currentManualReceipt('buyer-1', address, [{ ...cart[0], quantity: 2 }])).toBeNull()
   })
 })
