@@ -11,6 +11,7 @@ import { formatCurrency } from '@/lib/pricing-model'
 import { formatMarginPercent, formatMarginDollar } from '@/lib/margin-display'
 import Breadcrumbs from '@/components/admin/Breadcrumbs'
 import { MerchandiseFulfillmentRecovery } from '@/components/admin/MerchandiseFulfillmentRecovery'
+import { MerchandiseHistoricalRecovery } from '@/components/admin/MerchandiseHistoricalRecovery'
 
 interface MerchandiseProduct {
   id: number
@@ -371,6 +372,7 @@ export default function MerchandiseManagementPage() {
           </div>
 
           <MerchandiseFulfillmentRecovery />
+          <MerchandiseHistoricalRecovery />
 
           {printfulEnv && (!printfulEnv.apiKeySet || !printfulEnv.storeIdSet) && (
             <div
