@@ -12,6 +12,7 @@ import { notifyOrderConfirmation, type OrderConfirmationItem } from '@/lib/notif
 import { generateInvoicePDFBuffer, type InvoicePDFData } from '@/lib/invoice-pdf'
 import { shouldSkipPrintfulSubmission } from '@/lib/printful-fulfillment'
 import { submitPaidMerchandise } from '@/lib/merchandise-fulfillment.server'
+import { recordMerchandisePaymentBaseline } from '@/lib/merchandise-monitor-baseline.server'
 
 export const dynamic = 'force-dynamic'
 
@@ -569,6 +570,25 @@ export async function POST(request: NextRequest) {
           // The signed event must name the PaymentIntent already attached to
           // this order. Metadata alone cannot authorize a paid transition.
           // Only the first matching transition performs fulfillment.
+          const prePaidLookup = await supabaseAdmin.from('orders')
+            .select('id,status,final_amount,shipping_address,stripe_payment_intent_id,fulfillment_contract_version')
+            .eq('id', parseInt(orderId)).eq('stripe_payment_intent_id', paymentIntent.id)
+            .eq('fulfillment_contract_version', 1).in('status', ['pending', 'failed', 'completed']).maybeSingle()
+          if (prePaidLookup.error) {
+            return NextResponse.json({ error: 'Paid fulfillment evidence unavailable' }, { status: 503 })
+          }
+          const prePaidMerchandise = prePaidLookup.data
+          let baselineVerified = false
+          if (prePaidMerchandise?.fulfillment_contract_version === 1) {
+            try {
+              await recordMerchandisePaymentBaseline(prePaidMerchandise, paymentIntent)
+              baselineVerified = true
+            } catch {
+              // Preserve the existing paid transition and notification path if
+              // immutable payment evidence cannot be written first.
+              return NextResponse.json({ error: 'Paid fulfillment evidence unavailable' }, { status: 503 })
+            }
+          }
           const { data: order } = await supabaseAdmin
             .from('orders')
             .update({ status: 'completed' })
@@ -578,6 +598,13 @@ export async function POST(request: NextRequest) {
             .select()
             .single()
 
+          const paidMerchandiseOrder = order?.fulfillment_contract_version === 1 ? order :
+            (await supabaseAdmin.from('orders').select('*').eq('id', parseInt(orderId))
+              .eq('stripe_payment_intent_id', paymentIntent.id).eq('status', 'completed')
+              .eq('fulfillment_contract_version', 1).maybeSingle()).data
+          if (paidMerchandiseOrder?.fulfillment_contract_version === 1 && !baselineVerified) {
+            return NextResponse.json({ error: 'Paid fulfillment evidence unavailable' }, { status: 503 })
+          }
           // Send order confirmation email with invoice PDF
           if (order) {
             logStripeFee(paymentIntent.id, parseInt(orderId)).catch(() => {})
@@ -688,7 +715,7 @@ export async function POST(request: NextRequest) {
           // Submission is guarded by a durable atomic claim. A duplicate signed
           // Stripe event cannot create a second Printful order.
           const skipFulfillment = shouldSkipPrintfulSubmission(process.env.NEXT_PUBLIC_APP_ENV, event.livemode)
-          const fulfillmentOrder = skipFulfillment ? null : order || (await supabaseAdmin.from('orders')
+          const fulfillmentOrder = skipFulfillment ? null : paidMerchandiseOrder || order || (await supabaseAdmin.from('orders')
             .select('id, status, printful_order_id, fulfillment_contract_version, shipping_address, guest_email, guest_name, user_id, total_amount, shipping_cost, tax')
             .eq('id', parseInt(orderId)).eq('stripe_payment_intent_id', paymentIntent.id)
             .eq('status', 'completed').eq('fulfillment_contract_version', 1).single()).data

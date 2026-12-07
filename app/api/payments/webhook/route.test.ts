@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   constructEvent: vi.fn(),
   from: vi.fn(),
   notifyOrderConfirmation: vi.fn(),
+  recordBaseline: vi.fn(),
 }))
 
 vi.mock('@/lib/proposal-milestones', () => ({ handleMilestoneEvent: vi.fn().mockResolvedValue(false) }))
@@ -31,6 +32,9 @@ vi.mock('@/lib/printful', () => ({
 
 vi.mock('@/lib/cost-calculator', () => ({
   recordCostEvent: vi.fn(),
+}))
+vi.mock('@/lib/merchandise-monitor-baseline.server', () => ({
+  recordMerchandisePaymentBaseline: mocks.recordBaseline,
 }))
 
 vi.mock('@/lib/notifications', () => ({
@@ -103,6 +107,7 @@ describe('POST /api/payments/webhook', () => {
       eq: vi.fn((column: string, value: unknown) => { filters[column] = value; return chain }),
       in: vi.fn((column: string, values: unknown) => { filters[column] = values; return chain }),
       select: vi.fn(() => chain),
+      maybeSingle: vi.fn(async () => ({ data: null, error: null })),
       single: vi.fn(async () => ({
         data: filters.stripe_payment_intent_id === recordedIntent &&
           (filters.status as string[] | undefined)?.includes(status)
@@ -111,14 +116,51 @@ describe('POST /api/payments/webhook', () => {
       })),
     }
     const update = vi.fn().mockReturnValue(chain)
-    mocks.from.mockReturnValue({ update })
+    mocks.from.mockReturnValue({ update, select: chain.select })
 
     const response = await POST(request())
     expect(response.status).toBe(200)
     expect(update).toHaveBeenCalledWith({ status: 'completed' })
     expect(chain.eq).toHaveBeenCalledWith('stripe_payment_intent_id', 'pi_123')
     expect(chain.in).toHaveBeenCalledWith('status', ['pending', 'failed'])
-    expect(mocks.from).toHaveBeenCalledTimes(1)
+    expect(chain.maybeSingle).toHaveBeenCalled()
+    expect(mocks.from).toHaveBeenCalledWith('orders')
+    expect(mocks.notifyOrderConfirmation).not.toHaveBeenCalled()
+  })
+
+  it('fails closed on a pre-transition database read error', async () => {
+    mocks.constructEvent.mockReturnValue({ type: 'payment_intent.succeeded', data: { object: {
+      id: 'pi_123', metadata: { orderId: '91' }, amount_received: 2000, currency: 'usd',
+    } } })
+    const chain = {
+      select: vi.fn(() => chain), eq: vi.fn(() => chain), in: vi.fn(() => chain),
+      maybeSingle: vi.fn(async () => ({ data: null, error: { message: 'synthetic read failure' } })),
+    }
+    const update = vi.fn()
+    mocks.from.mockReturnValue({ select: chain.select, update })
+    const response = await POST(request())
+    expect(response.status).toBe(503)
+    expect(update).not.toHaveBeenCalled()
+    expect(mocks.recordBaseline).not.toHaveBeenCalled()
+    expect(mocks.notifyOrderConfirmation).not.toHaveBeenCalled()
+  })
+
+  it('does not transition or fulfill when the baseline cannot be verified', async () => {
+    mocks.constructEvent.mockReturnValue({ type: 'payment_intent.succeeded', data: { object: {
+      id: 'pi_123', metadata: { orderId: '91' }, amount_received: 2000, currency: 'usd',
+    } } })
+    const merchandise = { id: 91, status: 'pending', stripe_payment_intent_id: 'pi_123',
+      fulfillment_contract_version: 1, final_amount: 20, shipping_address: {} }
+    const chain = {
+      select: vi.fn(() => chain), eq: vi.fn(() => chain), in: vi.fn(() => chain),
+      maybeSingle: vi.fn(async () => ({ data: merchandise, error: null })),
+    }
+    const update = vi.fn()
+    mocks.from.mockReturnValue({ select: chain.select, update })
+    mocks.recordBaseline.mockRejectedValue(new Error('synthetic baseline unavailable'))
+    const response = await POST(request())
+    expect(response.status).toBe(503)
+    expect(update).not.toHaveBeenCalled()
     expect(mocks.notifyOrderConfirmation).not.toHaveBeenCalled()
   })
 })
