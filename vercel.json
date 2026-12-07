@@ -2,7 +2,7 @@
   "crons": [
     {
       "path": "/api/cron/merchandise-fulfillment-monitor",
-      "schedule": "*/15 * * * *"
+      "schedule": "0 */6 * * *"
     },
     {
       "path": "/api/cron/slack-action-receipts",

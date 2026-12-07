@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { addressFingerprint } from '@/lib/merchandise-qualification-fingerprint'
+import { recipientFingerprint, resolvedMerchandiseRecipient } from '@/lib/merchandise-qualification-fingerprint'
 import { itemDigest } from '@/lib/merchandise-monitor'
 
 const mocks = vi.hoisted(() => ({ from: vi.fn(), insert: vi.fn(), prior: null as Record<string, unknown> | null }))
@@ -9,7 +9,8 @@ import { recordMerchandisePaymentBaseline } from './merchandise-monitor-baseline
 
 const address = { address1: '1 Fiction Lane', city: 'Example', state_code: 'NY', zip: '00000', country_code: 'US' }
 const items = [{ product_id: 5, product_variant_id: 6, service_id: null, printful_variant_id: '106', quantity: 2 }]
-const order = { id: 91, final_amount: 20, shipping_address: address, stripe_payment_intent_id: 'pi_synthetic' }
+const order = { id: 91, final_amount: 20, shipping_address: address, stripe_payment_intent_id: 'pi_synthetic',
+  guest_name: 'Synthetic Customer', guest_email: 'synthetic@example.invalid' }
 const payment = { id: 'pi_synthetic', amount_received: 2000, currency: 'usd' }
 
 beforeEach(() => {
@@ -30,7 +31,7 @@ beforeEach(() => {
 function expectedBaseline() {
   return {
     approved_total_cents: 2000, currency: 'USD', item_digest: itemDigest(items),
-    recipient_digest: addressFingerprint(address),
+    recipient_digest: recipientFingerprint(address, resolvedMerchandiseRecipient(order)),
     payment_intent_digest: createHash('sha256').update('stripe-payment-intent:v1:pi_synthetic').digest('hex'),
   }
 }

@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto'
 import { supabaseAdmin } from '@/lib/supabase'
-import { addressFingerprint } from '@/lib/merchandise-qualification-fingerprint'
+import { recipientFingerprint, resolvedMerchandiseRecipient } from '@/lib/merchandise-qualification-fingerprint'
 import { itemDigest, type MonitorItem } from '@/lib/merchandise-monitor'
 
-type PaidOrder = { id: number; final_amount: number | null; shipping_address: unknown; stripe_payment_intent_id: string | null }
+type PaidOrder = { id: number; final_amount: number | null; shipping_address: unknown; stripe_payment_intent_id: string | null;
+  guest_name?: string | null; guest_email?: string | null; user_id?: string | null }
 
 /** Called only after the signed Stripe event and linked PaymentIntent check. */
 export async function recordMerchandisePaymentBaseline(order: PaidOrder, payment: {
@@ -15,12 +16,15 @@ export async function recordMerchandisePaymentBaseline(order: PaidOrder, payment
     .select('product_id, product_variant_id, service_id, printful_variant_id, quantity').eq('order_id', order.id)
   if (itemsError || !items?.length) throw new Error('Paid item evidence unavailable')
   const itemHash = itemDigest(items as MonitorItem[])
-  const addressHash = addressFingerprint(order.shipping_address)
-  if (!itemHash || !addressHash || Math.round(Number(order.final_amount) * 100) !== payment.amount_received)
+  const profile = order.user_id ? await supabaseAdmin.from('user_profiles')
+    .select('full_name,email').eq('id', order.user_id).single() : null
+  if (profile?.error) throw new Error('Paid recipient evidence unavailable')
+  const recipientHash = recipientFingerprint(order.shipping_address, resolvedMerchandiseRecipient(order, profile?.data))
+  if (!itemHash || !recipientHash || Math.round(Number(order.final_amount) * 100) !== payment.amount_received)
     throw new Error('Paid merchandise binding mismatch')
   const baseline = {
     order_id: order.id, approved_total_cents: payment.amount_received, currency: payment.currency.toUpperCase(),
-    item_digest: itemHash, recipient_digest: addressHash,
+    item_digest: itemHash, recipient_digest: recipientHash,
     payment_intent_digest: createHash('sha256').update(`stripe-payment-intent:v1:${payment.id}`).digest('hex'),
   }
   const { data: prior, error: priorError } = await supabaseAdmin.from('merchandise_monitor_payment_baselines')

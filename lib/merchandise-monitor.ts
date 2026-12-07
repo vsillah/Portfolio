@@ -1,10 +1,12 @@
 import { createHash } from 'node:crypto'
-import { addressFingerprint, cartFingerprint, qualificationDigest } from '@/lib/merchandise-qualification-fingerprint'
+import { cartFingerprint, qualificationDigest, recipientFingerprint, resolvedMerchandiseRecipient,
+  MERCHANDISE_RECIPIENT_EMAIL_REQUIRED } from '@/lib/merchandise-qualification-fingerprint'
 import { completeShipping } from '@/lib/printful-fulfillment'
 
 export type MonitorOrder = {
   id: number; status: string; fulfillment_status: string | null; printful_order_id: number | null
   tracking_number: string | null; shipping_address: unknown; final_amount: number | null
+  guest_name?: string | null; guest_email?: string | null; user_id?: string | null
 }
 export type MonitorJob = {
   order_id: number; external_id: string; state: string; provider_order_id: number | null
@@ -45,24 +47,26 @@ const ageHours = (date: string | null | undefined, now: Date): number =>
 const positive = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value > 0
 const providerRecipientComplete = (recipient: unknown) => completeShipping(recipient) &&
   typeof (recipient as { name?: unknown }).name === 'string' && !!(recipient as { name: string }).name.trim() &&
-  typeof (recipient as { email?: unknown }).email === 'string' && !!(recipient as { email: string }).email.trim()
+  (!MERCHANDISE_RECIPIENT_EMAIL_REQUIRED ||
+    (typeof (recipient as { email?: unknown }).email === 'string' && !!(recipient as { email: string }).email.trim()))
 
 export function classifyMerchandiseObservation(input: {
   order: MonitorOrder; job: MonitorJob; items: MonitorItem[]; baseline: MonitorBaseline | null
   provider: ProviderObservation | null; providerUnavailable?: boolean; carrierAccepted?: boolean
-  now: Date; thresholds: MonitorThresholds
+  now: Date; thresholds: MonitorThresholds; recipientIdentity?: { name?: string | null; email?: string | null }
 }) {
   const { order, job, items, baseline, provider, now, thresholds } = input
   const codes = new Set<string>()
   const localItemDigest = itemDigest(items)
-  const localAddressDigest = addressFingerprint(order.shipping_address)
+  const localRecipientDigest = recipientFingerprint(order.shipping_address,
+    input.recipientIdentity ?? resolvedMerchandiseRecipient(order))
   const elapsedHours = ageHours(job.updated_at, now)
   const terminalStatus = ['delivered', 'cancelled', 'canceled', 'returned', 'failed', 'refunded'].includes(order.fulfillment_status ?? '')
   if (!baseline) codes.add('amount_evidence_missing')
   else {
     if (Math.round(Number(order.final_amount) * 100) !== baseline.approved_total_cents) codes.add('approved_total_drift')
     if (!localItemDigest || localItemDigest !== baseline.item_digest) codes.add('immutable_item_drift')
-    if (!localAddressDigest || localAddressDigest !== baseline.recipient_digest) codes.add('immutable_recipient_drift')
+    if (!localRecipientDigest || localRecipientDigest !== baseline.recipient_digest) codes.add('immutable_recipient_drift')
   }
   if (!completeShipping(order.shipping_address)) codes.add('recipient_incomplete')
   if (!provider) {
@@ -79,7 +83,8 @@ export function classifyMerchandiseObservation(input: {
     if (['onhold', 'on_hold', 'hold'].includes(status)) codes.add('provider_hold')
     if (['returned', 'returning'].includes(status) && localStatus !== 'returned') codes.add('provider_returned')
     if (!providerRecipientComplete(provider.recipient)) codes.add('provider_recipient_incomplete')
-    else if (localAddressDigest !== addressFingerprint(provider.recipient)) codes.add('provider_recipient_drift')
+    else if (localRecipientDigest !== recipientFingerprint(provider.recipient,
+      provider.recipient as { name?: string | null; email?: string | null })) codes.add('provider_recipient_drift')
     if (baseline && provider.retail_costs?.total != null) {
       const providerCents = Math.round(Number(provider.retail_costs.total) * 100)
       if (!Number.isSafeInteger(providerCents) || providerCents !== baseline.approved_total_cents)
@@ -119,6 +124,6 @@ export function classifyMerchandiseObservation(input: {
     elapsedHours: Math.max(0, Math.floor(elapsedHours)),
     trackingDigest,
     observationDigest: digest([order.id, job.state, job.provider_order_id, order.fulfillment_status,
-      provider?.status ?? null, localItemDigest, localAddressDigest, sorted]),
+      provider?.status ?? null, localItemDigest, localRecipientDigest, sorted]),
   }
 }

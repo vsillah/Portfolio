@@ -1,6 +1,7 @@
 import { supabaseAdmin } from '@/lib/supabase'
 import { classifyMerchandiseObservation, digest, monitorThresholds, type MonitorBaseline,
   type MonitorItem, type MonitorJob, type MonitorOrder, type ProviderObservation } from '@/lib/merchandise-monitor'
+import { resolvedMerchandiseRecipient } from '@/lib/merchandise-qualification-fingerprint'
 
 export type MerchandiseProviderReader = {
   getOrder(id: number): Promise<ProviderObservation>
@@ -22,7 +23,7 @@ export async function runMerchandiseMonitor(provider: MerchandiseProviderReader,
   let lastOrderId = cursor.data.last_order_id
   for (const job of (jobsResult.data ?? []) as MonitorJob[]) {
     const [orderResult, itemsResult, baselineResult] = await Promise.all([
-      supabaseAdmin.from('orders').select('id,status,fulfillment_status,printful_order_id,tracking_number,shipping_address,final_amount')
+      supabaseAdmin.from('orders').select('id,status,fulfillment_status,printful_order_id,tracking_number,shipping_address,final_amount,guest_name,guest_email,user_id')
         .eq('id', job.order_id).single(),
       supabaseAdmin.from('order_items').select('product_id,product_variant_id,service_id,quantity,printful_variant_id')
         .eq('order_id', job.order_id),
@@ -31,6 +32,10 @@ export async function runMerchandiseMonitor(provider: MerchandiseProviderReader,
     ])
     if (orderResult.error || !orderResult.data || itemsResult.error || baselineResult.error)
       throw new Error('Monitor order evidence unavailable')
+    const profile = orderResult.data.user_id ? await supabaseAdmin.from('user_profiles')
+      .select('full_name,email').eq('id', orderResult.data.user_id).single() : null
+    if (profile?.error) throw new Error('Monitor recipient evidence unavailable')
+    const recipientIdentity = resolvedMerchandiseRecipient(orderResult.data, profile?.data)
     let observed: ProviderObservation | null = null
     let providerUnavailable = false
     try {
@@ -45,7 +50,7 @@ export async function runMerchandiseMonitor(provider: MerchandiseProviderReader,
     const preliminary = classifyMerchandiseObservation({
       order: orderResult.data as MonitorOrder, job, items: (itemsResult.data ?? []) as MonitorItem[],
       baseline: baselineResult.data as MonitorBaseline | null, provider: observed, providerUnavailable,
-      now, thresholds: monitorThresholds(process.env),
+      now, thresholds: monitorThresholds(process.env), recipientIdentity,
     })
     const evidence = preliminary.trackingDigest ? await supabaseAdmin.from('merchandise_monitor_carrier_evidence')
       .select('id').eq('order_id', job.order_id).eq('tracking_digest', preliminary.trackingDigest).limit(1)
@@ -54,7 +59,7 @@ export async function runMerchandiseMonitor(provider: MerchandiseProviderReader,
     const finding = evidence.data?.length ? classifyMerchandiseObservation({
       order: orderResult.data as MonitorOrder, job, items: (itemsResult.data ?? []) as MonitorItem[],
       baseline: baselineResult.data as MonitorBaseline | null, provider: observed, providerUnavailable,
-      carrierAccepted: true, now, thresholds: monitorThresholds(process.env),
+      carrierAccepted: true, now, thresholds: monitorThresholds(process.env), recipientIdentity,
     }) : preliminary
     const receipt = await supabaseAdmin.rpc('record_merchandise_monitor_observation', {
       p_order_id: job.order_id, p_provider_order_id: observed?.id ?? null,

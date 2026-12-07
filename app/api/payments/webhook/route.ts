@@ -571,7 +571,7 @@ export async function POST(request: NextRequest) {
           // this order. Metadata alone cannot authorize a paid transition.
           // Only the first matching transition performs fulfillment.
           const prePaidLookup = await supabaseAdmin.from('orders')
-            .select('id,status,final_amount,shipping_address,stripe_payment_intent_id,fulfillment_contract_version')
+            .select('id,status,final_amount,shipping_address,guest_name,guest_email,user_id,stripe_payment_intent_id,fulfillment_contract_version')
             .eq('id', parseInt(orderId)).eq('stripe_payment_intent_id', paymentIntent.id)
             .eq('fulfillment_contract_version', 1).in('status', ['pending', 'failed', 'completed']).maybeSingle()
           if (prePaidLookup.error) {

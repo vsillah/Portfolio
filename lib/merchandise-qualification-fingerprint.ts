@@ -19,6 +19,25 @@ export function addressFingerprint(input: unknown): string | null {
   return qualificationDigest(fields)
 }
 
+// Matches the existing Printful submission policy: a resolved name is required,
+// while email may be empty. Both values remain bound when present.
+export const MERCHANDISE_RECIPIENT_EMAIL_REQUIRED = false
+export function recipientFingerprint(address: unknown, identity: { name?: string | null; email?: string | null }): string | null {
+  if (!address || typeof address !== 'object') return null
+  const a = address as Address
+  const fields = [a.address1, a.address2, a.city, a.state_code, a.zip, a.country_code].map(clean)
+  const name = clean(identity.name)
+  const email = clean(identity.email)
+  if (!name || !fields[0] || !fields[2] || !fields[3] || !fields[4] || !fields[5] ||
+    (MERCHANDISE_RECIPIENT_EMAIL_REQUIRED && !email)) return null
+  return qualificationDigest(['recipient-v1', MERCHANDISE_RECIPIENT_EMAIL_REQUIRED, name, email, ...fields])
+}
+
+export function resolvedMerchandiseRecipient(order: { guest_name?: string | null; guest_email?: string | null },
+  profile?: { full_name?: string | null; email?: string | null } | null) {
+  return { name: profile?.full_name || order.guest_name || 'Customer', email: profile?.email || order.guest_email || '' }
+}
+
 export function cartFingerprint(input: unknown): string | null {
   if (!Array.isArray(input) || input.length === 0) return null
   const rows = (input as Item[]).map((item) => {

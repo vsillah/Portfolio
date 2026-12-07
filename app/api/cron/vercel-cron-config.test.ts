@@ -17,7 +17,7 @@ describe('vercel cron config', () => {
       schedule: '0 * * * *',
     })
     expect(config.crons).toContainEqual({
-      path: '/api/cron/merchandise-fulfillment-monitor', schedule: '*/15 * * * *',
+      path: '/api/cron/merchandise-fulfillment-monitor', schedule: '0 */6 * * *',
     })
     const git = JSON.parse(readFileSync(join(process.cwd(), 'vercel.json'), 'utf8')) as {
       git: { deploymentEnabled: Record<string, boolean> }
