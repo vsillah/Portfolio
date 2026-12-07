@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 const fulfillment = readFileSync('supabase/migrations/20261204041935_merchandise_fulfillment_receipts.sql', 'utf8')
 const recovery = readFileSync('supabase/migrations/20261206124937_merchandise_historical_recovery.sql', 'utf8')
 const repair = readFileSync('supabase/migrations/20261206154243_merchandise_historical_recovery_contract_repair.sql', 'utf8')
+const legacy = readFileSync('supabase/migrations/20261207150446_merchandise_recovery_legacy_processing.sql', 'utf8')
 const reviewer = '11111111-1111-4111-8111-111111111111'
 const owner = '22222222-2222-4222-8222-222222222222'
 const key = '33333333-3333-4333-8333-333333333333'
@@ -24,7 +25,8 @@ async function database() {
     grant usage on schema public to anon, authenticated, service_role;
     create table public.orders (
       id bigint primary key, status text not null, stripe_payment_intent_id text,
-      printful_order_id bigint, fulfillment_status text, shipping_address jsonb
+      printful_order_id bigint, fulfillment_status text, tracking_number text,
+      tracking_url text, shipping_address jsonb
     );
     create table public.order_items (order_id bigint references public.orders(id), product_id bigint);
     create table public.product_variants (id bigint primary key);
@@ -34,6 +36,7 @@ async function database() {
   await db.exec(fulfillment)
   await db.exec(recovery)
   await db.exec(repair)
+  await db.exec(legacy)
   await db.exec(`
     insert into public.orders(id,status,stripe_payment_intent_id,shipping_address) values
       (1,'completed','pi_test_1234','{"city":"Somewhere"}'),
@@ -64,25 +67,28 @@ async function syntheticHistoricalShapes(db: PGlite) {
       (8,'completed','pi_synthetic_8',null,'{"city":"Synthetic Town"}'),
       (25,'completed','pi_synthetic_25',252500,'{}'),
       (27,'pending','pi_synthetic_incomplete_27',null,'{}'),
-      (28,'completed','pi_synthetic_28',252500,'{}');
+      (28,'completed','pi_synthetic_28',null,'{}');
+    update public.orders set fulfillment_status='processing' where id=25;
     insert into public.order_items(order_id,product_id) values (8,18),(25,125),(27,127),(28,128);
     insert into public.merchandise_recovery_evidence
       (id,order_id,checked_scope,checked_at,expires_at,outcome,provider_fingerprint,
-        payment_outcome,payment_intent_fingerprint,evidence_digest,supplied_by) values
+        payment_outcome,payment_intent_fingerprint,shipment_outcome,evidence_digest,supplied_by) values
       ('${order8Evidence}',8,'portfolio-order-8',now()-interval '1 minute',now()+interval '20 minutes',
-        'no_match',null,null,null,repeat('1',64),'${reviewer}'),
+        'no_match',null,null,null,null,repeat('1',64),'${reviewer}'),
       ('${order25Evidence}',25,'portfolio-order-25',now()-interval '1 minute',now()+interval '20 minutes',
         'exactly_one_unconfirmed_draft',
         encode(sha256(convert_to('printful-order:v1:252500','UTF8')),'hex'),
-        null,null,repeat('2',64),'${reviewer}'),
+        'captured_no_refund_no_dispute',
+        encode(sha256(convert_to('stripe-payment-intent:v1:pi_synthetic_25','UTF8')),'hex'),
+        'none',repeat('2',64),'${reviewer}'),
       ('${order27Evidence}',27,'portfolio-order-27',now()-interval '1 minute',now()+interval '20 minutes',
         'no_match',null,'incomplete_no_charge',
         encode(sha256(convert_to('stripe-payment-intent:v1:pi_synthetic_incomplete_27','UTF8')),'hex'),
-        repeat('3',64),'${reviewer}'),
+        null,repeat('3',64),'${reviewer}'),
       ('88888888-8888-4888-8888-888888888828',28,'portfolio-order-28',now()-interval '1 minute',
         now()+interval '20 minutes','exactly_one_unconfirmed_draft',
         encode(sha256(convert_to('printful-order:v1:252500','UTF8')),'hex'),
-        null,null,repeat('4',64),'${reviewer}');
+        null,null,null,repeat('4',64),'${reviewer}');
   `)
 }
 
@@ -352,6 +358,151 @@ describe('historical merchandise recovery migration', () => {
       await db.exec('reset role')
       expect((await db.query('select 1 from public.merchandise_recovery_cases')).rowCount).toBe(0)
       expect((await db.query('select 1 from public.merchandise_recovery_case_events')).rowCount).toBe(0)
+    } finally { await db.close() }
+  })
+
+  it('prepares the exact order-25 legacy processing draft without external side effects', async () => {
+    const db = await database()
+    try {
+      await syntheticHistoricalShapes(db)
+      await db.exec('begin')
+      await db.exec('set role service_role')
+      const id = (await open(db, 25, 'existing_unconfirmed_provider_draft', order25Evidence)).rows[0].value
+      expect((await open(db, 25, 'existing_unconfirmed_provider_draft', order25Evidence)).rows[0].value).toBe(id)
+      expect((await db.query<{ value: boolean }>(
+        'select public.prepare_merchandise_recovery_step($1,$2,$3) as value',
+        [id, 'draft_adoption_prepared', reviewer])).rows[0].value).toBe(true)
+      await db.exec('reset role')
+      const order = await db.query<{ printful_order_id: number; fulfillment_status: string; tracking_number: string | null }>(
+        'select printful_order_id, fulfillment_status, tracking_number from public.orders where id=25')
+      expect(order.rows[0]).toEqual({ printful_order_id: 252500, fulfillment_status: 'processing', tracking_number: null })
+      expect((await db.query('select 1 from public.merchandise_fulfillment_jobs')).rowCount).toBe(0)
+      expect((await db.query('select 1 from public.merchandise_fulfillment_receipts')).rowCount).toBe(0)
+      await db.exec('rollback')
+      expect((await db.query('select 1 from public.merchandise_recovery_cases')).rowCount).toBe(0)
+      expect((await db.query('select 1 from public.merchandise_recovery_case_events')).rowCount).toBe(0)
+    } finally { await db.close() }
+  })
+
+  it('blocks order-25 duplicate provider identities at open and at preparation', async () => {
+    const db = await database()
+    try {
+      await syntheticHistoricalShapes(db)
+      await db.exec('update public.orders set printful_order_id=252500 where id=28')
+      await db.exec('set role service_role')
+      await expect(open(db, 25, 'existing_unconfirmed_provider_draft', order25Evidence)).rejects.toThrow()
+      await db.exec('reset role')
+      await db.exec('update public.orders set printful_order_id=null where id=28')
+      await db.exec('set role service_role')
+      const id = (await open(db, 25, 'existing_unconfirmed_provider_draft', order25Evidence)).rows[0].value
+      await db.exec('reset role')
+      await db.exec('update public.orders set printful_order_id=252500 where id=28')
+      await db.exec('set role service_role')
+      await expect(db.query('select public.prepare_merchandise_recovery_step($1,$2,$3)',
+        [id, 'draft_adoption_prepared', reviewer])).rejects.toThrow()
+      await db.exec('reset role')
+      expect((await db.query('select 1 from public.merchandise_recovery_case_events')).rowCount).toBe(1)
+    } finally { await db.close() }
+  })
+
+  it('blocks order-25 tracking and active fulfillment at both recovery gates', async () => {
+    const db = await database()
+    try {
+      await syntheticHistoricalShapes(db)
+      await db.exec("update public.orders set tracking_number='SYNTHETIC-TRACK' where id=25")
+      await db.exec('set role service_role')
+      await expect(open(db, 25, 'existing_unconfirmed_provider_draft', order25Evidence)).rejects.toThrow()
+      await db.exec('reset role')
+      await db.exec("update public.orders set tracking_number=null, tracking_url='https://example.invalid/synthetic' where id=25")
+      await db.exec('set role service_role')
+      await expect(open(db, 25, 'existing_unconfirmed_provider_draft', order25Evidence)).rejects.toThrow()
+      await db.exec('reset role')
+      await db.exec('update public.orders set tracking_url=null where id=25')
+      await db.exec(`insert into public.merchandise_fulfillment_jobs(order_id,external_id,state)
+        values (25,'portfolio-order-25','processing')`)
+      await db.exec('set role service_role')
+      await expect(open(db, 25, 'existing_unconfirmed_provider_draft', order25Evidence)).rejects.toThrow()
+      await db.exec('reset role')
+      await db.exec('delete from public.merchandise_fulfillment_jobs where order_id=25')
+      await db.exec('set role service_role')
+      const id = (await open(db, 25, 'existing_unconfirmed_provider_draft', order25Evidence)).rows[0].value
+      await db.exec('reset role')
+      await db.exec("update public.orders set tracking_number='SYNTHETIC-LATE' where id=25")
+      await db.exec('set role service_role')
+      await expect(db.query('select public.prepare_merchandise_recovery_step($1,$2,$3)',
+        [id, 'draft_adoption_prepared', reviewer])).rejects.toThrow()
+      await db.exec('reset role')
+      expect((await db.query('select 1 from public.merchandise_recovery_case_events')).rowCount).toBe(1)
+    } finally { await db.close() }
+  })
+
+  it('requires current no-shipment and no-refund or dispute evidence for legacy processing', async () => {
+    const cases = [
+      [null, 'none', false],
+      ['charged', 'none', false],
+      ['captured_no_refund_no_dispute', null, false],
+      ['captured_no_refund_no_dispute', 'present', false],
+      ['captured_no_refund_no_dispute', 'inconclusive', false],
+      ['captured_no_refund_no_dispute', 'none', true],
+    ] as const
+    for (const [payment, shipment, mismatch] of cases) {
+      const db = await database()
+      try {
+        await syntheticHistoricalShapes(db)
+        const evidenceId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+        await db.query(`insert into public.merchandise_recovery_evidence
+          (id,order_id,checked_scope,checked_at,expires_at,outcome,provider_fingerprint,
+            payment_outcome,payment_intent_fingerprint,shipment_outcome,evidence_digest,supplied_by)
+          values ($1,25,'portfolio-order-25',now(),now()+interval '20 minutes',
+            'exactly_one_unconfirmed_draft',
+            encode(sha256(convert_to('printful-order:v1:252500','UTF8')),'hex'),$2,
+            case when $2::text is null then null when $4::boolean then repeat('f',64) else
+              encode(sha256(convert_to('stripe-payment-intent:v1:pi_synthetic_25','UTF8')),'hex') end,
+            $3,repeat('e',64),$5)`, [evidenceId, payment, shipment, mismatch, reviewer])
+        await db.exec('set role service_role')
+        await expect(open(db, 25, 'existing_unconfirmed_provider_draft', evidenceId)).rejects.toThrow()
+        await db.exec('reset role')
+        expect((await db.query('select 1 from public.merchandise_recovery_cases')).rowCount).toBe(0)
+      } finally { await db.close() }
+    }
+  })
+
+  it('rejects expired or conflicting legacy draft evidence and active jobs after opening', async () => {
+    const db = await database()
+    try {
+      await syntheticHistoricalShapes(db)
+      const expired = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+      await db.exec(`insert into public.merchandise_recovery_evidence
+        (id,order_id,checked_scope,checked_at,expires_at,outcome,provider_fingerprint,
+          payment_outcome,payment_intent_fingerprint,shipment_outcome,evidence_digest,supplied_by)
+        values ('${expired}',25,'portfolio-order-25',now()-interval '2 hours',
+          now()-interval '1 hour','exactly_one_unconfirmed_draft',
+          encode(sha256(convert_to('printful-order:v1:252500','UTF8')),'hex'),
+          'captured_no_refund_no_dispute',
+          encode(sha256(convert_to('stripe-payment-intent:v1:pi_synthetic_25','UTF8')),'hex'),
+          'none',repeat('e',64),'${reviewer}')`)
+      await db.exec('set role service_role')
+      await expect(open(db, 25, 'existing_unconfirmed_provider_draft', expired)).rejects.toThrow()
+      await db.exec('reset role')
+      await db.exec('set role service_role')
+      const id = (await open(db, 25, 'existing_unconfirmed_provider_draft', order25Evidence)).rows[0].value
+      await db.exec('reset role')
+      await db.exec(`insert into public.merchandise_fulfillment_jobs(order_id,external_id,state)
+        values (25,'portfolio-order-25','processing')`)
+      await db.exec('set role service_role')
+      await expect(db.query('select public.prepare_merchandise_recovery_step($1,$2,$3)',
+        [id, 'draft_adoption_prepared', reviewer])).rejects.toThrow()
+      await db.exec('reset role')
+      await db.exec('delete from public.merchandise_fulfillment_jobs where order_id=25')
+      await db.exec(`insert into public.merchandise_recovery_evidence
+        (order_id,checked_scope,checked_at,expires_at,outcome,evidence_digest,supplied_by)
+        values (25,'portfolio-order-25',now(),now()+interval '20 minutes',
+          'inconclusive',repeat('d',64),'${reviewer}')`)
+      await db.exec('set role service_role')
+      await expect(db.query('select public.prepare_merchandise_recovery_step($1,$2,$3)',
+        [id, 'draft_adoption_prepared', reviewer])).rejects.toThrow()
+      await db.exec('reset role')
+      expect((await db.query('select 1 from public.merchandise_recovery_case_events')).rowCount).toBe(1)
     } finally { await db.close() }
   })
 })
