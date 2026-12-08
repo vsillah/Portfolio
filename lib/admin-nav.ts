@@ -73,6 +73,7 @@ export const ADMIN_NAV: { dashboard: AdminNavItem; categories: AdminNavCategory[
         { label: 'Technology Bakeoffs', href: '/admin/technology-bakeoffs' },
         { label: 'Source Protocol', href: '/admin/source-protocol' },
         { label: 'Client Experience', href: '/admin/client-experience' },
+        { label: 'Fulfillment Monitor', href: '/admin/merchandise-fulfillment-monitor' },
         { label: 'E2E Testing', href: '/admin/testing' },
       ],
       expandableItemHref: '/admin/chat-eval',

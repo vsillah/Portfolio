@@ -1,6 +1,10 @@
 {
   "crons": [
     {
+      "path": "/api/cron/merchandise-fulfillment-monitor",
+      "schedule": "0 */6 * * *"
+    },
+    {
       "path": "/api/cron/slack-action-receipts",
       "schedule": "*/5 * * * *"
     },
@@ -52,6 +56,7 @@
   "git": {
     "deploymentEnabled": {
       "claude/commons-economy-research-index": false,
+      "codex/merchandise-fulfillment-monitor": false,
       "main": false
     }
   }
