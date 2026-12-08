@@ -6,7 +6,10 @@ export const dynamic = 'force-dynamic'
 export const maxDuration = 60
 
 export async function GET(request: NextRequest) {
-  if (!process.env.CRON_SECRET || request.headers.get('authorization') !== `Bearer ${process.env.CRON_SECRET}`)
+  const secret = process.env.MERCHANDISE_MONITOR_CRON_SECRET
+  // The scheduler credential must never acquire an existing Portfolio cron or N8N capability.
+  if (!secret || secret === process.env.CRON_SECRET || secret === process.env.N8N_INGEST_SECRET ||
+      request.headers.get('authorization') !== `Bearer ${secret}`)
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   // A configured schedule is inert until the separate activation gate.
   if (process.env.MERCHANDISE_MONITOR_ENABLED !== 'true' || process.env.NEXT_PUBLIC_APP_ENV !== 'production')

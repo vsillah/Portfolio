@@ -136,6 +136,16 @@ describe('/api/cron/social-content-scheduled-publish', () => {
     expect(mocks.publishSocialContentItem).not.toHaveBeenCalled()
   })
 
+  it('rejects the monitor credential without reading or publishing', async () => {
+    process.env.MERCHANDISE_MONITOR_CRON_SECRET = 'monitor-only'
+    const response = await GET(new Request('http://localhost/api/cron/social-content-scheduled-publish', {
+      headers: { authorization: 'Bearer monitor-only' },
+    }) as never)
+    expect(response.status).toBe(401)
+    expect(mocks.from).not.toHaveBeenCalled()
+    expect(mocks.publishSocialContentItem).not.toHaveBeenCalled()
+  })
+
   it('dry-runs due approved scheduled rows without publishing', async () => {
     const scheduledFor = new Date(Date.now() - 60 * 60 * 1000).toISOString()
     const { queueQueries } = installSupabase({

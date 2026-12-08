@@ -1,0 +1,14 @@
+{
+  "crons": [
+    {
+      "path": "/api/cron",
+      "schedule": "0 */6 * * *"
+    }
+  ],
+  "git": {
+    "deploymentEnabled": {
+      "main": false,
+      "codex/merchandise-monitor-cron-auth-isolation": false
+    }
+  }
+}
