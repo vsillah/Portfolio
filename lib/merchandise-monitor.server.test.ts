@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { recipientFingerprint, resolvedMerchandiseRecipient } from '@/lib/merchandise-qualification-fingerprint'
-import { itemDigest, type MonitorJob } from '@/lib/merchandise-monitor'
+import { itemDigest, providerIdentityFingerprint, type MonitorJob } from '@/lib/merchandise-monitor'
 
 const fixture = vi.hoisted(() => ({
-  jobs: [] as MonitorJob[], cursor: 0, evidence: false, rpc: vi.fn(), from: vi.fn(), reads: [] as string[],
+  jobs: [] as MonitorJob[], cursor: 0, evidence: false,
+  recovery: null as { classification: string; provider_fingerprint: string } | null,
+  acceptanceProviderOrderId: null as number | null, rpc: vi.fn(), from: vi.fn(), reads: [] as string[],
   lastEvidenceDigest: '' as string,
 }))
 vi.mock('@/lib/supabase', () => ({ supabaseAdmin: { from: fixture.from, rpc: fixture.rpc } }))
@@ -27,13 +29,16 @@ beforeEach(() => {
   fixture.jobs = [job]
   fixture.cursor = 0
   fixture.evidence = false
+  fixture.recovery = null
+  fixture.acceptanceProviderOrderId = null
   fixture.reads = []
   fixture.lastEvidenceDigest = ''
   fixture.rpc.mockResolvedValue({ data: 0, error: null })
   fixture.from.mockImplementation((table: string) => {
     fixture.reads.push(table)
     if (!['merchandise_monitor_cursor', 'merchandise_fulfillment_jobs', 'orders', 'order_items',
-      'merchandise_monitor_payment_baselines', 'merchandise_monitor_carrier_evidence'].includes(table))
+      'merchandise_monitor_payment_baselines', 'merchandise_monitor_carrier_evidence',
+      'merchandise_recovery_cases', 'merchandise_fulfillment_receipts'].includes(table))
       throw new Error(`Unexpected table: ${table}`)
     const filters: Record<string, unknown> = {}
     let after = 0
@@ -50,6 +55,10 @@ beforeEach(() => {
         approved_total_cents: 2000, item_digest: itemDigest(items)!,
         recipient_digest: recipientFingerprint(address, resolvedMerchandiseRecipient(order))!,
       }, error: null }
+      if (table === 'merchandise_recovery_cases') return { data: fixture.recovery, error: null }
+      if (table === 'merchandise_fulfillment_receipts') return {
+        data: fixture.acceptanceProviderOrderId == null ? [] : [{ provider_order_id: fixture.acceptanceProviderOrderId }], error: null,
+      }
       fixture.lastEvidenceDigest = String(filters.tracking_digest ?? '')
       return { data: fixture.evidence ? [{ id: 1 }] : [], error: null }
     }
@@ -145,5 +154,17 @@ describe('merchandise monitor runner boundary', () => {
     expect(fixture.rpc.mock.lastCall?.[1].p_tracking_digest).toBe(fixture.lastEvidenceDigest)
     expect(fixture.rpc.mock.lastCall?.[1].p_codes).not.toContain('carrier_acceptance_unverified')
     expect(api.getOrder).toHaveBeenCalledTimes(1)
+  })
+  it('keeps adopted drafts bound to numeric evidence and reports external-reference drift separately', async () => {
+    fixture.recovery = { classification: 'existing_unconfirmed_provider_draft', provider_fingerprint: providerIdentityFingerprint(77) }
+    fixture.acceptanceProviderOrderId = 77
+    const api = reader({ ...provider, external_id: 'provider-generated-draft-ref' })
+    await runMerchandiseMonitor(api, now)
+    expect(fixture.rpc.mock.lastCall?.[1].p_codes).toContain('provider_external_reference_drift')
+    expect(fixture.rpc.mock.lastCall?.[1].p_codes).not.toContain('provider_identity_drift')
+    fixture.cursor = 0
+    fixture.acceptanceProviderOrderId = 78
+    await runMerchandiseMonitor(reader(), now)
+    expect(fixture.rpc.mock.lastCall?.[1].p_codes).toContain('historical_provider_identity_drift')
   })
 })

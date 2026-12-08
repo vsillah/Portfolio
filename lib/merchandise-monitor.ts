@@ -22,6 +22,11 @@ export type ProviderObservation = {
   retail_costs?: { total?: string }
   shipments?: Array<{ tracking_number?: string; shipped_at?: number | string; ship_date?: string }>
 }
+export type HistoricalDraftIdentity = {
+  provider_order_id: number | null
+  evidence_provider_fingerprint: string | null
+  acceptance_provider_order_id: number | null
+}
 export type MonitorThresholds = { processingHours: number; trackingHours: number; carrierHours: number }
 export const DEFAULT_THRESHOLDS: MonitorThresholds = { processingHours: 72, trackingHours: 24, carrierHours: 48 }
 
@@ -42,6 +47,9 @@ export function itemDigest(items: MonitorItem[]): string | null {
   const value = cartFingerprint(items)
   return value && items.every((row) => Number.isSafeInteger(row.quantity) && row.quantity > 0) ? value : null
 }
+export function providerIdentityFingerprint(providerOrderId: number): string {
+  return createHash('sha256').update(`printful-order:v1:${providerOrderId}`).digest('hex')
+}
 const ageHours = (date: string | null | undefined, now: Date): number =>
   date && Number.isFinite(Date.parse(date)) ? (now.getTime() - Date.parse(date)) / 3_600_000 : Infinity
 const positive = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value > 0
@@ -54,6 +62,7 @@ export function classifyMerchandiseObservation(input: {
   order: MonitorOrder; job: MonitorJob; items: MonitorItem[]; baseline: MonitorBaseline | null
   provider: ProviderObservation | null; providerUnavailable?: boolean; carrierAccepted?: boolean
   now: Date; thresholds: MonitorThresholds; recipientIdentity?: { name?: string | null; email?: string | null }
+  historicalDraft?: HistoricalDraftIdentity | null
 }) {
   const { order, job, items, baseline, provider, now, thresholds } = input
   const codes = new Set<string>()
@@ -73,8 +82,23 @@ export function classifyMerchandiseObservation(input: {
     if (input.providerUnavailable) codes.add('provider_read_unavailable')
     else if (elapsedHours >= thresholds.processingHours) codes.add('provider_order_missing')
   } else {
-    if (provider.id !== (job.provider_order_id ?? order.printful_order_id) || provider.external_id !== job.external_id)
+    const expectedProviderId = job.provider_order_id ?? order.printful_order_id
+    if (input.historicalDraft) {
+      const historical = input.historicalDraft
+      const expectedFingerprint = historical.provider_order_id && Number.isSafeInteger(historical.provider_order_id)
+        ? providerIdentityFingerprint(historical.provider_order_id) : null
+      const adoptionIdentityValid = historical.provider_order_id != null &&
+        historical.provider_order_id === order.printful_order_id &&
+        historical.provider_order_id === job.provider_order_id &&
+        historical.acceptance_provider_order_id === historical.provider_order_id &&
+        historical.evidence_provider_fingerprint === expectedFingerprint
+      if (!adoptionIdentityValid || provider.id !== historical.provider_order_id)
+        codes.add('historical_provider_identity_drift')
+      if (provider.external_id !== job.external_id)
+        codes.add('provider_external_reference_drift')
+    } else if (provider.id !== expectedProviderId || provider.external_id !== job.external_id) {
       codes.add('provider_identity_drift')
+    }
     if (job.provider_order_id !== order.printful_order_id) codes.add('portfolio_provider_id_drift')
     const status = provider.status.toLowerCase()
     const localStatus = (order.fulfillment_status ?? '').toLowerCase()

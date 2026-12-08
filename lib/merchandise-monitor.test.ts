@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { recipientFingerprint, resolvedMerchandiseRecipient } from '@/lib/merchandise-qualification-fingerprint'
-import { classifyMerchandiseObservation, itemDigest, monitorThresholds,
+import { classifyMerchandiseObservation, itemDigest, monitorThresholds, providerIdentityFingerprint,
   type MonitorBaseline, type MonitorItem, type MonitorJob, type MonitorOrder, type ProviderObservation } from './merchandise-monitor'
 
 const now = new Date('2026-12-07T20:00:00.000Z')
@@ -50,6 +50,17 @@ describe('merchandise reconciliation classification', () => {
     expect(check({ provider: { ...provider, recipient: { ...address, name: 'Another Name', email: 'synthetic@example.invalid' } } }).codes).toContain('provider_recipient_drift')
     expect(check({ provider: { ...provider, recipient: { ...address, name: 'Synthetic Customer', email: 'changed@example.invalid' } } }).codes).toContain('provider_recipient_drift')
     expect(check({ provider: { ...provider, id: 78 } }).codes).toContain('provider_identity_drift')
+  })
+  it('separates adopted-draft external-reference drift from numeric identity drift', () => {
+    const adopted = { provider_order_id: 77, evidence_provider_fingerprint: providerIdentityFingerprint(77), acceptance_provider_order_id: 77 }
+    const result = check({ historicalDraft: adopted, provider: { ...provider, external_id: 'provider-generated-draft-ref' } })
+    expect(result.codes).toContain('provider_external_reference_drift')
+    expect(result.codes).not.toContain('provider_identity_drift')
+    expect(result.codes).not.toContain('historical_provider_identity_drift')
+    expect(check({ historicalDraft: { ...adopted, acceptance_provider_order_id: 78 } }).codes)
+      .toContain('historical_provider_identity_drift')
+    expect(check({ historicalDraft: { ...adopted, evidence_provider_fingerprint: 'a'.repeat(64) } }).codes)
+      .toContain('historical_provider_identity_drift')
   })
   it('classifies stale processing at the boundary and leaves a provider outage unresolved', () => {
     expect(check({ job: { ...job, updated_at: '2026-12-04T20:00:01.000Z' } }).codes).not.toContain('stale_processing')
