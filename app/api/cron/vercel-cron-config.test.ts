@@ -23,5 +23,6 @@ describe('vercel cron config', () => {
       git: { deploymentEnabled: Record<string, boolean> }
     }
     expect(git.git.deploymentEnabled['codex/merchandise-fulfillment-monitor']).toBe(false)
+    expect(git.git.deploymentEnabled['codex/merchandise-monitor-reviewer-index']).toBe(false)
   })
 })

@@ -57,6 +57,7 @@
     "deploymentEnabled": {
       "claude/commons-economy-research-index": false,
       "codex/merchandise-fulfillment-monitor": false,
+      "codex/merchandise-monitor-reviewer-index": false,
       "main": false
     }
   }
