@@ -4,7 +4,7 @@ This lane prepares review candidates for the existing Social Content topic backl
 
 ## Sources and approval
 
-The local CLI reads only Codex `project_roots` and the task registry's `id`, `cwd`, and `git_sha`. It never reads rollouts, previews, prompts, transcripts, screen history, or raw app usage. A task SHA is contextual metadata; the Git commit remains the attributed source. For explicitly approved project roots, the CLI inspects recent commits reachable from the local `origin/main` tracking ref and hashes changed documents, screenshots and release files without putting their contents in the receipt. It also recognizes a PR number in a commit subject when an approved public repository URL is supplied. The configured URL must match the Git origin. Unapproved roots are counted, not scanned for candidate content.
+The local CLI reads all Codex project roots and the task registry's `id`, `cwd`, and `git_sha`. It never reads rollouts, previews, prompts, transcripts, screen history, or raw app usage. A task SHA is contextual metadata; it does not prove authorship. The Git scan covers `origin/main` at each available project root and admits only commits explicitly marked `Public-Safe: true` or `Shareable: true` in the commit message. A `Claim-Boundary:` trailer is required before a marked commit can qualify. `Public-Safe-Artifact:` or `Shareable-Artifact:` trailers can explicitly bind changed documents, screenshots and releases; `Shareable-PR:` can bind a GitHub pull request. Unmarked subjects and artifacts never enter the receipt. The scan also uses Portfolio's existing approved, sanitized repository source projections after verifying their tracked proof files and hashes.
 
 Claude work is omitted unless a structured export is supplied with explicit approval. The export must contain the same proof, privacy and claim-boundary fields as other activities. App presence, a chat title, or an unlinked task cannot establish a topic.
 
@@ -27,20 +27,17 @@ The config requires a current read-only snapshot of the existing `social_topic_b
 ```json
 {
   "existing_snapshot_at": "2026-12-10T12:00:00.000Z",
+  "snapshot_source": "verified_export",
   "existing_backlog": [],
   "existing_calendar": [],
-  "research": [],
-  "projects": [
-    {
-      "path": "/Users/vambahsillah/Projects/Portfolio",
-      "public_commit_titles_approved": false,
-      "public_repo_url": "https://github.com/vsillah/Portfolio",
-      "privacy_approved_by": "",
-      "claim_boundaries": ["Implementation only; no customer or performance claim."],
-      "channel": "linkedin"
-    }
-  ]
+  "research": []
 }
 ```
 
-The example deliberately grants no project approval. An owner must decide which roots have public-safe commit titles and record their name in `privacy_approved_by`. Refresh `origin/main` before running when current activity matters. Research receipts must be assembled from attributable public pages or approved structured evidence. Do not use raw private chats or screen history to fill them. Keep source URLs, observation and expiry times, comparison metrics, and calculation method in the private config. The output identifies stale or insufficient evidence for follow-up. A later integration can persist reviewed candidates through the existing backlog and calendar APIs after Captain Review and separate activation decisions.
+The source policy was approved for this lane on December 10, 2026: scan Codex metadata broadly, then use only first-party artifacts explicitly marked public-safe or shareable. Refresh local `origin/main` refs before running when current activity matters. Research receipts must be assembled from attributable public pages or approved structured evidence. Keep source URLs, observation and expiry times, comparison metrics, and calculation method in the private config. The output identifies stale or insufficient evidence for follow-up. A later integration can persist reviewed candidates through the existing backlog and calendar APIs after Captain Review and separate activation decisions.
+
+## December 10 governed run
+
+The [governed receipt](qa/backlog-orchestration/governed-receipt-2026-12-10.json) binds a read-only My Portfolio Supabase snapshot of 103 backlog rows and 92 calendar rows by input SHA-256. The scanner read metadata for 18 Codex project roots and 5,409 tasks. Eleven repositories had a local `origin/main` ref, six did not, and one registered root was not a Git repository. No recent commit carried the required shareable marker. No approved Claude structured export was present.
+
+Four existing Portfolio source projections passed the public-safe and first-party proof gates: `portfolio:agent-operations-control-plane`, `portfolio:memory-calendar-and-evidence-plane`, `docs/jev-shadow/README.md`, and `lib/engagement-shadow/benchmark.ts`. All four stopped at the same missing current public research and outlier receipt. The exact review-ready candidate set was empty. Six evidence-ready slots remain unfilled; the existing planned pending calendar rows are not counted as evidence-ready. The receipt records eight blocker entries, an owner action for each, and zero side effects. A repeat run with the same snapshot produced the same candidate and blocker identities.

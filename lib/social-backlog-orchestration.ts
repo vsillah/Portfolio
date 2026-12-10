@@ -18,7 +18,7 @@ export const SOCIAL_BACKLOG_POLICY = {
 } as const
 
 export type SocialDiscoveryActivity = {
-  source: 'codex_thread' | 'git_commit' | 'github_pr' | 'claude_structured_export'
+  source: 'codex_thread' | 'git_commit' | 'github_pr' | 'approved_repository_projection' | 'claude_structured_export'
   source_id: string
   project: string
   title: string
@@ -51,6 +51,7 @@ export type ExistingSocialRow = {
   candidate_key?: string
   topic_key?: string
   title?: string
+  title_fingerprint?: string
   channel?: SocialContentCalendarChannel
   scheduled_for?: string
   status?: string
@@ -140,7 +141,7 @@ export function planSocialBacklog(input: SocialBacklogInput) {
   if (input.claude_export_status === 'absent') blockers.push({ source_id: 'claude', reason: 'Approved Claude structured export is absent.', owner_action: 'Approve and provide a structured Claude work export or leave Claude out of discovery.' })
 
   const existingKeys = new Set([...input.existing_backlog, ...input.existing_calendar].flatMap((row) => [topic(row.topic_key || ''), topic(row.candidate_key || '')]).filter(Boolean))
-  const existingTitles = new Set([...input.existing_backlog, ...input.existing_calendar].map((row) => topic(row.title || '')).filter(Boolean))
+  const existingTitles = new Set([...input.existing_backlog, ...input.existing_calendar].map((row) => row.title_fingerprint || (row.title ? sha(topic(row.title)) : '')).filter(Boolean))
   const occupied = new Set(input.existing_calendar.filter((row) => row.channel && validTime(row.scheduled_for || '')).map((row) => `${row.channel}:${dayKey(row.scheduled_for!)}`))
   const weekCounts = new Map<string, number>()
   const addWeek = (date: string) => weekCounts.set(weekKey(date), (weekCounts.get(weekKey(date)) || 0) + 1)
@@ -165,7 +166,7 @@ export function planSocialBacklog(input: SocialBacklogInput) {
     if (!activity.claim_boundaries.length || activity.claim_boundaries.some((boundary) => !boundary.trim())) { reject('Claim boundaries are missing.', 'Record what the source does and does not establish.'); continue }
     const candidateKey = `topic-${sha(`${activity.project}:${key}`).slice(0, 40)}`
     const titleKey = topic(activity.title)
-    if (existingKeys.has(key) || existingKeys.has(candidateKey) || seen.has(key) || existingTitles.has(titleKey) || seenTitles.has(titleKey)) { reject('Topic already exists in the backlog, calendar or this run.', 'Review the existing Social Content record instead of adding another.'); continue }
+    if (existingKeys.has(key) || existingKeys.has(candidateKey) || seen.has(key) || existingTitles.has(sha(titleKey)) || seenTitles.has(titleKey)) { reject('Topic already exists in the backlog, calendar or this run.', 'Review the existing Social Content record instead of adding another.'); continue }
     const receipt = input.research.find((item) => topic(item.topic_key) === key)
     const researchError = researchBlocker(receipt, nowMs)
     if (researchError) { reject(researchError, 'Record fresh public sources, attribution and at least three comparable outlier URLs.'); continue }

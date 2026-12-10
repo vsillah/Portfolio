@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { createHash } from 'crypto'
 import { planSocialBacklog, type SocialBacklogInput, type SocialDiscoveryActivity } from './social-backlog-orchestration'
 
 const NOW = '2026-12-10T12:00:00.000Z'
@@ -40,6 +41,8 @@ describe('social backlog dry-run orchestration', () => {
   it('deduplicates by topic and the existing backlog candidate key', () => {
     const first = planSocialBacklog(input()).candidates[0]
     expect(planSocialBacklog(input({ existing_backlog: [{ candidate_key: first.candidate_key }] })).candidates).toHaveLength(0)
+    const fingerprint = createHash('sha256').update('add-source-review').digest('hex')
+    expect(planSocialBacklog(input({ existing_backlog: [{ title_fingerprint: fingerprint }] })).candidates).toHaveLength(0)
     expect(planSocialBacklog(input({ activities: [activity(), activity({ source_id: 'git:two' })] })).candidates).toHaveLength(1)
   })
 
