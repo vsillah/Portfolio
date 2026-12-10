@@ -1,0 +1,144 @@
+{
+  "version": "social_backlog_public_research_context_v1",
+  "run_id": "social-backlog-public-research-2026-12-10",
+  "retrieved_at": "2026-12-10T20:46:49Z",
+  "recheck_after": "2026-12-17T20:46:49Z",
+  "scope": "One bounded read-only pass over attributable public pages for the four approved Portfolio source leads.",
+  "source_policy": "public_sources_only_no_private_history",
+  "comparison_rule": "The backlog planner still requires three current attributable public comparables with capture digests, view and baseline counts, and at least one 2x result. This pass found no such cohort.",
+  "leads": [
+    {
+      "receipt_id": "social-public-context:portfolio-agent-operations:2026-12-10",
+      "lead_id": "portfolio:agent-operations-control-plane",
+      "first_party_receipt_id": "coverage:f3c15e47d4bb3cda04a021f3dec337db",
+      "topic_match": "Human approvals, guardrails, and accountable tool execution match the approved Portfolio agent-operations summary. Public pages supply context only.",
+      "sources": [
+        {
+          "url": "https://developers.openai.com/api/docs/guides/agents/guardrails-approvals",
+          "publisher": "OpenAI Developers",
+          "title": "Guardrails and human review",
+          "retrieved_at": "2026-12-10T20:46:49Z",
+          "recheck_after": "2026-12-17T20:46:49Z",
+          "attribution": "Official OpenAI developer documentation",
+          "topic_evidence": "Separates automatic guardrails from human approval before sensitive tool actions."
+        },
+        {
+          "url": "https://nvlpubs.nist.gov/nistpubs/AI/NIST.AI.600-1.pdf",
+          "publisher": "National Institute of Standards and Technology",
+          "title": "AI RMF Generative AI Profile",
+          "retrieved_at": "2026-12-10T20:46:49Z",
+          "recheck_after": "2026-12-17T20:46:49Z",
+          "attribution": "Official NIST publication",
+          "topic_evidence": "Discusses third-party risk governance, monitoring, and documented pre-deployment testing."
+        }
+      ],
+      "originality_boundaries": [
+        "Do not copy source wording, examples, diagrams, or visual identity.",
+        "Do not present public guidance as proof of Portfolio deployment, outcomes, or customer use."
+      ],
+      "privacy_classification": "public_safe_context_only",
+      "outlier_comparables": { "status": "missing", "required": 3, "qualified": 0 },
+      "outcome": "context_recorded_candidate_blocked"
+    },
+    {
+      "receipt_id": "social-public-context:portfolio-memory-calendar:2026-12-10",
+      "lead_id": "portfolio:memory-calendar-and-evidence-plane",
+      "first_party_receipt_id": "coverage:12167bf629f29cfadf8b267d426b6edd",
+      "topic_match": "Persistent agent context and controlled reuse of memory match the approved Portfolio memory and calendar summary. Public pages do not establish Portfolio's specific implementation.",
+      "sources": [
+        {
+          "url": "https://openai.github.io/openai-agents-python/sessions/",
+          "publisher": "OpenAI Agents SDK",
+          "title": "Sessions",
+          "retrieved_at": "2026-12-10T20:46:49Z",
+          "recheck_after": "2026-12-17T20:46:49Z",
+          "attribution": "Official OpenAI Agents SDK documentation",
+          "topic_evidence": "Explains session history across agent runs and its storage boundary."
+        },
+        {
+          "url": "https://developers.openai.com/api/docs/guides/agents-api/sessions/memory-and-history",
+          "publisher": "OpenAI Developers",
+          "title": "Reuse memory and history across sessions",
+          "retrieved_at": "2026-12-10T20:46:49Z",
+          "recheck_after": "2026-12-17T20:46:49Z",
+          "attribution": "Official OpenAI developer documentation",
+          "topic_evidence": "Distinguishes editable memory notes from stored session history."
+        }
+      ],
+      "originality_boundaries": [
+        "Do not copy SDK examples or imply Portfolio uses the documented OpenAI storage products.",
+        "Do not treat retained conversation history as approved durable memory or reuse private conversations."
+      ],
+      "privacy_classification": "public_safe_context_only",
+      "outlier_comparables": { "status": "missing", "required": 3, "qualified": 0 },
+      "outcome": "context_recorded_candidate_blocked"
+    },
+    {
+      "receipt_id": "social-public-context:jev-provider-gates:2026-12-10",
+      "lead_id": "docs/jev-shadow/README.md",
+      "first_party_receipt_id": "coverage:5d8aa86e394b66c224529d161f1dc509",
+      "topic_match": "Third-party AI provider risk and human approval boundaries match the approved Jev capability-packet summary. No public source verifies a live Jev provider connection.",
+      "sources": [
+        {
+          "url": "https://nvlpubs.nist.gov/nistpubs/AI/NIST.AI.600-1.pdf",
+          "publisher": "National Institute of Standards and Technology",
+          "title": "AI RMF Generative AI Profile",
+          "retrieved_at": "2026-12-10T20:46:49Z",
+          "recheck_after": "2026-12-17T20:46:49Z",
+          "attribution": "Official NIST publication",
+          "topic_evidence": "Describes privacy, security, and intellectual-property risk from third-party generative AI integrations."
+        },
+        {
+          "url": "https://developers.openai.com/api/docs/guides/agents/guardrails-approvals",
+          "publisher": "OpenAI Developers",
+          "title": "Guardrails and human review",
+          "retrieved_at": "2026-12-10T20:46:49Z",
+          "recheck_after": "2026-12-17T20:46:49Z",
+          "attribution": "Official OpenAI developer documentation",
+          "topic_evidence": "Shows human review as a pause before sensitive tool actions."
+        }
+      ],
+      "originality_boundaries": [
+        "Do not imply the NIST profile endorses Jev or that Jev uses the OpenAI SDK.",
+        "Do not claim a live provider activation, production eligibility, or customer result."
+      ],
+      "privacy_classification": "public_safe_context_only",
+      "outlier_comparables": { "status": "missing", "required": 3, "qualified": 0 },
+      "outcome": "context_recorded_candidate_blocked"
+    },
+    {
+      "receipt_id": "social-public-context:jev-evaluation-harness:2026-12-10",
+      "lead_id": "lib/engagement-shadow/benchmark.ts",
+      "first_party_receipt_id": "coverage:c81e41a9a5a88c0accb2025cd5a4b0a0",
+      "topic_match": "Repeatable evaluation and pre-deployment testing match the approved Jev-shaped harness summary. Public pages provide a method reference, not proof of harness results.",
+      "sources": [
+        {
+          "url": "https://developers.openai.com/api/docs/guides/agent-evals",
+          "publisher": "OpenAI Developers",
+          "title": "Evaluate agent workflows",
+          "retrieved_at": "2026-12-10T20:46:49Z",
+          "recheck_after": "2026-12-17T20:46:49Z",
+          "attribution": "Official OpenAI developer documentation",
+          "topic_evidence": "Recommends checks on tool calls, approvals, handoffs, and repeatable cases."
+        },
+        {
+          "url": "https://nvlpubs.nist.gov/nistpubs/AI/NIST.AI.600-1.pdf",
+          "publisher": "National Institute of Standards and Technology",
+          "title": "AI RMF Generative AI Profile",
+          "retrieved_at": "2026-12-10T20:46:49Z",
+          "recheck_after": "2026-12-17T20:46:49Z",
+          "attribution": "Official NIST publication",
+          "topic_evidence": "Calls for documented pre-deployment testing and notes limits of narrow benchmarks."
+        }
+      ],
+      "originality_boundaries": [
+        "Do not copy evaluation examples or scoring language as Jev results.",
+        "Do not imply the harness has a live provider connection or production validation."
+      ],
+      "privacy_classification": "public_safe_context_only",
+      "outlier_comparables": { "status": "missing", "required": 3, "qualified": 0 },
+      "outcome": "context_recorded_candidate_blocked"
+    }
+  ],
+  "side_effects_performed": []
+}
