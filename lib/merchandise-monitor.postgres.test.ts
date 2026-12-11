@@ -28,6 +28,8 @@ async function fixture() {
   `)
   await db.exec(migration)
   await db.exec(baselineTransactionMigration)
+  // PGlite requires UPDATE for FOR KEY SHARE; production service_role has it.
+  await db.exec('grant select, update on public.orders, public.merchandise_recovery_evidence to service_role')
   return db
 }
 
