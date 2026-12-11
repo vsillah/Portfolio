@@ -3,7 +3,7 @@
 create function public.record_merchandise_monitor_payment_baselines(p_baselines jsonb)
 returns integer
 language plpgsql
-security definer
+security invoker
 set search_path = '' as $$
 declare
   v_row jsonb;
