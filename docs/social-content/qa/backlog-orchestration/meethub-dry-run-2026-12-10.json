@@ -1,0 +1,232 @@
+{
+  "version": "social_backlog_meethub_accomplishment_dry_run_v1",
+  "generated_at": "2026-12-11T00:31:26.208Z",
+  "source_receipt": {
+    "path": "docs/social-content/qa/backlog-orchestration/meethub-source-2026-12-10.json",
+    "sha256": "27fc74a1a4b0ad8e3b921d95f590226d94757c3bb7e0d46d909317ad4b5d5d9c"
+  },
+  "input_sha256": "f37495d2841ff5b07ba94d6557e85cab2409a6cba5b64a626c791264268f06bf",
+  "existing_snapshot_receipt": {
+    "source": "supabase_read_only",
+    "snapshot_at": "2026-12-10T20:38:10.005799+00:00",
+    "backlog_rows": 103,
+    "calendar_rows": 92
+  },
+  "policy": {
+    "preparation_lead_days": 6,
+    "ready_buffer_weeks": 2,
+    "posts_per_week": 3,
+    "research_max_age_days": 7,
+    "side_effects": {
+      "provider_credentials": false,
+      "uploads": false,
+      "external_scheduling": false,
+      "publication": false,
+      "slack": false,
+      "notifications": false,
+      "production_activation": false
+    }
+  },
+  "candidate_count": 1,
+  "candidate": {
+    "candidate_key": "topic-c4e32296e79144d9dab4b33d1396e5874f0722b6",
+    "topic_key": "meethub-interoperability-proof",
+    "title": "MeetHub synthetic Digital Workplace interoperability prototype",
+    "channel": "linkedin",
+    "source_ids": [
+      "github:vsillah/wealthscape-reporting:pull/76"
+    ],
+    "proof": [
+      {
+        "kind": "pull_request",
+        "ref": "https://github.com/vsillah/wealthscape-reporting/pull/75"
+      },
+      {
+        "kind": "pull_request",
+        "ref": "https://github.com/vsillah/wealthscape-reporting/pull/76"
+      },
+      {
+        "kind": "pull_request",
+        "ref": "https://github.com/vsillah/wealthscape-reporting/pull/77"
+      },
+      {
+        "kind": "pull_request",
+        "ref": "https://github.com/vsillah/wealthscape-reporting/pull/80"
+      },
+      {
+        "kind": "pull_request",
+        "ref": "https://github.com/vsillah/wealthscape-reporting/pull/81"
+      },
+      {
+        "kind": "pull_request",
+        "ref": "https://github.com/vsillah/wealthscape-reporting/pull/82"
+      },
+      {
+        "kind": "pull_request",
+        "ref": "https://github.com/vsillah/wealthscape-reporting/pull/83"
+      },
+      {
+        "kind": "pull_request",
+        "ref": "https://github.com/vsillah/wealthscape-reporting/pull/84"
+      },
+      {
+        "kind": "pull_request",
+        "ref": "https://github.com/vsillah/wealthscape-reporting/pull/85"
+      },
+      {
+        "kind": "commit",
+        "ref": "5ee299d26cf73cbfd1a550f9ae6ccdbdcc1c38d9"
+      },
+      {
+        "kind": "document",
+        "ref": "https://github.com/vsillah/wealthscape-reporting/blob/5ee299d26cf73cbfd1a550f9ae6ccdbdcc1c38d9/digital-workplace-intelligence/README.md",
+        "sha256": "432872d14c59a76059b5dfb22dfd85076626194a48c64f85ad4e9d54bebe8d44"
+      },
+      {
+        "kind": "video",
+        "ref": "digital-workplace-intelligence/qa-artifacts-vendor-icons/meethub-interoperability-human-qa.mp4",
+        "sha256": "7abfcd9adf069d0f8f85c2b34f482b4c165672b7bf1601ed99c646a4101e320b"
+      }
+    ],
+    "privacy": "public_safe",
+    "claim_boundaries": [
+      "A synthetic Digital Workplace prototype and interoperability contract are demonstrated; no customer outcome is established.",
+      "No live provider connection, OAuth token, provider write, meeting recording, or customer data is connected.",
+      "No deployment outcome or BCG endorsement is asserted. Vendor marks identify third-party products without claiming affiliation."
+    ],
+    "claim_type": "first_party_accomplishment",
+    "accomplishment_receipt_id": "social-accomplishment:meethub-interoperability:5ee299d26cf7",
+    "accomplishment_receipt": {
+      "receipt_id": "social-accomplishment:meethub-interoperability:5ee299d26cf7",
+      "merged_pr_url": "https://github.com/vsillah/wealthscape-reporting/pull/76",
+      "merge_commit_sha": "5ee299d26cf73cbfd1a550f9ae6ccdbdcc1c38d9",
+      "merged_at": "2026-12-08T20:56:55Z",
+      "artifact_ref": "digital-workplace-intelligence/qa-artifacts-vendor-icons/meethub-interoperability-human-qa.mp4",
+      "artifact_sha256": "7abfcd9adf069d0f8f85c2b34f482b4c165672b7bf1601ed99c646a4101e320b",
+      "approved_by": "Integration Captain delegated public-safe walkthrough, 2026-12-10",
+      "approved_at": "2026-12-11T00:27:00Z",
+      "public_safe": true,
+      "raw_content_included": false
+    },
+    "preparation_due_at": "2026-12-15T00:31:26.208Z",
+    "suggested_for": "2026-12-21T00:31:26.208Z",
+    "destination": "social_topic_backlog_and_calendar_review",
+    "status": "review_ready"
+  },
+  "proposed_backlog_row": {
+    "candidate_key": "topic-c4e32296e79144d9dab4b33d1396e5874f0722b6",
+    "title": "MeetHub synthetic Digital Workplace interoperability prototype",
+    "source_type": "portfolio_work",
+    "source_ids": [
+      "github:vsillah/wealthscape-reporting:pull/76"
+    ],
+    "sensitivity": "public_safe",
+    "claim_boundaries": [
+      "A synthetic Digital Workplace prototype and interoperability contract are demonstrated; no customer outcome is established.",
+      "No live provider connection, OAuth token, provider write, meeting recording, or customer data is connected.",
+      "No deployment outcome or BCG endorsement is asserted. Vendor marks identify third-party products without claiming affiliation."
+    ],
+    "status": "available",
+    "metadata": {
+      "source_policy": "approved_first_party_accomplishment",
+      "proof": [
+        {
+          "kind": "pull_request",
+          "ref": "https://github.com/vsillah/wealthscape-reporting/pull/75"
+        },
+        {
+          "kind": "pull_request",
+          "ref": "https://github.com/vsillah/wealthscape-reporting/pull/76"
+        },
+        {
+          "kind": "pull_request",
+          "ref": "https://github.com/vsillah/wealthscape-reporting/pull/77"
+        },
+        {
+          "kind": "pull_request",
+          "ref": "https://github.com/vsillah/wealthscape-reporting/pull/80"
+        },
+        {
+          "kind": "pull_request",
+          "ref": "https://github.com/vsillah/wealthscape-reporting/pull/81"
+        },
+        {
+          "kind": "pull_request",
+          "ref": "https://github.com/vsillah/wealthscape-reporting/pull/82"
+        },
+        {
+          "kind": "pull_request",
+          "ref": "https://github.com/vsillah/wealthscape-reporting/pull/83"
+        },
+        {
+          "kind": "pull_request",
+          "ref": "https://github.com/vsillah/wealthscape-reporting/pull/84"
+        },
+        {
+          "kind": "pull_request",
+          "ref": "https://github.com/vsillah/wealthscape-reporting/pull/85"
+        },
+        {
+          "kind": "commit",
+          "ref": "5ee299d26cf73cbfd1a550f9ae6ccdbdcc1c38d9"
+        },
+        {
+          "kind": "document",
+          "ref": "https://github.com/vsillah/wealthscape-reporting/blob/5ee299d26cf73cbfd1a550f9ae6ccdbdcc1c38d9/digital-workplace-intelligence/README.md",
+          "sha256": "432872d14c59a76059b5dfb22dfd85076626194a48c64f85ad4e9d54bebe8d44"
+        },
+        {
+          "kind": "video",
+          "ref": "digital-workplace-intelligence/qa-artifacts-vendor-icons/meethub-interoperability-human-qa.mp4",
+          "sha256": "7abfcd9adf069d0f8f85c2b34f482b4c165672b7bf1601ed99c646a4101e320b"
+        }
+      ],
+      "accomplishment_receipt": {
+        "receipt_id": "social-accomplishment:meethub-interoperability:5ee299d26cf7",
+        "merged_pr_url": "https://github.com/vsillah/wealthscape-reporting/pull/76",
+        "merge_commit_sha": "5ee299d26cf73cbfd1a550f9ae6ccdbdcc1c38d9",
+        "merged_at": "2026-12-08T20:56:55Z",
+        "artifact_ref": "digital-workplace-intelligence/qa-artifacts-vendor-icons/meethub-interoperability-human-qa.mp4",
+        "artifact_sha256": "7abfcd9adf069d0f8f85c2b34f482b4c165672b7bf1601ed99c646a4101e320b",
+        "approved_by": "Integration Captain delegated public-safe walkthrough, 2026-12-10",
+        "approved_at": "2026-12-11T00:27:00Z",
+        "public_safe": true,
+        "raw_content_included": false
+      },
+      "preparation_due_at": "2026-12-15T00:31:26.208Z",
+      "review_required": true
+    }
+  },
+  "proposed_calendar_row": {
+    "channel": "linkedin",
+    "campaign_phase": "teach",
+    "title": "MeetHub synthetic Digital Workplace interoperability prototype",
+    "scheduled_for": "2026-12-21T00:31:26.208Z",
+    "due_status": "planned",
+    "authorization_status": "pending",
+    "autonomy_eligible": false,
+    "metadata": {
+      "source": "social_backlog_orchestration_dry_run_v1",
+      "candidate_key": "topic-c4e32296e79144d9dab4b33d1396e5874f0722b6",
+      "accomplishment_receipt_id": "social-accomplishment:meethub-interoperability:5ee299d26cf7",
+      "preparation_due_at": "2026-12-15T00:31:26.208Z",
+      "review_required": true
+    }
+  },
+  "target_ready_count": 6,
+  "projected_ready_count": 1,
+  "remaining_buffer_gap": 5,
+  "other_blocker_source_ids": [
+    "claude",
+    "coverage:12167bf629f29cfadf8b267d426b6edd",
+    "coverage:5d8aa86e394b66c224529d161f1dc509",
+    "coverage:c81e41a9a5a88c0accb2025cd5a4b0a0",
+    "coverage:f3c15e47d4bb3cda04a021f3dec337db",
+    "buffer_gap",
+    "marked_git_artifacts",
+    "git_source_availability"
+  ],
+  "side_effects_performed": [],
+  "execution_scope": "internal_dry_run_only_no_persistence_or_external_action",
+  "local_repository_path_redacted": true
+}

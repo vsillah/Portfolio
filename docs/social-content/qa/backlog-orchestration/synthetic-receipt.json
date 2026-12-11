@@ -1,0 +1,172 @@
+{
+  "fixture": "synthetic_only",
+  "version": "social_backlog_orchestration_dry_run_v1",
+  "generated_at": "2026-12-10T12:00:00.000Z",
+  "policy": {
+    "preparation_lead_days": 6,
+    "ready_buffer_weeks": 2,
+    "posts_per_week": 3,
+    "research_max_age_days": 7,
+    "side_effects": {
+      "provider_credentials": false,
+      "uploads": false,
+      "external_scheduling": false,
+      "publication": false,
+      "slack": false,
+      "notifications": false,
+      "production_activation": false
+    }
+  },
+  "existing_ready_count": 0,
+  "target_ready_count": 6,
+  "projected_ready_count": 1,
+  "candidates": [
+    {
+      "candidate_key": "topic-be2186a990cf72846e3657f9dbb11bb141df1781",
+      "topic_key": "source-review-workflow",
+      "title": "Document a source review workflow",
+      "channel": "linkedin",
+      "source_ids": [
+        "synthetic:git:abcdef0123456789"
+      ],
+      "proof": [
+        {
+          "kind": "commit",
+          "ref": "abcdef0123456789"
+        }
+      ],
+      "privacy": "public_safe",
+      "claim_boundaries": [
+        "A synthetic implementation example; no live customer or outcome claim."
+      ],
+      "claim_type": "comparative",
+      "research_receipt_id": "synthetic:public-research:1",
+      "research": {
+        "topic_key": "source-review-workflow",
+        "receipt_id": "synthetic:public-research:1",
+        "source_url": "https://example.org/research",
+        "title": "Synthetic comparison",
+        "attribution": "Synthetic author",
+        "observed_at": "2026-12-09T12:00:00.000Z",
+        "expires_at": "2026-12-15T12:00:00.000Z",
+        "capture_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "outlier_method": "Synthetic same-topic, same-audience views over baseline",
+        "comparisons": [
+          {
+            "source_url": "https://example.org/a",
+            "views": 250,
+            "baseline_views": 100,
+            "capture_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          {
+            "source_url": "https://example.org/b",
+            "views": 110,
+            "baseline_views": 100,
+            "capture_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          },
+          {
+            "source_url": "https://example.org/c",
+            "views": 95,
+            "baseline_views": 100,
+            "capture_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          }
+        ]
+      },
+      "preparation_due_at": "2026-12-10T12:00:00.000Z",
+      "suggested_for": "2026-12-16T12:00:00.000Z",
+      "destination": "social_topic_backlog_and_calendar_review",
+      "status": "review_ready"
+    }
+  ],
+  "proposed_backlog_rows": [
+    {
+      "candidate_key": "topic-be2186a990cf72846e3657f9dbb11bb141df1781",
+      "title": "Document a source review workflow",
+      "source_type": "portfolio_work",
+      "source_ids": [
+        "synthetic:git:abcdef0123456789"
+      ],
+      "sensitivity": "public_safe",
+      "claim_boundaries": [
+        "A synthetic implementation example; no live customer or outcome claim."
+      ],
+      "status": "available",
+      "metadata": {
+        "source_policy": "approved_first_party_proof_and_public_research",
+        "proof": [
+          {
+            "kind": "commit",
+            "ref": "abcdef0123456789"
+          }
+        ],
+        "public_research": {
+          "topic_key": "source-review-workflow",
+          "receipt_id": "synthetic:public-research:1",
+          "source_url": "https://example.org/research",
+          "title": "Synthetic comparison",
+          "attribution": "Synthetic author",
+          "observed_at": "2026-12-09T12:00:00.000Z",
+          "expires_at": "2026-12-15T12:00:00.000Z",
+          "capture_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "outlier_method": "Synthetic same-topic, same-audience views over baseline",
+          "comparisons": [
+            {
+              "source_url": "https://example.org/a",
+              "views": 250,
+              "baseline_views": 100,
+              "capture_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            {
+              "source_url": "https://example.org/b",
+              "views": 110,
+              "baseline_views": 100,
+              "capture_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            },
+            {
+              "source_url": "https://example.org/c",
+              "views": 95,
+              "baseline_views": 100,
+              "capture_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            }
+          ]
+        },
+        "preparation_due_at": "2026-12-10T12:00:00.000Z",
+        "review_required": true
+      }
+    }
+  ],
+  "proposed_calendar_rows": [
+    {
+      "channel": "linkedin",
+      "campaign_phase": "teach",
+      "title": "Document a source review workflow",
+      "scheduled_for": "2026-12-16T12:00:00.000Z",
+      "due_status": "planned",
+      "authorization_status": "pending",
+      "autonomy_eligible": false,
+      "metadata": {
+        "source": "social_backlog_orchestration_dry_run_v1",
+        "candidate_key": "topic-be2186a990cf72846e3657f9dbb11bb141df1781",
+        "research_receipt_id": "synthetic:public-research:1",
+        "preparation_due_at": "2026-12-10T12:00:00.000Z",
+        "review_required": true
+      }
+    }
+  ],
+  "blockers": [
+    {
+      "source_id": "claude",
+      "reason": "Approved Claude structured export is absent.",
+      "owner_action": "Approve and provide a structured Claude work export or leave Claude out of discovery."
+    },
+    {
+      "source_id": "buffer_gap",
+      "reason": "5 evidence-ready review slot(s) still lack qualified candidates.",
+      "owner_action": "Collect approved first-party accomplishment receipts or fresh public comparison receipts for more distinct topics."
+    }
+  ],
+  "actions": [
+    "Review candidates in the existing Social Content backlog, then create pending calendar items through its normal workflow."
+  ],
+  "side_effects_performed": []
+}

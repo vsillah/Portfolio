@@ -1,0 +1,86 @@
+{
+  "version": "social_backlog_orchestration_dry_run_v1",
+  "generated_at": "2026-12-10T20:41:47.413Z",
+  "policy": {
+    "preparation_lead_days": 6,
+    "ready_buffer_weeks": 2,
+    "posts_per_week": 3,
+    "research_max_age_days": 7,
+    "side_effects": {
+      "provider_credentials": false,
+      "uploads": false,
+      "external_scheduling": false,
+      "publication": false,
+      "slack": false,
+      "notifications": false,
+      "production_activation": false
+    }
+  },
+  "existing_ready_count": 0,
+  "target_ready_count": 6,
+  "projected_ready_count": 0,
+  "candidates": [],
+  "proposed_backlog_rows": [],
+  "proposed_calendar_rows": [],
+  "blockers": [
+    {
+      "source_id": "claude",
+      "reason": "Approved Claude structured export is absent.",
+      "owner_action": "Approve and provide a structured Claude work export or leave Claude out of discovery."
+    },
+    {
+      "source_id": "coverage:12167bf629f29cfadf8b267d426b6edd",
+      "reason": "Public research receipt is missing.",
+      "owner_action": "Record fresh public sources, attribution and at least three comparable outlier URLs."
+    },
+    {
+      "source_id": "coverage:5d8aa86e394b66c224529d161f1dc509",
+      "reason": "Public research receipt is missing.",
+      "owner_action": "Record fresh public sources, attribution and at least three comparable outlier URLs."
+    },
+    {
+      "source_id": "coverage:c81e41a9a5a88c0accb2025cd5a4b0a0",
+      "reason": "Public research receipt is missing.",
+      "owner_action": "Record fresh public sources, attribution and at least three comparable outlier URLs."
+    },
+    {
+      "source_id": "coverage:f3c15e47d4bb3cda04a021f3dec337db",
+      "reason": "Public research receipt is missing.",
+      "owner_action": "Record fresh public sources, attribution and at least three comparable outlier URLs."
+    },
+    {
+      "source_id": "buffer_gap",
+      "reason": "6 evidence-ready review slot(s) still lack qualified candidates.",
+      "owner_action": "Collect approved first-party proof and fresh public comparison receipts for more distinct topics."
+    },
+    {
+      "source_id": "marked_git_artifacts",
+      "reason": "No recent first-party Git commit carries an explicit public-safe or shareable marker.",
+      "owner_action": "Use artifact-level safe/shareable receipts on future eligible work; do not infer eligibility from project or task presence."
+    },
+    {
+      "source_id": "git_source_availability",
+      "reason": "6 registered Git repositories have no local origin/main tracking ref.",
+      "owner_action": "Provide an explicit approved source receipt for those projects or make their default-branch artifact history available to the local scan."
+    }
+  ],
+  "actions": [],
+  "side_effects_performed": [],
+  "local_project_roots_seen": 18,
+  "codex_tasks_seen": 5409,
+  "existing_snapshot_receipt": {
+    "source": "supabase_read_only",
+    "snapshot_at": "2026-12-10T20:38:10.005799+00:00",
+    "backlog_rows": 103,
+    "calendar_rows": 92
+  },
+  "git_scan": {
+    "metadata_only_roots": 1,
+    "repositories_without_origin_main": 6,
+    "repositories_scanned": 11
+  },
+  "marked_git_artifacts_seen": 0,
+  "approved_repository_receipts_seen": 4,
+  "claude_structured_exports_seen": 0,
+  "input_sha256": "8ffb01cecac59e9fca6a472b9fe1317763cf4d2c7156f4d9cfdbf891988d6fc0"
+}

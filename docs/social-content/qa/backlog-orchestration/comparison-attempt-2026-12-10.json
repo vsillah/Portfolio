@@ -1,0 +1,141 @@
+{
+  "version": "social_backlog_public_comparison_attempt_v1",
+  "run_id": "social-backlog-comparison-attempt-2026-12-10",
+  "retrieved_at": "2026-12-10T22:54:41Z",
+  "recheck_after": "2026-12-17T22:54:41Z",
+  "scope": "One bounded read-only search for three attributable, topic-specific public comparison sources with usable baselines for each of four approved Portfolio leads.",
+  "source_policy": "Public search results and public pages only. No private conversations, raw Claude history, or screen history.",
+  "method": "Searched official and primary public sources for human review, agent memory, third-party AI risk, and agent evaluation. Opened candidate public video URLs to check source-level metrics. The pages did not expose usable view or baseline counts to the research tool; indexed snippets alone are not capture-grade evidence.",
+  "qualification_rule": "Each lead needs three current attributable public comparison URLs with capture digests, view counts, comparable baseline counts, and at least one 2x ratio. All comparison evidence must be fresh within seven days.",
+  "metric_observations": [
+    {
+      "source_id": "public-url:10d48f0f67a0c4df36f4529b3b6ff311967c9e8f2f03170f42e1f839c8c8d786",
+      "url": "https://www.youtube.com/watch?v=HDqzJJhZsxw",
+      "publisher": "Google Cloud Tech",
+      "title": "How to add persistent memory to your AI agent",
+      "topic_key": "agent_memory",
+      "indexed_view_count": 41704,
+      "indexed_crawl_age": "about two days in search result; direct page index reported five months, so freshness cannot be established",
+      "direct_metric_capture": "unavailable",
+      "baseline_views": null,
+      "capture_sha256": null,
+      "qualification": "excluded_indexed_count_not_source_captured_and_no_baseline",
+      "retrieved_at": "2026-12-10T22:54:41Z"
+    },
+    {
+      "source_id": "public-url:8a460ab6e518c9a150a08cb3d3a7cacf9b239ce4ffdf92e19026af4da8ccfb07",
+      "url": "https://www.youtube.com/watch?v=nb4rqOisSoU",
+      "publisher": "Google Cloud Tech",
+      "title": "What is the human-in-the-loop pattern?",
+      "topic_key": "human_review",
+      "indexed_view_count": null,
+      "indexed_crawl_age": "about three days at retrieval; exact crawl time not supplied",
+      "direct_metric_capture": "unavailable",
+      "baseline_views": null,
+      "capture_sha256": null,
+      "qualification": "excluded_no_view_count_or_baseline",
+      "retrieved_at": "2026-12-10T22:54:41Z"
+    },
+    {
+      "source_id": "public-url:cc0ae65227a13fd6ac9eabc8b2dd4ae24395b689b1f3b4cb2ad1c1202346169e",
+      "url": "https://www.youtube.com/watch?v=20W-tHXcsb4",
+      "publisher": "Google Cloud Tech",
+      "title": "Stop guessing and start testing your AI agents with ADK",
+      "topic_key": "agent_evaluation",
+      "indexed_view_count": 6361,
+      "indexed_crawl_age": "about two weeks at retrieval",
+      "direct_metric_capture": "unavailable",
+      "baseline_views": null,
+      "capture_sha256": null,
+      "qualification": "excluded_stale_indexed_count_not_source_captured_and_no_baseline",
+      "retrieved_at": "2026-12-10T22:54:41Z"
+    },
+    {
+      "source_id": "public-url:ccc6be6611e461f950a9a0dc178a6843e6522ce3164d371969d62a1e592418d4",
+      "url": "https://www.youtube.com/watch?v=vuBvf7ZRKTA",
+      "publisher": "Google Cloud Tech",
+      "title": "How to evaluate agents in practice",
+      "topic_key": "agent_evaluation",
+      "indexed_view_count": 57145,
+      "indexed_crawl_age": "about one month at retrieval",
+      "direct_metric_capture": "unavailable",
+      "baseline_views": null,
+      "capture_sha256": null,
+      "qualification": "excluded_stale_indexed_count_not_source_captured_and_no_baseline",
+      "retrieved_at": "2026-12-10T22:54:41Z"
+    }
+  ],
+  "leads": [
+    {
+      "receipt_id": "social-comparison-attempt:portfolio-agent-operations:2026-12-10",
+      "lead_id": "portfolio:agent-operations-control-plane",
+      "first_party_receipt_id": "coverage:f3c15e47d4bb3cda04a021f3dec337db",
+      "topic_match": "Human review and guardrails match the approved agent-operations source projection.",
+      "observed_source_ids": [
+        "public-url:8a460ab6e518c9a150a08cb3d3a7cacf9b239ce4ffdf92e19026af4da8ccfb07"
+      ],
+      "comparison_cohort": {
+        "required": 3,
+        "qualified": 0
+      },
+      "blocker": "One topic-specific official video was found, but its public index omitted a view count, the source page did not expose one, and no same-channel comparable baseline or two additional fresh sources were captured.",
+      "next_research_action": "Obtain a first-party or licensed public analytics export for at least three current human-review videos from a comparable channel and format, including age-normalized baseline views, canonical URLs, capture digests, and exact observation times.",
+      "originality_boundary": "Use public guidance as context only; do not copy wording or claim Portfolio deployment outcomes from it.",
+      "outcome": "blocked_no_qualified_comparison_cohort"
+    },
+    {
+      "receipt_id": "social-comparison-attempt:portfolio-memory-calendar:2026-12-10",
+      "lead_id": "portfolio:memory-calendar-and-evidence-plane",
+      "first_party_receipt_id": "coverage:12167bf629f29cfadf8b267d426b6edd",
+      "topic_match": "Persistent agent memory matches the approved memory and calendar source projection; the video does not establish Portfolio's implementation.",
+      "observed_source_ids": [
+        "public-url:10d48f0f67a0c4df36f4529b3b6ff311967c9e8f2f03170f42e1f839c8c8d786"
+      ],
+      "comparison_cohort": {
+        "required": 3,
+        "qualified": 0
+      },
+      "blocker": "One official topic-specific video had an indexed view count, but search and page indexes disagreed on crawl age. No source-level metric capture, age-normalized channel baseline, or two additional fresh comparable sources were available.",
+      "next_research_action": "Capture three first-party public agent-memory sources with exact observation times, source-level metrics and digests, then calculate a same-channel and comparable-age baseline before claiming an outlier.",
+      "originality_boundary": "Do not copy SDK examples, infer Portfolio uses the video provider's storage product, or reuse private conversations.",
+      "outcome": "blocked_no_qualified_comparison_cohort"
+    },
+    {
+      "receipt_id": "social-comparison-attempt:jev-provider-gates:2026-12-10",
+      "lead_id": "docs/jev-shadow/README.md",
+      "first_party_receipt_id": "coverage:5d8aa86e394b66c224529d161f1dc509",
+      "topic_match": "Third-party AI provider risk and approval gates match the approved Jev capability-packet summary.",
+      "observed_source_ids": [],
+      "comparison_cohort": {
+        "required": 3,
+        "qualified": 0
+      },
+      "blocker": "Official risk guidance supplied context, but no topic-specific first-party public comparison cohort with view counts and baselines was found in the bounded search.",
+      "next_research_action": "Identify an attributable official channel or public dataset that covers third-party AI provider approval gates; capture three topic-matched items with fresh metrics and a comparable baseline.",
+      "originality_boundary": "Do not imply public guidance endorses Jev or that any Jev provider is live or production eligible.",
+      "outcome": "blocked_no_qualified_comparison_cohort"
+    },
+    {
+      "receipt_id": "social-comparison-attempt:jev-evaluation-harness:2026-12-10",
+      "lead_id": "lib/engagement-shadow/benchmark.ts",
+      "first_party_receipt_id": "coverage:c81e41a9a5a88c0accb2025cd5a4b0a0",
+      "topic_match": "Agent evaluation matches the approved Jev-shaped benchmark harness summary; the public videos do not verify Jev results.",
+      "observed_source_ids": [
+        "public-url:cc0ae65227a13fd6ac9eabc8b2dd4ae24395b689b1f3b4cb2ad1c1202346169e",
+        "public-url:ccc6be6611e461f950a9a0dc178a6843e6522ce3164d371969d62a1e592418d4"
+      ],
+      "comparison_cohort": {
+        "required": 3,
+        "qualified": 0
+      },
+      "blocker": "Two official topic-specific videos had indexed view counts, but both index crawls were older than seven days, source-level metrics were unavailable, their publication ages differ, and neither has a valid baseline or a third comparable.",
+      "next_research_action": "Refresh three official evaluation-video captures with exact times and digests, then calculate a same-channel, comparable-age baseline before evaluating any 2x claim.",
+      "originality_boundary": "Do not copy public scoring examples or imply the local harness has live provider or production validation.",
+      "outcome": "blocked_no_qualified_comparison_cohort"
+    }
+  ],
+  "candidate_ready": false,
+  "backlog_rows_created_or_updated": 0,
+  "calendar_rows_created_or_updated": 0,
+  "side_effects_performed": []
+}
