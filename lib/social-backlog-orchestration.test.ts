@@ -20,6 +20,21 @@ const research = (key = 'source-review') => ({
   ],
   outlier_method: 'Comparable public posts by audience and date', receipt_id: `research:${key}`,
 })
+const accomplishment = () => ({
+  receipt_id: 'accomplishment:synthetic:one', repository_path: '/synthetic/project',
+  merged_pr_url: 'https://github.com/example/project/pull/12', merge_commit_sha: 'e'.repeat(40),
+  merged_at: '2026-12-09T12:00:00.000Z', artifact_ref: '/synthetic/project/walkthrough.mp4',
+  artifact_sha256: 'f'.repeat(64), approved_by: 'owner', approved_at: NOW,
+  public_safe: true as const, raw_content_included: false as const,
+})
+const accomplishmentActivity = (overrides: Partial<SocialDiscoveryActivity> = {}): SocialDiscoveryActivity => {
+  const receipt = accomplishment()
+  return activity({
+    source: 'github_pr', source_id: 'github:example/project:pull/12', claim_type: 'first_party_accomplishment',
+    proof: [{ kind: 'pull_request', ref: receipt.merged_pr_url }, { kind: 'commit', ref: receipt.merge_commit_sha }, { kind: 'video', ref: receipt.artifact_ref, sha256: receipt.artifact_sha256 }],
+    accomplishment_receipt: receipt, ...overrides,
+  })
+}
 const input = (overrides: Partial<SocialBacklogInput> = {}): SocialBacklogInput => ({
   now: NOW, activities: [activity()], research: [research()], existing_backlog: [], existing_calendar: [],
   existing_snapshot_at: NOW, claude_export_status: 'absent', ...overrides,
@@ -53,6 +68,32 @@ describe('social backlog dry-run orchestration', () => {
     expect(planSocialBacklog(input({ research: [{ ...research(), capture_sha256: '' }] })).candidates).toHaveLength(0)
   })
 
+  it('qualifies an approved first-party accomplishment without an outlier cohort', () => {
+    const result = planSocialBacklog(input({ activities: [accomplishmentActivity()], research: [] }))
+    expect(result.candidates).toHaveLength(1)
+    expect(result.candidates[0]).toMatchObject({ claim_type: 'first_party_accomplishment', accomplishment_receipt_id: 'accomplishment:synthetic:one' })
+    expect(result.candidates[0].research).toBeUndefined()
+    expect(result.proposed_backlog_rows[0].metadata).toMatchObject({ source_policy: 'approved_first_party_accomplishment' })
+    expect(result.proposed_calendar_rows[0].metadata).toMatchObject({ accomplishment_receipt_id: 'accomplishment:synthetic:one' })
+  })
+
+  it('keeps accomplishment proof, approval, privacy, and duplicates fail-closed', () => {
+    const item = accomplishmentActivity()
+    expect(planSocialBacklog(input({ activities: [accomplishmentActivity({ accomplishment_receipt: undefined })], research: [] })).candidates).toHaveLength(0)
+    expect(planSocialBacklog(input({ activities: [accomplishmentActivity({ accomplishment_receipt: { ...accomplishment(), artifact_sha256: 'a'.repeat(64) } })], research: [] })).candidates).toHaveLength(0)
+    expect(planSocialBacklog(input({ activities: [accomplishmentActivity({ privacy_approved_by: '' })], research: [] })).candidates).toHaveLength(0)
+    expect(planSocialBacklog(input({ activities: [accomplishmentActivity({ privacy: 'private' })], research: [] })).candidates).toHaveLength(0)
+    const candidate = planSocialBacklog(input({ activities: [item], research: [] })).candidates[0]
+    expect(planSocialBacklog(input({ activities: [item], research: [], existing_backlog: [{ candidate_key: candidate.candidate_key }] })).candidates).toHaveLength(0)
+  })
+
+  it('still requires public outlier research for comparative claims', () => {
+    const comparative = accomplishmentActivity({ claim_type: 'comparative' })
+    const result = planSocialBacklog(input({ activities: [comparative], research: [] }))
+    expect(result.candidates).toHaveLength(0)
+    expect(result.blockers).toEqual(expect.arrayContaining([expect.objectContaining({ source_id: comparative.source_id, reason: 'Public research receipt is missing.' })]))
+  })
+
   it('filters private and unapproved summaries and contact details', () => {
     expect(planSocialBacklog(input({ activities: [activity({ privacy: 'private' })] })).candidates).toHaveLength(0)
     expect(planSocialBacklog(input({ activities: [activity({ privacy_approved_by: '' })] })).candidates).toHaveLength(0)
@@ -77,6 +118,8 @@ describe('social backlog dry-run orchestration', () => {
 
   it('is idempotent and requires a fresh snapshot', () => {
     expect(planSocialBacklog(input())).toEqual(planSocialBacklog(input()))
+    const accomplishmentInput = input({ activities: [accomplishmentActivity()], research: [] })
+    expect(planSocialBacklog(accomplishmentInput)).toEqual(planSocialBacklog(accomplishmentInput))
     expect(() => planSocialBacklog(input({ existing_snapshot_at: '2026-12-08T00:00:00.000Z' }))).toThrow('Current existing backlog and calendar snapshot required')
   })
 
@@ -89,6 +132,11 @@ describe('social backlog dry-run orchestration', () => {
       expect(Object.values(result.policy.side_effects).every((value) => value === false)).toBe(true)
       expect(result.proposed_backlog_rows[0]).toMatchObject({ status: 'available', metadata: { review_required: true } })
       expect(result.proposed_calendar_rows[0]).toMatchObject({ authorization_status: 'pending', autonomy_eligible: false })
+      const accomplishmentResult = planSocialBacklog(input({ activities: [accomplishmentActivity()], research: [] }))
+      expect(accomplishmentResult.candidates).toHaveLength(1)
+      expect(accomplishmentResult.proposed_calendar_rows[0]).toMatchObject({ authorization_status: 'pending', autonomy_eligible: false })
+      expect(accomplishmentResult.side_effects_performed).toEqual([])
+      expect(fetchSpy).not.toHaveBeenCalled()
     } finally { fetchSpy.mockRestore() }
   })
 })

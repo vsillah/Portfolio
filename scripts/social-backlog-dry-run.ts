@@ -10,6 +10,7 @@ import type { SocialTopicSourceProjection } from '../lib/social-topic-source-rec
 type Config = Omit<SocialBacklogInput, 'activities' | 'now' | 'claude_export_status'> & {
   snapshot_source: 'supabase_read_only' | 'verified_export'
   claude_export?: { approved_by: string; activities: SocialDiscoveryActivity[] }
+  approved_first_party_accomplishments?: SocialDiscoveryActivity[]
 }
 type ThreadMetadata = { id: string; cwd: string; git_sha: string | null }
 type GitScanCounts = { metadata_only_roots: number; repositories_without_origin_main: number; repositories_scanned: number }
@@ -131,16 +132,35 @@ export function discoverApprovedRepositoryReceipts(projections: SocialTopicSourc
   return discovered
 }
 
+/** An approved accomplishment must still bind a local merged commit and the exact artifact bytes. */
+export function verifyApprovedFirstPartyAccomplishments(activities: SocialDiscoveryActivity[]): SocialDiscoveryActivity[] {
+  return activities.map((activity) => {
+    const receipt = activity.accomplishment_receipt
+    if (activity.claim_type !== 'first_party_accomplishment' || !receipt || activity.source !== 'github_pr') throw new Error('Approved accomplishment source or receipt is incomplete')
+    const root = realpathSync(receipt.repository_path)
+    if (realpathSync(command('git', ['rev-parse', '--show-toplevel'], root)) !== root) throw new Error('Accomplishment repository root does not match')
+    const origin = command('git', ['remote', 'get-url', 'origin'], root).replace(/^git@github\.com:/, 'https://github.com/').replace(/\.git$/, '').replace(/\/$/, '')
+    if (!receipt.merged_pr_url.startsWith(`${origin}/pull/`)) throw new Error('Accomplishment PR does not match repository origin')
+    try { command('git', ['merge-base', '--is-ancestor', receipt.merge_commit_sha, 'origin/main'], root) }
+    catch { throw new Error('Accomplishment commit is not on origin/main') }
+    const artifact = realpathSync(resolve(root, receipt.artifact_ref))
+    if (!artifact.startsWith(`${root}/`)) throw new Error('Accomplishment artifact is outside repository worktree')
+    if (createHash('sha256').update(readFileSync(artifact)).digest('hex') !== receipt.artifact_sha256) throw new Error('Accomplishment artifact digest drifted')
+    return activity
+  })
+}
+
 export function runLocalDryRun(config: Config, now: string, threads: ThreadMetadata[], codexRoots: string[], portfolioRoot: string, projections: SocialTopicSourceProjection[]) {
   if (!['supabase_read_only', 'verified_export'].includes(config.snapshot_source)) throw new Error('Verified read-only backlog and calendar snapshot required')
   const gitScan: GitScanCounts = { metadata_only_roots: 0, repositories_without_origin_main: 0, repositories_scanned: 0 }
   const markedCommits = discoverMarkedGitArtifacts(codexRoots, threads, now, gitScan)
   const approvedReceipts = discoverApprovedRepositoryReceipts(projections, portfolioRoot)
+  const approvedAccomplishments = verifyApprovedFirstPartyAccomplishments(config.approved_first_party_accomplishments || [])
   const claude = config.claude_export?.approved_by?.trim()
     ? config.claude_export.activities.filter((item) => item.source === 'claude_structured_export' && item.claude_export_approved)
     : []
   const receipt = planSocialBacklog({
-    ...config, now, activities: [...markedCommits, ...approvedReceipts, ...claude],
+    ...config, now, activities: [...markedCommits, ...approvedReceipts, ...approvedAccomplishments, ...claude],
     claude_export_status: claude.length ? 'approved_structured' : 'absent',
   })
   if (!markedCommits.length) receipt.blockers.push({ source_id: 'marked_git_artifacts', reason: 'No recent first-party Git commit carries an explicit public-safe or shareable marker.', owner_action: 'Use artifact-level safe/shareable receipts on future eligible work; do not infer eligibility from project or task presence.' })
@@ -151,6 +171,7 @@ export function runLocalDryRun(config: Config, now: string, threads: ThreadMetad
     git_scan: gitScan,
     marked_git_artifacts_seen: markedCommits.length,
     approved_repository_receipts_seen: approvedReceipts.length,
+    approved_first_party_accomplishments_seen: approvedAccomplishments.length,
     claude_structured_exports_seen: claude.length,
   }
 }

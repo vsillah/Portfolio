@@ -39,6 +39,7 @@
       "claim_boundaries": [
         "A synthetic implementation example; no live customer or outcome claim."
       ],
+      "claim_type": "comparative",
       "research_receipt_id": "synthetic:public-research:1",
       "research": {
         "topic_key": "source-review-workflow",
@@ -161,7 +162,7 @@
     {
       "source_id": "buffer_gap",
       "reason": "5 evidence-ready review slot(s) still lack qualified candidates.",
-      "owner_action": "Collect approved first-party proof and fresh public comparison receipts for more distinct topics."
+      "owner_action": "Collect approved first-party accomplishment receipts or fresh public comparison receipts for more distinct topics."
     }
   ],
   "actions": [

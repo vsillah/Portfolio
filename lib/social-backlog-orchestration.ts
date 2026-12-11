@@ -25,13 +25,29 @@ export type SocialDiscoveryActivity = {
   observed_at: string
   thread_id?: string
   commit_sha?: string
-  proof: Array<{ kind: 'commit' | 'pull_request' | 'document' | 'screenshot' | 'release'; ref: string; sha256?: string }>
+  proof: Array<{ kind: 'commit' | 'pull_request' | 'document' | 'screenshot' | 'release' | 'video'; ref: string; sha256?: string }>
   privacy: 'public_safe' | 'client_safe_summary' | 'private' | 'unreviewed'
   privacy_approved_by?: string
   claim_boundaries: string[]
   topic_key: string
   channel: SocialContentCalendarChannel
   claude_export_approved?: boolean
+  claim_type?: 'first_party_accomplishment' | 'comparative'
+  accomplishment_receipt?: FirstPartyAccomplishmentReceipt
+}
+
+export type FirstPartyAccomplishmentReceipt = {
+  receipt_id: string
+  repository_path: string
+  merged_pr_url: string
+  merge_commit_sha: string
+  merged_at: string
+  artifact_ref: string
+  artifact_sha256: string
+  approved_by: string
+  approved_at: string
+  public_safe: true
+  raw_content_included: false
 }
 
 export type PublicResearchReceipt = {
@@ -83,8 +99,11 @@ export type SocialBacklogCandidate = {
   proof: SocialDiscoveryActivity['proof']
   privacy: 'public_safe'
   claim_boundaries: string[]
-  research_receipt_id: string
-  research: PublicResearchReceipt
+  claim_type: 'first_party_accomplishment' | 'comparative'
+  research_receipt_id?: string
+  research?: PublicResearchReceipt
+  accomplishment_receipt_id?: string
+  accomplishment_receipt?: FirstPartyAccomplishmentReceipt
   preparation_due_at: string
   suggested_for: string
   destination: 'social_topic_backlog_and_calendar_review'
@@ -119,6 +138,24 @@ function researchBlocker(receipt: PublicResearchReceipt | undefined, nowMs: numb
   if (!Number.isFinite(observed) || !Number.isFinite(expires) || observed > nowMs || expires <= nowMs || expires <= observed || expires - observed > SOCIAL_BACKLOG_POLICY.research_max_age_days * DAY) return 'Public research receipt is stale or has an invalid expiry.'
   const comparisons = receipt.comparisons
   if (!receipt.outlier_method.trim() || comparisons.length < 3 || new Set(comparisons.map((item) => canonical(item.source_url))).size !== comparisons.length || comparisons.some((item) => !canonical(item.source_url) || !/^[a-f0-9]{64}$/i.test(item.capture_sha256) || !Number.isFinite(item.views) || !Number.isFinite(item.baseline_views) || item.views < 0 || item.baseline_views <= 0) || !comparisons.some((item) => item.views / item.baseline_views >= 2)) return 'Attributable public outlier comparison is incomplete or unqualified.'
+  return null
+}
+
+function accomplishmentBlocker(activity: SocialDiscoveryActivity, nowMs: number) {
+  const receipt = activity.accomplishment_receipt
+  if (!receipt) return 'Approved first-party accomplishment receipt is missing.'
+  const mergedAt = Date.parse(receipt.merged_at)
+  const approvedAt = Date.parse(receipt.approved_at)
+  if (activity.source !== 'github_pr' && activity.source !== 'git_commit') return 'First-party accomplishment source is not a merged implementation PR or commit.'
+  if (!receipt.receipt_id.trim() || !receipt.repository_path.trim() || !/^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+$/.test(receipt.merged_pr_url)
+    || !/^[a-f0-9]{40}$/i.test(receipt.merge_commit_sha) || !receipt.artifact_ref.trim()
+    || !/^[a-f0-9]{64}$/i.test(receipt.artifact_sha256)
+    || !Number.isFinite(mergedAt) || mergedAt > nowMs || !Number.isFinite(approvedAt) || approvedAt > nowMs || approvedAt < mergedAt
+    || receipt.public_safe !== true || receipt.raw_content_included !== false
+    || !receipt.approved_by.trim() || receipt.approved_by !== activity.privacy_approved_by
+    || !activity.proof.some((proof) => proof.kind === 'pull_request' && proof.ref === receipt.merged_pr_url)
+    || !activity.proof.some((proof) => proof.kind === 'commit' && proof.ref === receipt.merge_commit_sha)
+    || !activity.proof.some((proof) => proof.ref === receipt.artifact_ref && proof.sha256 === receipt.artifact_sha256)) return 'First-party accomplishment receipt lacks matching merged proof, artifact digest, or public-safe approval.'
   return null
 }
 
@@ -167,9 +204,16 @@ export function planSocialBacklog(input: SocialBacklogInput) {
     const candidateKey = `topic-${sha(`${activity.project}:${key}`).slice(0, 40)}`
     const titleKey = topic(activity.title)
     if (existingKeys.has(key) || existingKeys.has(candidateKey) || seen.has(key) || existingTitles.has(sha(titleKey)) || seenTitles.has(titleKey)) { reject('Topic already exists in the backlog, calendar or this run.', 'Review the existing Social Content record instead of adding another.'); continue }
-    const receipt = input.research.find((item) => topic(item.topic_key) === key)
-    const researchError = researchBlocker(receipt, nowMs)
-    if (researchError) { reject(researchError, 'Record fresh public sources, attribution and at least three comparable outlier URLs.'); continue }
+    const claimType = activity.claim_type || 'comparative'
+    if (claimType !== 'first_party_accomplishment' && claimType !== 'comparative') { reject('Claim type is not supported.', 'Use an explicit first-party accomplishment or comparative claim type.'); continue }
+    if (claimType === 'first_party_accomplishment') {
+      const accomplishmentError = accomplishmentBlocker(activity, nowMs)
+      if (accomplishmentError) { reject(accomplishmentError, 'Record a verified merged PR, matching first-party artifact digest, and explicit public-safe approval.'); continue }
+    } else {
+      const receipt = input.research.find((item) => topic(item.topic_key) === key)
+      const researchError = researchBlocker(receipt, nowMs)
+      if (researchError) { reject(researchError, 'Record fresh public sources, attribution and at least three comparable outlier URLs.'); continue }
+    }
     if (candidates.length >= needed) { reject('Two-week evidence-ready buffer is already filled.', 'Recheck after the next calendar slot is consumed.'); continue }
     let slot: Date | null = null
     for (let days = SOCIAL_BACKLOG_POLICY.preparation_lead_days; days < SOCIAL_BACKLOG_POLICY.preparation_lead_days + 14; days++) {
@@ -187,6 +231,7 @@ export function planSocialBacklog(input: SocialBacklogInput) {
     addWeek(scheduled)
     seen.add(key)
     seenTitles.add(titleKey)
+    const receipt = input.research.find((item) => topic(item.topic_key) === key)
     candidates.push({
       candidate_key: candidateKey,
       topic_key: key,
@@ -196,8 +241,10 @@ export function planSocialBacklog(input: SocialBacklogInput) {
       proof: activity.proof,
       privacy: 'public_safe',
       claim_boundaries: activity.claim_boundaries,
-      research_receipt_id: receipt!.receipt_id,
-      research: receipt!,
+      claim_type: claimType,
+      ...(claimType === 'first_party_accomplishment'
+        ? { accomplishment_receipt_id: activity.accomplishment_receipt!.receipt_id, accomplishment_receipt: activity.accomplishment_receipt! }
+        : { research_receipt_id: receipt!.receipt_id, research: receipt! }),
       preparation_due_at: new Date(slot.getTime() - SOCIAL_BACKLOG_POLICY.preparation_lead_days * DAY).toISOString(),
       suggested_for: scheduled,
       destination: 'social_topic_backlog_and_calendar_review',
@@ -205,7 +252,7 @@ export function planSocialBacklog(input: SocialBacklogInput) {
     })
   }
 
-  if (candidates.length < needed) blockers.push({ source_id: 'buffer_gap', reason: `${needed - candidates.length} evidence-ready review slot(s) still lack qualified candidates.`, owner_action: 'Collect approved first-party proof and fresh public comparison receipts for more distinct topics.' })
+  if (candidates.length < needed) blockers.push({ source_id: 'buffer_gap', reason: `${needed - candidates.length} evidence-ready review slot(s) still lack qualified candidates.`, owner_action: 'Collect approved first-party accomplishment receipts or fresh public comparison receipts for more distinct topics.' })
 
   const proposedBacklogRows = candidates.map((candidate) => ({
     candidate_key: candidate.candidate_key,
@@ -216,9 +263,9 @@ export function planSocialBacklog(input: SocialBacklogInput) {
     claim_boundaries: candidate.claim_boundaries,
     status: 'available' as const,
     metadata: {
-      source_policy: 'approved_first_party_proof_and_public_research',
+      source_policy: candidate.claim_type === 'first_party_accomplishment' ? 'approved_first_party_accomplishment' : 'approved_first_party_proof_and_public_research',
       proof: candidate.proof,
-      public_research: candidate.research,
+      ...(candidate.claim_type === 'first_party_accomplishment' ? { accomplishment_receipt: candidate.accomplishment_receipt } : { public_research: candidate.research }),
       preparation_due_at: candidate.preparation_due_at,
       review_required: true,
     },
@@ -234,7 +281,7 @@ export function planSocialBacklog(input: SocialBacklogInput) {
     metadata: {
       source: 'social_backlog_orchestration_dry_run_v1',
       candidate_key: candidate.candidate_key,
-      research_receipt_id: candidate.research_receipt_id,
+      ...(candidate.claim_type === 'first_party_accomplishment' ? { accomplishment_receipt_id: candidate.accomplishment_receipt_id } : { research_receipt_id: candidate.research_receipt_id }),
       preparation_due_at: candidate.preparation_due_at,
       review_required: true,
     },

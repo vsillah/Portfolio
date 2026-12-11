@@ -1,10 +1,12 @@
 import { execFileSync } from 'child_process'
+import { createHash } from 'crypto'
 import { mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { buildApprovedSourceProjection } from '../lib/social-topic-source-receipts'
-import { discoverApprovedRepositoryReceipts, discoverMarkedGitArtifacts } from './social-backlog-dry-run'
+import type { SocialDiscoveryActivity } from '../lib/social-backlog-orchestration'
+import { discoverApprovedRepositoryReceipts, discoverMarkedGitArtifacts, verifyApprovedFirstPartyAccomplishments } from './social-backlog-dry-run'
 
 const roots: string[] = []
 afterEach(() => roots.splice(0).forEach((root) => rmSync(root, { recursive: true, force: true })))
@@ -48,5 +50,37 @@ describe('local Social Content discovery', () => {
     })
     expect(discoverApprovedRepositoryReceipts([receipt], root)).toEqual([expect.objectContaining({ source_id: receipt.receipt_id, privacy: 'public_safe', proof: [expect.objectContaining({ sha256: expect.stringMatching(/^[a-f0-9]{64}$/) })] })])
     expect(discoverApprovedRepositoryReceipts([{ ...receipt, privacy_classification: 'client_safe_summary' }], root)).toEqual([])
+  })
+
+  it('verifies an approved accomplishment against merged local history and exact artifact bytes', () => {
+    const root = mkdtempSync(join(tmpdir(), 'social-accomplishment-'))
+    roots.push(root)
+    git(root, 'init', '-q')
+    git(root, 'remote', 'add', 'origin', 'https://github.com/example/project.git')
+    writeFileSync(join(root, 'proof.md'), '# Synthetic merged proof\n')
+    git(root, 'add', 'proof.md')
+    commit(root, 'feat: add synthetic proof')
+    const sha = git(root, 'rev-parse', 'HEAD')
+    git(root, 'update-ref', 'refs/remotes/origin/main', sha)
+    const artifact = join(root, 'walkthrough.mp4')
+    writeFileSync(artifact, 'synthetic media bytes')
+    const digest = createHash('sha256').update('synthetic media bytes').digest('hex')
+    const item: SocialDiscoveryActivity = {
+      source: 'github_pr', source_id: 'github:example/project:pull/12', project: 'Synthetic', title: 'Synthetic accomplishment',
+      observed_at: '2026-12-09T12:00:00Z', topic_key: 'synthetic-accomplishment', channel: 'linkedin',
+      proof: [{ kind: 'pull_request', ref: 'https://github.com/example/project/pull/12' }, { kind: 'commit', ref: sha }, { kind: 'video', ref: artifact, sha256: digest }],
+      privacy: 'public_safe', privacy_approved_by: 'owner', claim_boundaries: ['Synthetic proof only.'], claim_type: 'first_party_accomplishment',
+      accomplishment_receipt: { receipt_id: 'synthetic:one', repository_path: root, merged_pr_url: 'https://github.com/example/project/pull/12', merge_commit_sha: sha, merged_at: '2026-12-09T12:00:00Z', artifact_ref: artifact, artifact_sha256: digest, approved_by: 'owner', approved_at: '2026-12-10T12:00:00Z', public_safe: true, raw_content_included: false },
+    }
+    expect(verifyApprovedFirstPartyAccomplishments([item])).toEqual([item])
+    writeFileSync(artifact, 'drifted media bytes')
+    expect(() => verifyApprovedFirstPartyAccomplishments([item])).toThrow('Accomplishment artifact digest drifted')
+    writeFileSync(artifact, 'synthetic media bytes')
+    writeFileSync(join(root, 'proof.md'), '# New unmerged proof\n')
+    git(root, 'add', 'proof.md')
+    commit(root, 'feat: stage unmerged proof')
+    const unmerged = git(root, 'rev-parse', 'HEAD')
+    const unmergedItem = { ...item, accomplishment_receipt: { ...item.accomplishment_receipt!, merge_commit_sha: unmerged } }
+    expect(() => verifyApprovedFirstPartyAccomplishments([unmergedItem])).toThrow('Accomplishment commit is not on origin/main')
   })
 })
