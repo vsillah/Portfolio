@@ -1,0 +1,99 @@
+{
+  "version": "social_first_party_accomplishment_source_v1",
+  "created_at": "2026-12-11T01:33:38Z",
+  "approval_scope": "Existing approved repository projection permits a public-safe summary of this exact implementation path for internal Social Content dry-run review. This is not copy, publication, deployment, or external execution approval.",
+  "source_verification": {
+    "repository_origin": "https://github.com/vsillah/Portfolio",
+    "repository_visibility": "public",
+    "repository_root": ".",
+    "source_id": "github:vsillah/Portfolio:pull/995",
+    "merged_pr": "https://github.com/vsillah/Portfolio/pull/995",
+    "merge_commit_sha": "bada9bf1902e397d484e2aa1c9e1b949ccc09d62",
+    "merged_at": "2026-09-30T17:49:44Z",
+    "current_main_commit_sha": "eb0fadc031a96028a761713c55cf824d630f889f",
+    "main_parity": {
+      "status": "sha256_identical_at_merge_and_current_main",
+      "artifact_ref": "lib/engagement-shadow/benchmark.ts",
+      "artifact_sha256_at_merge": "6309afd259b09b101eb2a1939fe2b76ca2dcfa2848a8312f3ebd604838c022c9",
+      "artifact_sha256_at_main": "6309afd259b09b101eb2a1939fe2b76ca2dcfa2848a8312f3ebd604838c022c9",
+      "main_blob_sha1": "10307b021fb0b617555af1eeaab1c94441a0fd8a",
+      "verified_at": "2026-12-11T01:33:38Z"
+    },
+    "approved_projection_source_id": "lib/engagement-shadow/benchmark.ts",
+    "approved_projection_receipt_id": "coverage:c81e41a9a5a88c0accb2025cd5a4b0a0",
+    "supporting_document": {
+      "artifact_ref": "docs/jev-shadow/README.md",
+      "sha256_at_merge_and_main": "973081d19232fbefabcbc00a473fa7e80bc4b0c13160e08ede131ff99692d8bd",
+      "main_blob_sha1": "afe512ed65ae8354848b97c441b40ccff4a7ccff",
+      "approved_projection_source_id": "docs/jev-shadow/README.md",
+      "approved_projection_receipt_id": "coverage:5d8aa86e394b66c224529d161f1dc509",
+      "same_pr_one_candidate": true
+    }
+  },
+  "activity": {
+    "source": "github_pr",
+    "source_id": "github:vsillah/Portfolio:pull/995",
+    "project": "Jev",
+    "title": "Portfolio added a mock-only Jev evaluation harness",
+    "observed_at": "2026-09-30T17:49:44Z",
+    "topic_key": "jev-shadow-mock-evaluation-harness",
+    "channel": "linkedin",
+    "claim_type": "first_party_accomplishment",
+    "privacy": "public_safe",
+    "privacy_approved_by": "portfolio_repository_review",
+    "claim_boundaries": [
+      "Mock-only harness code is proven; no benchmark result, live provider call, production validation, customer outcome, or Jev release claim."
+    ],
+    "approval_projection_receipt_id": "coverage:c81e41a9a5a88c0accb2025cd5a4b0a0",
+    "proof": [
+      {
+        "kind": "pull_request",
+        "ref": "https://github.com/vsillah/Portfolio/pull/995"
+      },
+      {
+        "kind": "commit",
+        "ref": "bada9bf1902e397d484e2aa1c9e1b949ccc09d62"
+      },
+      {
+        "kind": "document",
+        "ref": "lib/engagement-shadow/benchmark.ts",
+        "sha256": "6309afd259b09b101eb2a1939fe2b76ca2dcfa2848a8312f3ebd604838c022c9"
+      }
+    ],
+    "accomplishment_receipt": {
+      "receipt_id": "recovery:portfolio:995:6309afd259b0",
+      "repository_path": ".",
+      "merged_pr_url": "https://github.com/vsillah/Portfolio/pull/995",
+      "merge_commit_sha": "bada9bf1902e397d484e2aa1c9e1b949ccc09d62",
+      "merged_at": "2026-09-30T17:49:44Z",
+      "artifact_ref": "lib/engagement-shadow/benchmark.ts",
+      "artifact_sha256": "6309afd259b09b101eb2a1939fe2b76ca2dcfa2848a8312f3ebd604838c022c9",
+      "approved_by": "portfolio_repository_review",
+      "approved_at": "2026-12-11T01:26:25.689Z",
+      "public_safe": true,
+      "raw_content_included": false
+    }
+  },
+  "duplicate_check": {
+    "snapshot_source": "supabase_read_only",
+    "snapshot_at": "2026-12-10T20:38:10.005799+00:00",
+    "snapshot_sha256": "8ffb01cecac59e9fca6a472b9fe1317763cf4d2c7156f4d9cfdbf891988d6fc0",
+    "backlog_rows_checked": 103,
+    "calendar_rows_checked": 92,
+    "candidate_key": "topic-3829ab6586fa7526edcf2aea8a336e468d0cbafe",
+    "exact_candidate_key_or_calendar_topic_matches": 0,
+    "status": "no_exact_match_in_snapshot",
+    "boundary": "Historical exact-key check only. Refresh the live backlog and calendar and perform semantic duplicate review before any persisted row.",
+    "exact_title_fingerprint_matches": 0
+  },
+  "no_live_action_boundary": {
+    "backlog_or_calendar_rows_created": false,
+    "social_provider_calls": false,
+    "uploads": false,
+    "external_scheduling": false,
+    "publication": false,
+    "notifications": false,
+    "production_configuration_changed": false
+  },
+  "side_effects_performed": []
+}
