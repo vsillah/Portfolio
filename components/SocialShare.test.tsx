@@ -48,7 +48,7 @@ describe('SocialShare', () => {
 
     expect(screen.getByRole('img', { name: 'Purchased item 1' })).toHaveAttribute('src', '/products/hoodie.png')
     await waitFor(() => expect(screen.getByLabelText('Your note')).toHaveValue(
-      'I just got Premium Full Zip Hoodie from AmaduTown, LLC, and I’m excited to put it to use. If you’ve been thinking about one too, this link saves $5.',
+      'I just got Premium Full Zip Hoodie from AmaduTown, LLC, and I’m excited to put it to use. If you’ve been thinking about one too, take a look.',
     ))
     expect(screen.getByRole('button', { name: 'Share with image' })).toBeInTheDocument()
   })

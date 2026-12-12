@@ -61,7 +61,7 @@ export default function SocialShare({
       ? productTitles.join(' and ')
       : productTitle ?? 'some great stuff'
   const programmeDiscount = programmeDiscountProp ?? programmeDiscountFromSettings
-  const defaultShareNote = `I just got ${merchandiseText} from AmaduTown, LLC, and I’m excited to put it to use. If you’ve been thinking about one too, this link saves ${programmeDiscount}.`
+  const defaultShareNote = `I just got ${merchandiseText} from AmaduTown, LLC, and I’m excited to put it to use. If you’ve been thinking about one too, take a look.`
   const imageUrls = useMemo(() => safeImageUrls(productImages), [productImages])
   const shareUrl = `${typeof window !== 'undefined' ? window.location.origin : ''}/store?ref=${orderId}`
   const draftKey = `${SHARE_DRAFT_PREFIX}${orderId}`
