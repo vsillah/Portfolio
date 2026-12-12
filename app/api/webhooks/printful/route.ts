@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase'
 import { notifyShipmentUpdate } from '@/lib/notifications'
 import { printful } from '@/lib/printful'
+import { normalizeTrackingUrl } from '@/lib/tracking'
 
 export const dynamic = 'force-dynamic'
 
@@ -47,10 +48,7 @@ export async function POST(request: NextRequest) {
       shipment.tracking_number != null && shipment.tracking_number !== ''
         ? String(shipment.tracking_number)
         : null
-    const trackingUrl =
-      shipment.tracking_url && String(shipment.tracking_url).trim()
-        ? String(shipment.tracking_url).trim()
-        : null
+    const trackingUrl = normalizeTrackingUrl(shipment.tracking_url)
 
     const { data: order, error: findError } = await supabaseAdmin
       .from('orders')
@@ -72,7 +70,7 @@ export async function POST(request: NextRequest) {
       fulfillment_status: 'shipped',
     }
     if (trackingNumber) update.tracking_number = trackingNumber
-    if (trackingUrl) update.tracking_url = trackingUrl
+    if (shipment.tracking_url !== undefined) update.tracking_url = trackingUrl
     if (shipment.ship_date) {
       const d = new Date(shipment.ship_date)
       if (!isNaN(d.getTime())) update.estimated_delivery = d.toISOString().slice(0, 10)

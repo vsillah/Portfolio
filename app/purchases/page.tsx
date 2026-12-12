@@ -14,6 +14,7 @@ import DownloadManager from '@/components/DownloadManager'
 import SocialShare from '@/components/SocialShare'
 import ReferralProgram from '@/components/ReferralProgram'
 import { AuditEmailPdfButton } from '@/components/audit/AuditEmailPdfButton'
+import { normalizeTrackingUrl } from '@/lib/tracking'
 // generateInvoicePDFBlob is dynamically imported on click to avoid bundling @react-pdf/renderer (~400KB) on page load
 
 const FULFILLMENT_LABELS: Record<string, string> = {
@@ -95,7 +96,7 @@ interface UserAuditSummary {
 }
 
 function PurchasesContent() {
-  const { user } = useAuth()
+  const { user, loading: authLoading } = useAuth()
   const router = useRouter()
   const searchParams = useSearchParams()
   const orderIdParam = searchParams.get('orderId')
@@ -105,15 +106,21 @@ function PurchasesContent() {
   const [loading, setLoading] = useState(true)
   const [pdfLoading, setPdfLoading] = useState(false)
   const [userAudit, setUserAudit] = useState<UserAuditSummary | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [guestEmail, setGuestEmail] = useState('')
 
   const fetchOrders = useCallback(async () => {
     if (!user) {
       setLoading(false)
       return
     }
+    setLoadError(null)
     try {
       const session = await getCurrentSession()
-      if (!session) return
+      if (!session) {
+        setLoadError('Your session expired. Please sign in again to view your purchases.')
+        return
+      }
       const [ordersResponse, auditResponse] = await Promise.all([
         fetch('/api/orders', {
           headers: { Authorization: `Bearer ${session.access_token}` },
@@ -129,6 +136,8 @@ function PurchasesContent() {
           const order = data.orders?.find((o: Order) => o.id === parseInt(orderIdParam!))
           if (order) setSelectedOrder(order)
         }
+      } else {
+        setLoadError('We could not load your purchases right now. Please try again.')
       }
       if (auditResponse.ok) {
         const auditData = await auditResponse.json()
@@ -149,30 +158,47 @@ function PurchasesContent() {
       }
     } catch (error) {
       console.error('Failed to fetch orders:', error)
+      setLoadError('We could not load your purchases right now. Please try again.')
     } finally {
       setLoading(false)
     }
   }, [user, orderIdParam])
 
-  const fetchOrder = useCallback(async (orderId: number) => {
+  const fetchOrder = useCallback(async (orderId: number, guestEmailOverride?: string) => {
+    setLoading(true)
+    setLoadError(null)
     try {
       const session = await getCurrentSession()
+      const headers: Record<string, string> = {}
+      if (!user && guestEmailOverride?.trim()) {
+        headers['x-guest-email'] = guestEmailOverride.trim()
+      } else if (session?.access_token) {
+        headers.Authorization = `Bearer ${session.access_token}`
+      } else {
+        setLoading(false)
+        return
+      }
       const response = await fetch(`/api/orders/${orderId}`, {
-        headers: {
-          ...(session && { Authorization: `Bearer ${session.access_token}` }),
-        },
+        headers,
       })
 
       if (response.ok) {
         const data = await response.json()
         setSelectedOrder(data.order)
+      } else {
+        setLoadError(
+          response.status === 403 || response.status === 404
+            ? 'We could not verify that order. Check the email used at checkout and try again.'
+            : 'We could not load that order right now. Please try again.',
+        )
       }
     } catch (error) {
       console.error('Failed to fetch order:', error)
+      setLoadError('We could not load that order right now. Please try again.')
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [user])
 
   const handleDownloadInvoicePDF = useCallback(async () => {
     if (!selectedOrder) return
@@ -198,12 +224,24 @@ function PurchasesContent() {
   }, [selectedOrder])
 
   useEffect(() => {
-    if (orderIdParam) {
+    if (authLoading) return
+    if (orderIdParam && user) {
       fetchOrder(parseInt(orderIdParam))
-    } else {
+    } else if (!orderIdParam) {
       fetchOrders()
+    } else {
+      setLoading(false)
     }
-  }, [orderIdParam, fetchOrders, fetchOrder])
+  }, [authLoading, user, orderIdParam, fetchOrders, fetchOrder])
+
+  if (authLoading) {
+    return (
+      <div className="min-h-screen bg-background text-foreground flex flex-col items-center justify-center pt-24 pb-12 px-4">
+        <Navigation />
+        <div className="text-muted-foreground">Loading your library...</div>
+      </div>
+    )
+  }
 
   if (!user && !orderIdParam) {
     return (
@@ -284,9 +322,9 @@ function PurchasesContent() {
                   </p>
                   {(selectedOrder.tracking_url || selectedOrder.tracking_number) && (
                     <p className="mt-2">
-                      {selectedOrder.tracking_url ? (
+                      {normalizeTrackingUrl(selectedOrder.tracking_url) ? (
                         <a
-                          href={selectedOrder.tracking_url}
+                          href={normalizeTrackingUrl(selectedOrder.tracking_url) ?? undefined}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="inline-flex items-center gap-1.5 text-sm font-medium text-radiant-gold hover:text-amber-400 transition-colors"
@@ -296,7 +334,9 @@ function PurchasesContent() {
                         </a>
                       ) : (
                         <span className="text-sm text-muted-foreground">
-                          Tracking: {selectedOrder.tracking_number}
+                          {selectedOrder.tracking_number
+                            ? `Tracking number: ${selectedOrder.tracking_number}. The carrier link is temporarily unavailable.`
+                            : 'Tracking details are temporarily unavailable.'}
                         </span>
                       )}
                     </p>
@@ -470,6 +510,43 @@ function PurchasesContent() {
             </Link>
           </div>
 
+          {orderIdParam && !user && (
+            <section className="mb-8 rounded-xl border border-radiant-gold/30 bg-silicon-slate/80 p-6" aria-labelledby="guest-order-heading">
+              <h2 id="guest-order-heading" className="text-xl font-bold mb-2">View a guest order</h2>
+              <p className="text-sm text-muted-foreground mb-4">
+                Enter the email address used at checkout to securely retrieve this order.
+              </p>
+              <form
+                className="flex flex-col sm:flex-row gap-3"
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  fetchOrder(parseInt(orderIdParam), guestEmail)
+                }}
+              >
+                <label className="sr-only" htmlFor="guest-order-email">Checkout email</label>
+                <input
+                  id="guest-order-email"
+                  type="email"
+                  value={guestEmail}
+                  onChange={(event) => setGuestEmail(event.target.value)}
+                  placeholder="you@example.com"
+                  autoComplete="email"
+                  required
+                  className="flex-1 rounded-lg border border-silicon-slate/80 bg-background px-4 py-3 text-foreground"
+                />
+                <button type="submit" className="px-6 py-3 bg-gradient-to-r btn-gold font-semibold rounded-lg">
+                  View order
+                </button>
+              </form>
+            </section>
+          )}
+
+          {loadError && (
+            <div role="alert" className="mb-8 rounded-xl border border-red-500/40 bg-red-950/20 p-4 text-sm text-red-200">
+              {loadError}
+            </div>
+          )}
+
           {userAudit && (
             <section
               id="audit"
@@ -516,7 +593,28 @@ function PurchasesContent() {
             </section>
           )}
 
-          {orders.length === 0 ? (
+          {loadError && orderIdParam ? (
+            <div className="text-center py-12">
+              <ShoppingBag className="mx-auto text-muted-foreground mb-4" size={64} />
+              <button
+                onClick={() => router.push('/purchases')}
+                className="px-6 py-3 bg-gradient-to-r btn-gold font-semibold rounded-lg"
+              >
+                Back to purchases
+              </button>
+            </div>
+          ) : loadError ? (
+            <div className="text-center py-12">
+              <ShoppingBag className="mx-auto text-muted-foreground mb-4" size={64} />
+              <p className="text-muted-foreground mb-6">Your purchases are unavailable until the connection is restored.</p>
+              <button
+                onClick={() => fetchOrders()}
+                className="px-6 py-3 bg-gradient-to-r btn-gold font-semibold rounded-lg"
+              >
+                Try again
+              </button>
+            </div>
+          ) : orders.length === 0 ? (
             <div className="text-center py-12">
               <ShoppingBag className="mx-auto text-muted-foreground mb-4" size={64} />
               <p className="text-muted-foreground mb-6">
