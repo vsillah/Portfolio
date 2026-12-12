@@ -13,7 +13,7 @@ describe('GET /api/qa/purchase-share', () => {
 
     expect(response.status).toBe(200)
     expect(body).toMatchObject({ fixture: PURCHASE_SHARE_QA_FIXTURE, externalExecution: false })
-    expect(body.order.order_items[0].products.image_url).toBe('/amadutown-logo-upscaled.png')
+    expect(body.order.order_items[0].products.image_url).toBe('/qa/purchase-share/synthetic-black-hoodie.svg')
     expect(body.order.guest_email).toMatch(/\.invalid$/)
   })
 

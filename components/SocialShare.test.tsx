@@ -75,7 +75,7 @@ describe('SocialShare', () => {
       <SocialShare
         orderId={990001}
         productTitles={['Synthetic AmaduTown Hoodie']}
-        productImages={['/amadutown-logo-upscaled.png']}
+        productImages={['/qa/purchase-share/synthetic-black-hoodie.svg']}
         returnPath="/purchases?orderId=990001&qa_fixture=purchase_share_v1"
       />,
     )
@@ -89,7 +89,7 @@ describe('SocialShare', () => {
     expect(JSON.parse(sessionStorage.getItem('amadutown:purchase-share:990001') || '{}')).toMatchObject({
       orderId: 990001,
       note: 'Synthetic review note.',
-      imageUrls: ['/amadutown-logo-upscaled.png'],
+      imageUrls: ['/qa/purchase-share/synthetic-black-hoodie.svg'],
     })
   })
 

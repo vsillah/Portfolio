@@ -32,7 +32,7 @@ export const purchaseShareQaOrder = {
         type: 'merchandise',
         file_path: null,
         asset_url: null,
-        image_url: '/amadutown-logo-upscaled.png',
+        image_url: '/qa/purchase-share/synthetic-black-hoodie.svg',
         instructions_file_path: null,
       },
       services: null,
