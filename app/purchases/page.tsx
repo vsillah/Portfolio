@@ -76,6 +76,7 @@ interface Order {
       type: string
       file_path: string | null
       asset_url?: string | null
+      image_url?: string | null
       instructions_file_path?: string | null
     } | null
     services: {
@@ -436,6 +437,9 @@ function PurchasesContent() {
                   productTitles={selectedOrder.order_items
                     .map((i) => i.products?.title ?? i.services?.title)
                     .filter((t): t is string => Boolean(t))}
+                  productImages={selectedOrder.order_items
+                    .map((i) => i.products?.image_url)
+                    .filter((url): url is string => Boolean(url))}
                 />
                 
                 {user && (
