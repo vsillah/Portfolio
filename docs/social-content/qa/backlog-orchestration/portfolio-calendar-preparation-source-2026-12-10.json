@@ -1,0 +1,91 @@
+{
+  "version": "social_first_party_accomplishment_source_v1",
+  "created_at": "2026-12-11T01:33:38Z",
+  "approval_scope": "Existing approved repository projection permits a public-safe summary of this exact implementation path for internal Social Content dry-run review. This is not copy, publication, deployment, or external execution approval.",
+  "source_verification": {
+    "repository_origin": "https://github.com/vsillah/Portfolio",
+    "repository_visibility": "public",
+    "repository_root": ".",
+    "source_id": "github:vsillah/Portfolio:pull/1313",
+    "merged_pr": "https://github.com/vsillah/Portfolio/pull/1313",
+    "merge_commit_sha": "2fb3d263e0209eb41e1cc8b0c9efaec6f1cff0b6",
+    "merged_at": "2026-11-24T22:44:53Z",
+    "current_main_commit_sha": "eb0fadc031a96028a761713c55cf824d630f889f",
+    "main_parity": {
+      "status": "sha256_identical_at_merge_and_current_main",
+      "artifact_ref": "lib/social-calendar-preparation.ts",
+      "artifact_sha256_at_merge": "bb0dcba7cdec27a8b606dd4a2b46dd0072c4499a9b19b13ecb1a6f5495cd6521",
+      "artifact_sha256_at_main": "bb0dcba7cdec27a8b606dd4a2b46dd0072c4499a9b19b13ecb1a6f5495cd6521",
+      "main_blob_sha1": "57b1519cf105ca3075babda48bfaa09ba2d6f56d",
+      "verified_at": "2026-12-11T01:33:38Z"
+    },
+    "approved_projection_source_id": "portfolio:memory-calendar-and-evidence-plane",
+    "approved_projection_receipt_id": "coverage:12167bf629f29cfadf8b267d426b6edd"
+  },
+  "activity": {
+    "source": "github_pr",
+    "source_id": "github:vsillah/Portfolio:pull/1313",
+    "project": "Portfolio",
+    "title": "Portfolio hardened prepare-only calendar receipts",
+    "observed_at": "2026-11-24T22:44:53Z",
+    "topic_key": "portfolio-calendar-preparation-receipts",
+    "channel": "linkedin",
+    "claim_type": "first_party_accomplishment",
+    "privacy": "public_safe",
+    "privacy_approved_by": "portfolio_repository_review",
+    "claim_boundaries": [
+      "Repository implementation of prepare-only calendar receipts is proven; no scheduled or published post, customer outcome, or current deployment claim."
+    ],
+    "approval_projection_receipt_id": "coverage:12167bf629f29cfadf8b267d426b6edd",
+    "proof": [
+      {
+        "kind": "pull_request",
+        "ref": "https://github.com/vsillah/Portfolio/pull/1313"
+      },
+      {
+        "kind": "commit",
+        "ref": "2fb3d263e0209eb41e1cc8b0c9efaec6f1cff0b6"
+      },
+      {
+        "kind": "document",
+        "ref": "lib/social-calendar-preparation.ts",
+        "sha256": "bb0dcba7cdec27a8b606dd4a2b46dd0072c4499a9b19b13ecb1a6f5495cd6521"
+      }
+    ],
+    "accomplishment_receipt": {
+      "receipt_id": "recovery:portfolio:1313:bb0dcba7cdec",
+      "repository_path": ".",
+      "merged_pr_url": "https://github.com/vsillah/Portfolio/pull/1313",
+      "merge_commit_sha": "2fb3d263e0209eb41e1cc8b0c9efaec6f1cff0b6",
+      "merged_at": "2026-11-24T22:44:53Z",
+      "artifact_ref": "lib/social-calendar-preparation.ts",
+      "artifact_sha256": "bb0dcba7cdec27a8b606dd4a2b46dd0072c4499a9b19b13ecb1a6f5495cd6521",
+      "approved_by": "portfolio_repository_review",
+      "approved_at": "2026-12-11T01:26:25.689Z",
+      "public_safe": true,
+      "raw_content_included": false
+    }
+  },
+  "duplicate_check": {
+    "snapshot_source": "supabase_read_only",
+    "snapshot_at": "2026-12-10T20:38:10.005799+00:00",
+    "snapshot_sha256": "8ffb01cecac59e9fca6a472b9fe1317763cf4d2c7156f4d9cfdbf891988d6fc0",
+    "backlog_rows_checked": 103,
+    "calendar_rows_checked": 92,
+    "candidate_key": "topic-7593edb3d94ec32e3685b2586353eda7dca59650",
+    "exact_candidate_key_or_calendar_topic_matches": 0,
+    "status": "no_exact_match_in_snapshot",
+    "boundary": "Historical exact-key check only. Refresh the live backlog and calendar and perform semantic duplicate review before any persisted row.",
+    "exact_title_fingerprint_matches": 0
+  },
+  "no_live_action_boundary": {
+    "backlog_or_calendar_rows_created": false,
+    "social_provider_calls": false,
+    "uploads": false,
+    "external_scheduling": false,
+    "publication": false,
+    "notifications": false,
+    "production_configuration_changed": false
+  },
+  "side_effects_performed": []
+}
