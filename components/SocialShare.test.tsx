@@ -69,6 +69,30 @@ describe('SocialShare', () => {
     expect(vi.mocked(fetch)).not.toHaveBeenCalledWith('/api/social-share', expect.anything())
   })
 
+  it('preserves a bounded review return path while persisting the guest draft', async () => {
+    mocks.getCurrentSession.mockResolvedValue(null)
+    render(
+      <SocialShare
+        orderId={990001}
+        productTitles={['Synthetic AmaduTown Hoodie']}
+        productImages={['/amadutown-logo-upscaled.png']}
+        returnPath="/purchases?orderId=990001&qa_fixture=purchase_share_v1"
+      />,
+    )
+
+    fireEvent.change(screen.getByLabelText('Your note'), { target: { value: 'Synthetic review note.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Twitter' }))
+
+    await waitFor(() => expect(mocks.push).toHaveBeenCalledWith(
+      '/auth/login?redirect=%2Fpurchases%3ForderId%3D990001%26qa_fixture%3Dpurchase_share_v1',
+    ))
+    expect(JSON.parse(sessionStorage.getItem('amadutown:purchase-share:990001') || '{}')).toMatchObject({
+      orderId: 990001,
+      note: 'Synthetic review note.',
+      imageUrls: ['/amadutown-logo-upscaled.png'],
+    })
+  })
+
   it('records an authenticated share using the edited note', async () => {
     mocks.getCurrentSession.mockResolvedValue({ access_token: 'session-token' })
     render(<SocialShare orderId={25} productTitles={['Cuffed Beanie']} programmeDiscount="$5" />)

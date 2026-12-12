@@ -16,6 +16,8 @@ interface SocialShareProps {
   productImages?: string[]
   /** Override programme discount text (e.g. "$5" or "10%"); if not set, fetched from store settings */
   programmeDiscount?: string
+  /** Optional return path for a bounded review fixture; normal purchase flows keep their default path. */
+  returnPath?: string
   onShareComplete?: (platform: string, discountEarned: number) => void
 }
 
@@ -44,6 +46,7 @@ export default function SocialShare({
   productTitles,
   productImages,
   programmeDiscount: programmeDiscountProp,
+  returnPath,
   onShareComplete,
 }: SocialShareProps) {
   const router = useRouter()
@@ -106,7 +109,7 @@ export default function SocialShare({
   const startAuthRecovery = () => {
     persistDraft()
     setAuthRequired(true)
-    router.push(`/auth/login?redirect=${encodeURIComponent(`/purchases?orderId=${orderId}`)}`)
+    router.push(`/auth/login?redirect=${encodeURIComponent(returnPath ?? `/purchases?orderId=${orderId}`)}`)
   }
 
   const buildShareFiles = async () => {

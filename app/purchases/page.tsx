@@ -452,6 +452,9 @@ function PurchasesContent() {
 
                 <SocialShare
                   orderId={selectedOrder.id}
+                  returnPath={isPurchaseShareFixture
+                    ? `/purchases?orderId=${selectedOrder.id}&qa_fixture=${PURCHASE_SHARE_QA_FIXTURE}`
+                    : undefined}
                   productTitles={selectedOrder.order_items
                     .map((i) => i.products?.title ?? i.services?.title)
                     .filter((t): t is string => Boolean(t))}
