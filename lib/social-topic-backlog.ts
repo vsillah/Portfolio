@@ -1203,3 +1203,18 @@ export async function runSocialTopicBacklogDiscovery(options: {
     campaignCandidates,
   }
 }
+
+/**
+ * Read-only source coverage inspection for hosted dry-runs.
+ *
+ * This deliberately stops before model generation, source-projection writes,
+ * work-item creation, backlog upserts, and campaign reconciliation.
+ */
+export async function inspectSocialTopicCoverage() {
+  const { signals, sourceCollections } = await collectSocialTopicSignals()
+  const coverageReport = buildSocialTopicCoverageReport(signals, new Date().toISOString(), sourceCollections)
+  return {
+    sourceCounts: socialTopicSourceCounts(signals),
+    coverageReport,
+  }
+}
