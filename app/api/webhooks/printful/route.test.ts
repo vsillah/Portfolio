@@ -36,7 +36,7 @@ function shippedPayload(overrides: Record<string, unknown> = {}) {
     data: {
       shipment: {
         tracking_number: '1Z999',
-        tracking_url: 'https://track.example.com/1Z999',
+        tracking_url: 'https://www.ups.com/track?loc=en_US&tracknum=1Z999',
         carrier: 'UPS',
         ship_date: '2026-08-10',
         ...((overrides.shipment as Record<string, unknown>) ?? {}),
@@ -122,7 +122,7 @@ describe('POST /api/webhooks/printful', () => {
     expect(update).toHaveBeenCalledWith({
       fulfillment_status: 'shipped',
       tracking_number: '1Z999',
-      tracking_url: 'https://track.example.com/1Z999',
+      tracking_url: 'https://www.ups.com/track?loc=en_US&tracknum=1Z999',
       estimated_delivery: '2026-08-10',
     })
     expect(updateEq).toHaveBeenCalledWith('id', 'order-1')
@@ -131,10 +131,42 @@ describe('POST /api/webhooks/printful', () => {
       clientName: 'Guest Buyer',
       orderId: 'order-1',
       trackingNumber: '1Z999',
-      trackingUrl: 'https://track.example.com/1Z999',
+      trackingUrl: 'https://www.ups.com/track?loc=en_US&tracknum=1Z999',
       carrier: 'UPS',
       purchasesUrl: 'https://amadutown.com/purchases?orderId=order-1',
     })
+  })
+
+  it('fails closed on an untrusted provider URL while preserving the tracking number', async () => {
+    const order = {
+      id: 'order-unsafe-link',
+      user_id: null,
+      guest_email: 'guest@example.com',
+      guest_name: 'Guest Buyer',
+    }
+    const selectSingle = vi.fn().mockResolvedValue({ data: order, error: null })
+    const updateEq = vi.fn().mockResolvedValue({ error: null })
+    const update = vi.fn().mockReturnValue({ eq: updateEq })
+    mocks.from.mockReturnValue({
+      select: vi.fn().mockReturnValue({ eq: vi.fn().mockReturnValue({ single: selectSingle }) }),
+      update,
+    })
+
+    const response = await POST(makeRequest(shippedPayload({
+      shipment: { tracking_url: 'https://myorders.co/track/1Z999' },
+    })))
+
+    expect(response.status).toBe(200)
+    expect(update).toHaveBeenCalledWith({
+      fulfillment_status: 'shipped',
+      tracking_number: '1Z999',
+      tracking_url: null,
+      estimated_delivery: '2026-08-10',
+    })
+    expect(mocks.notifyShipmentUpdate).toHaveBeenCalledWith(expect.objectContaining({
+      trackingNumber: '1Z999',
+      trackingUrl: null,
+    }))
   })
 
   it('prefers the signed-in profile email and still returns 200 if email send fails', async () => {
