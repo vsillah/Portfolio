@@ -6,7 +6,11 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
-import { runSocialTopicBacklogDiscovery, SocialTopicCoverageError } from '@/lib/social-topic-backlog'
+import {
+  inspectSocialTopicCoverage,
+  runSocialTopicBacklogDiscovery,
+  SocialTopicCoverageError,
+} from '@/lib/social-topic-backlog'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
@@ -23,6 +27,35 @@ async function runBacklogRefresh(request: NextRequest) {
   }
 
   try {
+    const dryRun = new URL(request.url).searchParams.get('dry_run') === '1'
+    if (dryRun) {
+      const inspection = await inspectSocialTopicCoverage()
+      return NextResponse.json({
+        ok: true,
+        dry_run: true,
+        readiness: inspection.coverageReport.status,
+        queue_counts: {
+          source_receipt_count: inspection.coverageReport.source_receipt_count,
+          candidate_count: 0,
+          backlog_item_count: 0,
+          campaign_candidate_count: 0,
+        },
+        source_counts: inspection.sourceCounts,
+        blockers: inspection.coverageReport.blockers,
+        coverage_report: inspection.coverageReport,
+        side_effects: {
+          llm_generation: false,
+          work_item_creation: false,
+          backlog_upsert: false,
+          campaign_reconciliation: false,
+          provider_generation: false,
+          publish: false,
+          schedule: false,
+          external_post: false,
+        },
+      })
+    }
+
     const result = await runSocialTopicBacklogDiscovery({
       actorId: null,
       triggerSource: request.method === 'GET'
