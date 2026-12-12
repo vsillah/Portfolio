@@ -32,7 +32,7 @@ export const purchaseShareQaOrder = {
         type: 'merchandise',
         file_path: null,
         asset_url: null,
-        image_url: '/qa/purchase-share/synthetic-black-hoodie.svg',
+        image_url: 'https://files.cdn.printful.com/files/0d6/0d6137c87be521f1c3f211a237ffff55_preview.png',
         instructions_file_path: null,
       },
       services: null,
