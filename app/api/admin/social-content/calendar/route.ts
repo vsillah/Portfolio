@@ -120,12 +120,14 @@ export async function GET(request: NextRequest) {
       }
     })
     const drafts = includeAgentifiedDrafts ? agentifiedCalendarRows() : []
-    const assetIds = new Set(drafts.map((draft) => draft.metadata.agentified_asset_id))
-    if (existing.some((row: { metadata?: unknown }) => assetIds.has(parseMetadata(row.metadata).agentified_asset_id as string))) {
-      return NextResponse.json({ error: 'Agentified calendar ownership conflict. Resolve existing rows before showing Draft projection.' }, { status: 409 })
-    }
+    const persistedAgentifiedAssetIds = new Set(
+      existing
+        .map((row: { metadata?: unknown }) => parseMetadata(row.metadata).agentified_asset_id)
+        .filter((assetId: unknown): assetId is string => typeof assetId === 'string' && assetId.length > 0),
+    )
     const matchingDrafts = drafts.filter((draft) =>
-      !campaignId
+      !persistedAgentifiedAssetIds.has(draft.metadata.agentified_asset_id)
+      && !campaignId
       && (!channel || draft.channel === normalizeCalendarChannel(channel))
       && (!phase || draft.campaign_phase === normalizeCampaignPhase(phase))
       && (!dueStatus || draft.due_status === normalizeDueStatus(dueStatus))
