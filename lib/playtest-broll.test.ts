@@ -145,4 +145,31 @@ describe('captureBroll browser launch', () => {
       fs.rmSync(outputDir, { recursive: true, force: true })
     }
   })
+
+  it('restarts once when the capture browser closes before a page is created', async () => {
+    const failedBrowser = {
+      newContext: vi.fn().mockRejectedValue(new Error('browserContext.newPage: Target page, context or browser has been closed')),
+      close: vi.fn().mockResolvedValue(undefined),
+    }
+    const { browser } = createBrowserMock()
+    mocks.chromiumLaunch
+      .mockResolvedValueOnce(failedBrowser)
+      .mockResolvedValueOnce(browser)
+    const outputDir = fs.mkdtempSync(path.join(os.tmpdir(), 'playtest-broll-restart-'))
+    const { captureBroll } = await importFreshPlaytestBroll()
+
+    try {
+      const result = await captureBroll({
+        routes: [{ route: '/admin', filename: 'admin' }],
+        outputDir,
+        noStartServer: true,
+      })
+
+      expect(mocks.chromiumLaunch).toHaveBeenCalledTimes(2)
+      expect(failedBrowser.close).toHaveBeenCalledTimes(1)
+      expect(result.screenshots).toHaveLength(1)
+    } finally {
+      fs.rmSync(outputDir, { recursive: true, force: true })
+    }
+  })
 })

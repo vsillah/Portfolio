@@ -9,7 +9,7 @@ import * as path from 'path'
 import { spawn } from 'child_process'
 import chromiumServerless from '@sparticuz/chromium'
 import { chromium } from 'playwright-core'
-import type { Page } from 'playwright-core'
+import type { Browser, BrowserContext, Page } from 'playwright-core'
 import { generateAuthState } from '@/scripts/save-storyboard-auth'
 
 const VIEWPORT = { width: 1920, height: 1080 }
@@ -204,6 +204,11 @@ async function launchCaptureBrowser() {
   })
 }
 
+function isBrowserLifecycleError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error)
+  return /target page, context or browser has been closed|target closed|browser has been closed|context has been closed/i.test(message)
+}
+
 async function forceCaptureTheme(page: Page, colorScheme?: RouteConfig['colorScheme']) {
   if (colorScheme !== 'light' && colorScheme !== 'dark') return
   await page.evaluate((theme) => {
@@ -269,9 +274,10 @@ export async function captureBroll(config: PlaytestConfig): Promise<CaptureResul
   const screenshots: string[] = []
   const clips: string[] = []
 
-  const browser = await launchCaptureBrowser()
+  let browser: Browser = await launchCaptureBrowser()
 
   const total = config.routes.length
+  const restartedRoutes = new Set<number>()
   for (let i = 0; i < config.routes.length; i++) {
     const {
       route,
@@ -307,21 +313,22 @@ export async function captureBroll(config: PlaytestConfig): Promise<CaptureResul
       contextOptions.storageState = authStatePath
     }
 
-    const context = await browser.newContext(contextOptions)
-    if (colorScheme === 'light' || colorScheme === 'dark') {
-      await context.addInitScript((theme) => {
-        try {
-          window.localStorage.setItem('theme', theme)
-        } catch {
-          // Ignore storage errors during isolated screenshot capture.
-        }
-        document.documentElement.classList.toggle('dark', theme === 'dark')
-        document.documentElement.style.colorScheme = theme
-      }, colorScheme)
-    }
-    const page = await context.newPage()
+    let context: BrowserContext | undefined
 
     try {
+      context = await browser.newContext(contextOptions)
+      if (colorScheme === 'light' || colorScheme === 'dark') {
+        await context.addInitScript((theme) => {
+          try {
+            window.localStorage.setItem('theme', theme)
+          } catch {
+            // Ignore storage errors during isolated screenshot capture.
+          }
+          document.documentElement.classList.toggle('dark', theme === 'dark')
+          document.documentElement.style.colorScheme = theme
+        }, colorScheme)
+      }
+      const page = await context.newPage()
       const url = baseUrl + route
       const label = description ?? filename
       console.log('Capturing', label, '→', filename)
@@ -352,9 +359,17 @@ export async function captureBroll(config: PlaytestConfig): Promise<CaptureResul
         await page.waitForTimeout(CLIP_DURATION_MS)
       }
     } catch (e) {
+      if (isBrowserLifecycleError(e) && !restartedRoutes.has(i)) {
+        restartedRoutes.add(i)
+        console.warn('  Capture browser closed unexpectedly; restarting once for this route.')
+        await browser.close().catch(() => undefined)
+        browser = await launchCaptureBrowser()
+        i -= 1
+        continue
+      }
       console.warn('  Failed:', e instanceof Error ? e.message : e)
     } finally {
-      await context.close()
+      if (context) await context.close().catch(() => undefined)
       if (config.recordVideos && videoDir && fs.existsSync(videoDir)) {
         const webms = fs.readdirSync(videoDir).filter((f) => f.endsWith('.webm'))
         if (webms[0]) {
