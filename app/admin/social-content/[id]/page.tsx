@@ -65,6 +65,7 @@ import type { SocialVideoReviewPackage } from '@/lib/social-video-review-package
 import type { HeyGenLongFormProductionRecipe } from '@/lib/heygen-long-form-production-recipe'
 import { getCurrentSession } from '@/lib/auth'
 import { fetchWithSessionRecovery } from '@/lib/authenticated-fetch'
+import { postScheduleRecoveryDecision } from '@/lib/social-schedule-recovery-client'
 import {
   STATUS_CONFIG,
   PLATFORMS,
@@ -1476,22 +1477,18 @@ function SocialContentDetailPage() {
         showMsg('error', 'Admin session is unavailable.')
         return
       }
-      const response = await fetch(`/api/admin/social-content/${id}/schedule-recovery`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${session.access_token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
+      const { response, data } = await postScheduleRecoveryDecision(
+        `/api/admin/social-content/${id}/schedule-recovery`,
+        session.access_token,
+        {
           action,
           work_item_id: recovery.work_item_id,
           scheduled_for: action === 'reschedule_reconfirm'
             ? new Date(recoveryScheduledFor).toISOString()
             : null,
           reconfirm_publication_intent: action === 'reschedule_reconfirm' && reconfirmPublicationIntent,
-        }),
-      })
-      const data = await response.json().catch(() => ({}))
+        },
+      )
       if (!response.ok) {
         showMsg('error', asString(data.error) || 'Schedule recovery decision failed.')
         return
@@ -1506,7 +1503,10 @@ function SocialContentDetailPage() {
       setRecoveryScheduledFor('')
       await fetchItem({ silent: true })
     } catch (error) {
-      showMsg('error', error instanceof Error ? error.message : 'Schedule recovery decision failed.')
+      const timedOut = (error instanceof Error || error instanceof DOMException) && error.name === 'AbortError'
+      showMsg('error', timedOut
+        ? 'Schedule recovery request timed out. Refresh to confirm the canonical state before deciding again.'
+        : error instanceof Error ? error.message : 'Schedule recovery decision failed.')
     } finally {
       setApplyingScheduleRecovery(null)
     }

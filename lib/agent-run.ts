@@ -71,6 +71,7 @@ export interface RecordAgentEventInput {
   metadata?: Record<string, unknown>
   occurredAt?: string
   idempotencyKey?: string | null
+  signal?: AbortSignal
 }
 
 export interface EndAgentRunInput {
@@ -248,7 +249,7 @@ export async function recordAgentEvent(input: RecordAgentEventInput): Promise<{ 
     throw new Error(`Invalid event severity: ${severity}`)
   }
 
-  const { data, error } = await db()
+  let query = db()
     .from('agent_run_events')
     .insert({
       run_id: input.runId,
@@ -261,6 +262,8 @@ export async function recordAgentEvent(input: RecordAgentEventInput): Promise<{ 
     })
     .select('id')
     .single()
+  if (input.signal) query = query.abortSignal(input.signal)
+  const { data, error } = await query
 
   if (error) {
     if (error.code === '23505') return null

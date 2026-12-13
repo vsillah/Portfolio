@@ -81,10 +81,33 @@ describe('POST /api/admin/social-content/[id]/schedule-recovery', () => {
       scheduledFor: '2026-08-20T14:00:00.000Z',
       reconfirmPublicationIntent: true,
       actorId: 'admin-1',
+      signal: expect.any(AbortSignal),
     }))
     expect(await response.json()).toMatchObject({
       side_effects: { provider_call: false, publish: false, external_schedule: false },
     })
+  })
+
+  it('returns a bounded timeout with redacted response telemetry when recovery stalls', async () => {
+    vi.useFakeTimers()
+    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined)
+    mocks.resolveRecovery.mockImplementationOnce(() => new Promise(() => {}))
+
+    const pending = POST(request({
+      action: 'cancel_scheduled_publication',
+      work_item_id: 'recovery-1',
+    }), { params: { id: 'social-1' } })
+    await vi.advanceTimersByTimeAsync(15_000)
+    const response = await pending
+
+    expect(response.status).toBe(504)
+    expect(await response.json()).toMatchObject({ code: 'schedule_recovery_timeout' })
+    expect(response.headers.get('server-timing')).toMatch(/^schedule-recovery;dur=/)
+    expect(info).toHaveBeenCalledWith('[social-schedule-recovery]', expect.objectContaining({ response_status: 504, duration_ms: expect.any(Number) }))
+    expect(info.mock.calls[0][1]).not.toHaveProperty('content_id')
+    expect(info.mock.calls[0][1]).not.toHaveProperty('work_item_id')
+    info.mockRestore()
+    vi.useRealTimers()
   })
 
   it('rejects a missing canonical work-item link before any mutation', async () => {

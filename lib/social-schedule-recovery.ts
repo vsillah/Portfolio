@@ -54,20 +54,22 @@ type PublishScheduleRow = {
 }
 
 export type SocialScheduleRecoveryRepository = {
-  readContent: (contentId: string) => Promise<SocialContentScheduleRow | null>
-  readRecoveryItems: (contentId: string) => Promise<ScheduleRecoveryWorkItem[]>
-  readPublishRows: (contentId: string) => Promise<PublishScheduleRow[]>
+  readContent: (contentId: string, signal?: AbortSignal) => Promise<SocialContentScheduleRow | null>
+  readRecoveryItems: (contentId: string, signal?: AbortSignal) => Promise<ScheduleRecoveryWorkItem[]>
+  readPublishRows: (contentId: string, signal?: AbortSignal) => Promise<PublishScheduleRow[]>
   updateContent: (input: {
     contentId: string
     expectedStatus: string
     expectedScheduledFor: string | null
     status: string
     scheduledFor: string | null
+    signal?: AbortSignal
   }) => Promise<boolean>
   updatePublishes: (input: {
     ids: string[]
     status: string
     errorMessage: string | null
+    signal?: AbortSignal
   }) => Promise<boolean>
   resolveWorkItem: (input: {
     item: ScheduleRecoveryWorkItem
@@ -75,12 +77,14 @@ export type SocialScheduleRecoveryRepository = {
     metadata: JsonRecord
     validationSummary: string
     completedAt: string
+    signal?: AbortSignal
   }) => Promise<boolean>
   recordResolutionEvent: (input: {
     item: ScheduleRecoveryWorkItem
     action: ScheduleRecoveryAction
     message: string
     idempotencyKey: string
+    signal?: AbortSignal
   }) => Promise<void>
 }
 
@@ -185,10 +189,11 @@ export async function resolveSocialScheduleRecovery(input: {
   reconfirmPublicationIntent?: boolean
   actorId: string
   now?: Date
+  signal?: AbortSignal
 }) {
   const now = input.now ?? new Date()
   const completedAt = now.toISOString()
-  const items = await input.repository.readRecoveryItems(input.contentId)
+  const items = await input.repository.readRecoveryItems(input.contentId, input.signal)
   const terminal = matchingTerminalItem(items, input.contentId, input.workItemId)
   if (terminal) {
     const priorResolution = resolutionFor(terminal)
@@ -234,7 +239,7 @@ export async function resolveSocialScheduleRecovery(input: {
   }
 
   const item = active[0]
-  const content = await input.repository.readContent(input.contentId)
+  const content = await input.repository.readContent(input.contentId, input.signal)
   if (!content) {
     throw new SocialScheduleRecoveryError('Social Content record not found.', 'content_not_found', 404)
   }
@@ -248,7 +253,7 @@ export async function resolveSocialScheduleRecovery(input: {
     )
   }
 
-  const publishRows = await input.repository.readPublishRows(input.contentId)
+  const publishRows = await input.repository.readPublishRows(input.contentId, input.signal)
   const actionablePublishes = publishRows.filter((row) => row.status === 'pending' || row.status === 'failed')
   const alreadyCancelledPublishes = publishRows.filter((row) => (
     row.status === 'skipped'
@@ -321,6 +326,7 @@ export async function resolveSocialScheduleRecovery(input: {
       expectedScheduledFor: content.scheduled_for,
       status: contentStatus,
       scheduledFor: nextScheduledFor,
+      signal: input.signal,
     })
     if (!updated) {
       throw new SocialScheduleRecoveryError(
@@ -336,6 +342,7 @@ export async function resolveSocialScheduleRecovery(input: {
       ids: actionablePublishes.map((row) => row.id),
       status: publishStatus,
       errorMessage: publishMessage,
+      signal: input.signal,
     })
     if (!publishesUpdated) {
       throw new SocialScheduleRecoveryError(
@@ -366,6 +373,7 @@ export async function resolveSocialScheduleRecovery(input: {
     },
     validationSummary,
     completedAt,
+    signal: input.signal,
   })
   if (!workItemUpdated) {
     throw new SocialScheduleRecoveryError(
@@ -380,6 +388,7 @@ export async function resolveSocialScheduleRecovery(input: {
     action: input.action,
     message: validationSummary,
     idempotencyKey: `social-schedule-recovery:${item.id}:${input.action}`,
+    signal: input.signal,
   })
 
   return {
@@ -397,28 +406,30 @@ function asQuery(value: unknown): any {
 }
 
 export function createSupabaseSocialScheduleRecoveryRepository(admin: { from: (table: string) => unknown }): SocialScheduleRecoveryRepository {
+  const withSignal = (query: any, signal?: AbortSignal) => signal ? query.abortSignal(signal) : query
+
   return {
-    async readContent(contentId) {
-      const { data } = await asQuery(admin.from('social_content_queue'))
+    async readContent(contentId, signal) {
+      const { data } = await withSignal(asQuery(admin.from('social_content_queue'))
         .select('id, status, scheduled_for')
         .eq('id', contentId)
-        .maybeSingle()
+        .maybeSingle(), signal)
       return data ?? null
     },
-    async readRecoveryItems(contentId) {
-      const { data, error } = await asQuery(admin.from('agent_work_items'))
+    async readRecoveryItems(contentId, signal) {
+      const { data, error } = await withSignal(asQuery(admin.from('agent_work_items'))
         .select('id, status, owner_agent_key, active_run_id, source_type, source_id, blocker_summary, metadata, created_at, updated_at, completed_at')
         .eq('source_type', SOCIAL_SCHEDULE_RECOVERY_SOURCE_TYPE)
         .eq('source_id', contentId)
         .order('created_at', { ascending: false })
-        .limit(10)
+        .limit(10), signal)
       if (error) throw new Error(error.message)
       return data ?? []
     },
-    async readPublishRows(contentId) {
-      const { data, error } = await asQuery(admin.from('social_content_publishes'))
+    async readPublishRows(contentId, signal) {
+      const { data, error } = await withSignal(asQuery(admin.from('social_content_publishes'))
         .select('id, status, error_message')
-        .eq('content_id', contentId)
+        .eq('content_id', contentId), signal)
       if (error) throw new Error(error.message)
       return data ?? []
     },
@@ -430,21 +441,21 @@ export function createSupabaseSocialScheduleRecoveryRepository(admin: { from: (t
       query = input.expectedScheduledFor === null
         ? query.is('scheduled_for', null)
         : query.eq('scheduled_for', input.expectedScheduledFor)
-      const { data, error } = await query.select('id')
+      const { data, error } = await withSignal(query.select('id'), input.signal)
       if (error) throw new Error(error.message)
       return Array.isArray(data) && data.length === 1
     },
     async updatePublishes(input) {
-      const { data, error } = await asQuery(admin.from('social_content_publishes'))
+      const { data, error } = await withSignal(asQuery(admin.from('social_content_publishes'))
         .update({ status: input.status, error_message: input.errorMessage })
         .in('id', input.ids)
         .in('status', ['pending', 'failed'])
-        .select('id')
+        .select('id'), input.signal)
       if (error) throw new Error(error.message)
       return Array.isArray(data) && data.length === input.ids.length
     },
     async resolveWorkItem(input) {
-      const { data, error } = await asQuery(admin.from('agent_work_items'))
+      const { data, error } = await withSignal(asQuery(admin.from('agent_work_items'))
         .update({
           status: input.status,
           metadata: input.metadata,
@@ -454,7 +465,7 @@ export function createSupabaseSocialScheduleRecoveryRepository(admin: { from: (t
         })
         .eq('id', input.item.id)
         .in('status', ACTIVE_WORK_ITEM_STATUSES)
-        .select('id')
+        .select('id'), input.signal)
       if (error) throw new Error(error.message)
       return Array.isArray(data) && data.length === 1
     },
@@ -467,6 +478,7 @@ export function createSupabaseSocialScheduleRecoveryRepository(admin: { from: (t
         message: input.message,
         metadata: { work_item_id: input.item.id, action: input.action, provider_called: false },
         idempotencyKey: input.idempotencyKey,
+        signal: input.signal,
       }).catch(() => {})
     },
   }
