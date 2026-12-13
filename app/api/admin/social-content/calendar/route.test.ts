@@ -219,13 +219,47 @@ describe('/api/admin/social-content/calendar', () => {
     expect(carousel.metadata.preview_media).toHaveLength(7)
   })
 
-  it('fails closed if database rows claim an Agentified asset identity', async () => {
-    listQuery([{ id: 'db-row', metadata: { agentified_asset_id: 'AW-LI-01' } }])
-    const response = await GET(request(
+  it('preserves a persisted AW-REEL-02 owner and suppresses the duplicate draft projection', async () => {
+    const persisted = {
+      id: 'db-row',
+      title: 'Agentified L16 makes missing evidence and human disposition visible',
+      channel: 'youtube_shorts',
+      scheduled_for: '2026-12-14T17:00:00.000Z',
+      authorization_status: 'pending',
+      autonomy_eligible: false,
+      metadata: {
+        agentified_asset_id: 'AW-REEL-02',
+        campaign_slug: 'agentified-trust-scale-2026-07',
+        external_execution_enabled: false,
+        external_action_locks: { upload: true, schedule: true, publish: true, send: true },
+      },
+    }
+    listQuery([persisted])
+
+    const first = await GET(request(
       'http://localhost/api/admin/social-content/calendar?include_agentified_drafts=1',
     ) as never)
-    expect(response.status).toBe(409)
-    expect(await response.json()).toMatchObject({ error: expect.stringContaining('ownership conflict') })
+    const second = await GET(request(
+      'http://localhost/api/admin/social-content/calendar?include_agentified_drafts=1',
+    ) as never)
+    const firstBody = await first.json()
+    const secondBody = await second.json()
+
+    expect(first.status).toBe(200)
+    expect(firstBody.items).toHaveLength(10)
+    expect(firstBody.items.find((item: { id: string }) => item.id === 'db-row')).toEqual(persisted)
+    expect(firstBody.items.filter((item: { metadata?: { agentified_asset_id?: string } }) =>
+      item.metadata?.agentified_asset_id === 'AW-REEL-02')).toHaveLength(1)
+    expect(firstBody.items.filter((item: { id?: string; metadata?: { agentified_asset_id?: string } }) =>
+      item.metadata?.agentified_asset_id === 'AW-REEL-02' && item.id !== 'db-row')).toHaveLength(0)
+    expect(firstBody.items.filter((item: { id: string }) => item.id.startsWith('agentified-draft:')))
+      .toHaveLength(9)
+    expect(firstBody.items.filter((item: { id: string }) => item.id.startsWith('agentified-draft:'))
+      .every((item: { metadata: { external_execution_enabled: boolean; external_action_locks: Record<string, boolean> } }) =>
+        item.metadata.external_execution_enabled === false
+        && Object.values(item.metadata.external_action_locks).every((locked) => locked === true))).toBe(true)
+    expect(secondBody.items.map((item: { id: string }) => item.id)).toEqual(firstBody.items.map((item: { id: string }) => item.id))
+    expect(mocks.from).toHaveBeenCalledTimes(2)
   })
 
   it('creates a pending calendar item without external side effects', async () => {
