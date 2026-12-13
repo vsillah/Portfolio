@@ -2996,6 +2996,26 @@ describe('SocialContentDetailRoute visual production review', () => {
     expect(decodeURIComponent(optimizedImageUrl ?? '')).toContain('v=2026-06-12T10:05:00.000Z')
   })
 
+  it('preserves the full 16:9 carousel cover in the LinkedIn preview', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        item: {
+          ...baseItem,
+          content_format: 'carousel',
+          carousel_slide_urls: ['https://example.com/agentified-poster.webp'],
+        },
+      }),
+    })))
+
+    renderAtStep('visuals')
+
+    const image = await screen.findByAltText('Carousel cover')
+    expect(image.className).toContain('object-contain')
+    expect(image.className).not.toContain('object-cover')
+    expect(image.parentElement?.className).toContain('aspect-video')
+  })
+
   it('writes out campaign acronyms before approval and captures reject feedback for iteration', async () => {
     const calendarItem = {
       ...baseItem,
