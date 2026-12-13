@@ -55,7 +55,7 @@
       "codex/merchandise-fulfillment-monitor": false,
       "codex/merchandise-monitor-reviewer-index": false,
       "codex/merchandise-monitor-cron-auth-isolation": false,
-      "main": false
+      "main": true
     }
   }
 }
