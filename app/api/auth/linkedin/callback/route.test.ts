@@ -100,6 +100,7 @@ describe('GET /api/auth/linkedin/callback', () => {
         new Response(JSON.stringify({
           access_token: 'access-token',
           expires_in: 3600,
+          scope: 'openid profile w_member_social',
         }), { status: 200 }),
       )
       .mockResolvedValueOnce(
@@ -125,12 +126,15 @@ describe('GET /api/auth/linkedin/callback', () => {
       credentials: expect.objectContaining({
         access_token: 'access-token',
         expires_in: 3600,
+        scope: 'openid profile w_member_social',
         person_urn: 'urn:li:person:person-sub',
       }),
-      settings: {
+      settings: expect.objectContaining({
         author_urn: 'urn:li:person:person-sub',
         post_visibility: 'PUBLIC',
-      },
+        oauth_scope: 'openid profile w_member_social',
+        member_scope_authorized: true,
+      }),
     }))
     expect(eq).toHaveBeenCalledWith('platform', 'linkedin')
   })
@@ -140,7 +144,11 @@ describe('GET /api/auth/linkedin/callback', () => {
     mocks.from.mockReturnValue({ update: vi.fn().mockReturnValue({ eq }) })
     vi.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(
-        new Response(JSON.stringify({ access_token: 'access-token', expires_in: 60 }), { status: 200 }),
+        new Response(JSON.stringify({
+          access_token: 'access-token',
+          expires_in: 60,
+          scope: 'openid profile w_member_social',
+        }), { status: 200 }),
       )
       .mockResolvedValueOnce(new Response('unavailable', { status: 503 }))
 
@@ -151,5 +159,52 @@ describe('GET /api/auth/linkedin/callback', () => {
     expect(response.status).toBe(307)
     expect(response.headers.get('location')).toContain('linkedin_connected=true')
     expect(eq).toHaveBeenCalledWith('platform', 'linkedin')
+  })
+
+  it('fails closed when LinkedIn returns a scope without member posting permission', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({
+        access_token: 'access-token',
+        expires_in: 3600,
+        scope: 'openid profile',
+      }), { status: 200 }),
+    )
+
+    const response = await GET(
+      request('https://amadutown.com/api/auth/linkedin/callback?code=code-1'),
+    )
+
+    expect(response.status).toBe(307)
+    expect(response.headers.get('location')).toBe(
+      'https://amadutown.com/admin/social-content?linkedin_error=insufficient_scope',
+    )
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+    expect(mocks.from).not.toHaveBeenCalled()
+  })
+
+  it('keeps the reconnect compatible when the provider omits optional scope metadata', async () => {
+    const eq = vi.fn().mockResolvedValue({ error: null })
+    const update = vi.fn().mockReturnValue({ eq })
+    mocks.from.mockReturnValue({ update })
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ access_token: 'access-token', expires_in: 3600 }), { status: 200 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ sub: 'person-sub' }), { status: 200 }),
+      )
+
+    const response = await GET(
+      request('https://amadutown.com/api/auth/linkedin/callback?code=code-1'),
+    )
+
+    expect(response.status).toBe(307)
+    expect(response.headers.get('location')).toBe(
+      'https://amadutown.com/admin/social-content?linkedin_connected=true',
+    )
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({
+      credentials: expect.not.objectContaining({ scope: expect.anything() }),
+      settings: expect.not.objectContaining({ oauth_scope: expect.anything() }),
+    }))
   })
 })

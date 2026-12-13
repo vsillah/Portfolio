@@ -47,6 +47,7 @@ interface LinkedInCredentials {
   expires_in: number
   token_obtained_at: string
   person_urn: string
+  scope?: string
 }
 
 interface LinkedInSettings {
