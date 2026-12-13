@@ -3,6 +3,18 @@ import { supabaseAdmin } from '@/lib/supabase'
 
 export const dynamic = 'force-dynamic'
 
+const LINKEDIN_MEMBER_SCOPE = 'w_member_social'
+
+type LinkedInTokenResponse = {
+  access_token?: string
+  expires_in?: number
+  scope?: string
+}
+
+function grantedScopes(scope?: string) {
+  return new Set((scope ?? '').split(/[\s,]+/).map((value) => value.trim()).filter(Boolean))
+}
+
 /**
  * GET /api/auth/linkedin/callback
  * Handle LinkedIn OAuth callback — exchange code for access token and store it
@@ -57,9 +69,24 @@ export async function GET(request: NextRequest) {
       )
     }
 
-    const tokenData = await tokenRes.json()
+    const tokenData = await tokenRes.json() as LinkedInTokenResponse
     const accessToken = tokenData.access_token
     const expiresIn = tokenData.expires_in
+
+    if (!accessToken || typeof expiresIn !== 'number' || !Number.isFinite(expiresIn) || expiresIn <= 0) {
+      return NextResponse.redirect(
+        new URL('/admin/social-content?linkedin_error=invalid_token_response', request.url)
+      )
+    }
+
+    const connectedAt = new Date().toISOString()
+    const grantedScope = tokenData.scope?.trim() || undefined
+    const scopes = grantedScopes(grantedScope)
+    if (grantedScope && !scopes.has(LINKEDIN_MEMBER_SCOPE)) {
+      return NextResponse.redirect(
+        new URL('/admin/social-content?linkedin_error=insufficient_scope', request.url)
+      )
+    }
 
     // Fetch the user's LinkedIn profile to get the person URN
     const profileRes = await fetch('https://api.linkedin.com/v2/userinfo', {
@@ -76,8 +103,9 @@ export async function GET(request: NextRequest) {
     const credentials = {
       access_token: accessToken,
       expires_in: expiresIn,
-      token_obtained_at: new Date().toISOString(),
+      token_obtained_at: connectedAt,
       person_urn: personUrn,
+      ...(grantedScope ? { scope: grantedScope } : {}),
     }
 
     await supabaseAdmin
@@ -87,6 +115,11 @@ export async function GET(request: NextRequest) {
         settings: {
           author_urn: personUrn,
           post_visibility: 'PUBLIC',
+          ...(grantedScope ? {
+            oauth_scope: grantedScope,
+            member_scope_authorized: scopes.has(LINKEDIN_MEMBER_SCOPE),
+            member_scope_checked_at: connectedAt,
+          } : {}),
         },
         is_active: true,
       })
