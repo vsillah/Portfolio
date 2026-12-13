@@ -6886,8 +6886,8 @@ function SocialContentDetailPage() {
                 </div>
                 <CompactPostPreview key={item.id} text={getFullPostText({ ...item, post_text: postText, cta_text: ctaText, cta_url: ctaUrl, hashtags: hashtags.split(',').map(t => t.trim()).filter(Boolean) })} />
                 {item.video_url ? <ReviewedVideoPlayer url={item.video_url} playbackUrl={item.video_playback_url} poster={asString(asRecord(ragContext?.reviewed_video_asset)?.thumbnail_url) || socialVideoProduction?.thumbnailUrl} /> : item.content_format === 'carousel' && carouselSlideUrls.length > 0 ? (
-                  <div className="relative aspect-square w-full overflow-hidden rounded-lg border border-border bg-muted">
-                    <Image src={carouselSlideUrls[0]} alt="Carousel cover" className="object-cover" fill sizes="(max-width: 600px) 100vw, 600px" />
+                  <div className="relative aspect-video w-full overflow-hidden rounded-lg border border-border bg-muted">
+                    <Image src={carouselSlideUrls[0]} alt="Carousel cover" className="object-contain" fill sizes="(max-width: 600px) 100vw, 600px" />
                     <div className="absolute bottom-2 right-2 bg-black/60 text-white text-[10px] px-1.5 py-0.5 rounded">
                       1/{carouselSlideUrls.length}
                     </div>
