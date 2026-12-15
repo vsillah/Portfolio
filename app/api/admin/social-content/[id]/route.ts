@@ -8,6 +8,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase'
 import { verifyAdmin, isAuthError } from '@/lib/auth-server'
 import { extractMeetingTitle, extractMeetingSourceUrl } from '@/lib/social-content'
+import { ACCELERATED_INSTAGRAM_ID, readInstagramEvidence } from '@/lib/accelerated-instagram-calendar'
 import { getHeyGenConfigByType, getHeyGenDefaults } from '@/lib/heygen-config'
 import {
   buildSocialVideoProductionProjection,
@@ -378,7 +379,14 @@ export async function GET(
     // Keep account configuration and release evidence on the server. The detail page
     // receives only a version-bound result for the three approved activation IDs.
     let acceleratedVisualLifecycle = null
-    if (isAcceleratedActivationId(id)) {
+    if (id === ACCELERATED_INSTAGRAM_ID && data.status === 'scheduled') {
+      const evidence = await readInstagramEvidence(supabaseAdmin, data)
+      acceleratedVisualLifecycle = {
+        content_id: id,
+        content_updated_at: data.updated_at,
+        approved: !!evidence && hasApprovedAcceleratedVisualLifecycleEvidence(data, evidence.config, undefined, evidence),
+      }
+    } else if (isAcceleratedActivationId(id)) {
       const { data: config, error: configError } = await supabaseAdmin
         .from('social_content_config')
         .select('*')

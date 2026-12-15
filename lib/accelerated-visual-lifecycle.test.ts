@@ -45,7 +45,15 @@ describe('Accelerated raster lifecycle recognition', () => {
     expect([...ACCELERATED_VISUAL_IDS].sort()).toEqual([...ids].sort())
   })
 
-  it.each(ids)('recognizes only exact activation evidence for %s', id => {
+  it('rejects legacy Instagram activation without live calendar evidence', () => {
+    const id = '34471e82-2cb4-4e06-b3ec-d48f9739bb0f'
+    const item = fixture(id)
+    item.scheduled_for = item.rag_context.accelerated_campaign_activation.scheduled_for = '2026-11-20T23:00:00.000Z'
+    item.rag_context.platform_submission_gate.approved_fingerprint = socialReleaseFingerprint(item)
+    expect(hasApprovedAcceleratedVisualLifecycleEvidence(item, account('instagram'), ACCELERATED_ACTIVATION_ITEMS[id].copyHash)).toBe(false)
+  })
+
+  it.each(ids.filter(id => ACCELERATED_ACTIVATION_ITEMS[id].channel === 'linkedin'))('recognizes only exact activation evidence for %s', id => {
     const item = fixture(id), config = account(ACCELERATED_ACTIVATION_ITEMS[id].channel)
     const hash = ACCELERATED_ACTIVATION_ITEMS[id].copyHash
     expect(hasApprovedAcceleratedVisualLifecycleEvidence(item, config, hash)).toBe(true)
@@ -102,5 +110,5 @@ describe('Accelerated raster lifecycle recognition', () => {
 })
 
 function expectedIso(id: keyof typeof ACCELERATED_ACTIVATION_ITEMS) {
-  return ACCELERATED_ACTIVATION_ITEMS[id].scheduledFor.replace('.000Z', '+00:00')
+  return ACCELERATED_ACTIVATION_ITEMS[id].scheduledFor!.replace('.000Z', '+00:00')
 }

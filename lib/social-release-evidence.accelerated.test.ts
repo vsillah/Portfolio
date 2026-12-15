@@ -19,7 +19,7 @@ function scheduledRow(id: keyof typeof ACCELERATED_ACTIVATION_ITEMS, scheduledFo
 
 describe('exact Accelerated release fingerprint timestamp equivalence', () => {
   it.each(ids)('recognizes both approved UTC spellings for %s without accepting content drift', id => {
-    const iso = ACCELERATED_ACTIVATION_ITEMS[id].scheduledFor
+    const iso = ACCELERATED_ACTIVATION_ITEMS[id].scheduledFor ?? '2027-01-06T15:00:00.000Z'
     const offset = iso.replace('.000Z', '+00:00')
     const original = scheduledRow(id, iso)
     const approved = { ...original, rag_context: { ...original.rag_context,
@@ -36,7 +36,7 @@ describe('exact Accelerated release fingerprint timestamp equivalence', () => {
   })
 
   it('keeps the excluded X draft and unrelated records on exact fingerprint matching', () => {
-    const iso = ACCELERATED_ACTIVATION_ITEMS[ids[0]].scheduledFor
+    const iso = ACCELERATED_ACTIVATION_ITEMS[ids[0]].scheduledFor!
     const row = scheduledRow(ids[0], iso)
     for (const id of [ACCELERATED_EXCLUDED_X_ID, 'unrelated-record']) {
       const draft = { ...row, id, status: 'draft', platform: 'x', target_platforms: ['x'] }

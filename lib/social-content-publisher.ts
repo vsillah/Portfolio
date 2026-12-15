@@ -1,5 +1,6 @@
 import { hasCurrentSocialReleaseApproval, hasIntactSocialReleaseReceipts, socialReleaseFingerprint } from '@/lib/social-release-evidence'
 import { hasAmbiguousPublishRowsForRelease, isRetryableLinkedInFailure } from '@/lib/social-linkedin-failure-recovery'
+import { ACCELERATED_INSTAGRAM_ID, readInstagramEvidence } from '@/lib/accelerated-instagram-calendar'
 import { randomUUID } from 'node:crypto'
 import { confirmedSocialPlatforms, hasAmbiguousSocialPublishRows, isSocialReleaseLocked, nextSocialReleaseVersion, socialReleaseGate } from '@/lib/social-release-safety'
 import { publishToFacebook } from '@/lib/publishing/facebook'
@@ -72,10 +73,20 @@ export async function publishSocialContentItem(input: {
     return { status: 409, body: { error: 'The Accelerated X record is excluded from activation and publishing.' } }
   }
 
-  if (isAcceleratedActivationId(id)) {
+  const instagramEvidence = id === ACCELERATED_INSTAGRAM_ID && item.id === id && item.status === 'scheduled'
+    ? await readInstagramEvidence(admin, item) : null
+  if (id === ACCELERATED_INSTAGRAM_ID) {
+    if ((targetPlatforms && (targetPlatforms.length !== 1 || targetPlatforms[0] !== 'instagram'))
+      || !instagramEvidence || !hasApprovedAcceleratedVisualLifecycleEvidence(item, instagramEvidence.config, undefined, instagramEvidence)) {
+      return { status: 409, body: { error: 'Instagram calendar, approval or pending receipt is missing or changed.' } }
+    }
+    if (Date.now() < Date.parse(item.scheduled_for)) {
+      return { status: 409, body: { error: 'Accelerated campaign publication is not due yet.' } }
+    }
+  } else if (isAcceleratedActivationId(id)) {
     const activation = item.rag_context?.accelerated_campaign_activation
     const expected = ACCELERATED_ACTIVATION_ITEMS[id]
-    if (!activation || activation.scope !== ACCELERATED_ACTIVATION_SCOPE
+    if (expected.channel !== 'linkedin' || !activation || activation.scope !== ACCELERATED_ACTIVATION_SCOPE
       || activation.copy_sha256 !== acceleratedCopyHash(item) || activation.copy_sha256 !== expected.copyHash
       || !matchesApprovedAcceleratedInstant(activation.scheduled_for, expected.scheduledFor)
       || !matchesApprovedAcceleratedInstant(item.scheduled_for, expected.scheduledFor)
@@ -115,9 +126,9 @@ export async function publishSocialContentItem(input: {
     }
   }
 
-  const { data: publishes, error: publishesError } = await asQuery(admin.from('social_content_publishes'))
-    .select('*')
-    .eq('content_id', id)
+  const { data: publishes, error: publishesError } = instagramEvidence
+    ? { data: instagramEvidence.publishes, error: null }
+    : await asQuery(admin.from('social_content_publishes')).select('*').eq('content_id', id)
 
   if (publishesError || !publishes?.length) {
     return { status: 400, body: { error: 'No publish records found - approve the content first' } }
@@ -140,17 +151,17 @@ export async function publishSocialContentItem(input: {
   // The three scheduled campaign rows carry a complete raster activation receipt
   // instead of the legacy Amina section flags. Verify the live account before
   // projecting that receipt as Visuals approval.
-  const acceleratedConfigs = isAcceleratedActivationId(id)
-    ? await asQuery(admin.from('social_content_config')).select('*')
-    : null
+  const acceleratedConfigs = instagramEvidence
+    ? { data: [instagramEvidence.config], error: null }
+    : isAcceleratedActivationId(id) ? await asQuery(admin.from('social_content_config')).select('*') : null
   if (acceleratedConfigs?.error) {
     return { status: 409, body: { error: 'Accelerated campaign account could not be verified.' } }
   }
   const acceleratedAccountConfig = acceleratedConfigs?.data?.find(
     (row: Record<string, any>) => row.platform === ACCELERATED_ACTIVATION_ITEMS[id as keyof typeof ACCELERATED_ACTIVATION_ITEMS]?.channel,
   ) ?? null
-  const acceleratedVisualEvidenceApproved = isAcceleratedActivationId(id)
-    && hasApprovedAcceleratedVisualLifecycleEvidence(item, acceleratedAccountConfig, acceleratedCopyHash(item))
+  const acceleratedVisualEvidenceApproved = !!instagramEvidence || (isAcceleratedActivationId(id)
+    && hasApprovedAcceleratedVisualLifecycleEvidence(item, acceleratedAccountConfig, acceleratedCopyHash(item)))
   const lifecycleFailure = lifecyclePrerequisiteFailure(
     deriveSocialContentLifecycleProjection({
       item: {
@@ -258,6 +269,21 @@ export async function publishSocialContentItem(input: {
   const ownedVersion = claimed.updated_at
   if (typeof ownedVersion !== 'string') {
     return { status: 409, body: { error: 'Release version unconfirmed. Reconciliation required.', reconciliation_required: true } }
+  }
+
+  if (id === ACCELERATED_INSTAGRAM_ID) {
+    const [latest, readback] = await Promise.all([
+      readInstagramEvidence(admin, claimed),
+      asQuery(admin.from('social_content_queue')).select('*').eq('id', id).single(),
+    ])
+    const current = readback.data
+    if (!latest || readback.error || !current || current.id !== id
+      || socialReleaseFingerprint({ claimed }) !== socialReleaseFingerprint({ claimed: current })
+      || current.rag_context?.platform_submission_gate?.claimed_at !== claimedVersion
+      || current.rag_context?.platform_submission_gate?.approved_fingerprint !== item.rag_context.platform_submission_gate.approved_fingerprint
+      || !hasApprovedAcceleratedVisualLifecycleEvidence(current, latest.config, undefined, latest, { releaseId, queueVersion: ownedVersion })) {
+      return { status: 409, body: { error: 'Instagram release changed at claim. Reconcile before retrying.', reconciliation_required: true } }
+    }
   }
 
   const results = await Promise.allSettled(

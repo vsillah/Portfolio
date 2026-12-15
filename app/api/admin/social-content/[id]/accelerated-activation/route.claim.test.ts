@@ -30,8 +30,9 @@ import { POST } from './route'
 
 afterEach(() => { delete process.env.ACCELERATED_THREE_RECORD_ACTIVATION_ENABLED; mocks.patches.length = 0; mocks.inserts.length = 0 })
 
-describe('three-record schedule claim', () => {
-  it.each(Object.keys(ACCELERATED_ACTIVATION_ITEMS))('saves exact media URLs with the schedule claim for %s', async id => {
+describe('fixed LinkedIn schedule claims', () => {
+  const linkedInIds = Object.keys(actualItems).filter(id => actualItems[id as keyof typeof actualItems].channel === 'linkedin')
+  it.each(linkedInIds)('saves exact media URLs with the schedule claim for %s', async id => {
     mocks.id = id
     process.env.ACCELERATED_THREE_RECORD_ACTIVATION_ENABLED = 'true'
     const expected = ACCELERATED_ACTIVATION_ITEMS[id as keyof typeof ACCELERATED_ACTIVATION_ITEMS]
