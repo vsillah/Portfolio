@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { confirmedSocialPlatforms, hasAmbiguousSocialPublishRows, isSocialReleaseLocked, nextSocialReleaseVersion, socialReleaseGate } from '@/lib/social-release-safety'
 import { publishToFacebook } from '@/lib/publishing/facebook'
 import { publishToInstagram } from '@/lib/publishing/instagram'
+import { isStandardInstagramCarousel, verifyInstagramRelease } from '@/lib/instagram-carousel-release'
 import { publishToLinkedIn } from '@/lib/publishing/linkedin'
 import { publishToTikTok } from '@/lib/publishing/tiktok'
 import { publishToX } from '@/lib/publishing/x'
@@ -201,6 +202,13 @@ export async function publishSocialContentItem(input: {
   }
 
   const publishPlatforms = asPlatformList(pendingPublishes.map((publish: PublishRecord) => publish.platform))
+  const carousel = isStandardInstagramCarousel(item, publishPlatforms)
+    ? await verifyInstagramRelease(admin, item, publishPlatforms, 'release') : null
+  if (isStandardInstagramCarousel(item, publishPlatforms) && (!carousel
+    || carousel.accountId !== item.rag_context.platform_submission_gate.instagram_account_id
+    || input.expectedUpdatedAt !== item.updated_at)) {
+    return { status: 409, body: { error: 'Verify the exact Instagram version, decision receipts, calendar, destination and media before release.' } }
+  }
   const { data: platformConfigs } = acceleratedConfigs ?? await asQuery(admin.from('social_content_config')).select('*')
   if (isAcceleratedActivationId(id)) {
     const expected = ACCELERATED_ACTIVATION_ITEMS[id]
@@ -286,6 +294,16 @@ export async function publishSocialContentItem(input: {
     }
   }
 
+  if (carousel) {
+    const readback = await asQuery(admin.from('social_content_queue')).select('*').eq('id', id).single()
+    const current = readback.data
+    if (readback.error || !current || current.updated_at !== ownedVersion
+      || current.rag_context?.platform_submission_gate?.release_id !== releaseId
+      || socialReleaseFingerprint({ claimed: current }) !== socialReleaseFingerprint({ claimed: { ...item, rag_context: claimedContext, updated_at: ownedVersion } })
+      || (await verifyInstagramRelease(admin, current, publishPlatforms, 'claimed'))?.accountId !== carousel.accountId) {
+      return { status: 409, body: { error: 'Instagram evidence changed at claim. Reconcile before retrying.', reconciliation_required: true } }
+    }
+  }
   const results = await Promise.allSettled(
     pendingPublishes.map(async (publish: PublishRecord): Promise<PlatformPublishResult> => {
       const platform = publish.platform as SocialPlatform
@@ -310,7 +328,10 @@ export async function publishSocialContentItem(input: {
         case 'youtube':
           return { platform, result: await publishToYouTube(payload as never) }
         case 'instagram':
-          return { platform, result: await publishToInstagram(payload as never) }
+          return { platform, result: await publishToInstagram({
+            ...payload, releaseClaimId: releaseId, carouselSlides: carousel ? item.carousel_slides : undefined, carouselSlideAltTexts: carousel?.pack.ordered_slides.map(s => s.alt_text),
+            carouselAssetHashes: carousel?.pack.binding.asset_sha256s, carouselReview: carousel?.pack, instagramAccountId: carousel?.accountId,
+          }) }
         case 'facebook':
           return { platform, result: await publishToFacebook(payload as never) }
         case 'tiktok':

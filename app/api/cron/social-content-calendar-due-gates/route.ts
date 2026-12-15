@@ -250,6 +250,8 @@ async function collectDueGateCandidates(input: {
       seenItemIds.add(item.id)
 
       if (item.authorization_status === 'pending') {
+        // A single-item intake is internal and bound to one reviewed slot.
+        if (parseMetadata(item.metadata).instagram_carousel != null) continue
         const window = dueGateWindow(item.scheduled_for, input.now)
         if (window && !pingAlreadySent(item, window)) {
           candidates.push({ item, window })

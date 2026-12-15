@@ -1,3 +1,4 @@
+import { hasReviewedInstagramCopy } from '@/lib/agentified-instagram-review'
 import { HORMOZI_FRAMEWORK_TYPES, type FrameworkVisualType, type HormoziFramework, type HormoziFrameworkType, type SocialContentItem, type SocialPlatform } from '@/lib/social-content'
 import type { SocialContentExperimentTags } from '@/lib/social-content-calibration-library'
 
@@ -80,7 +81,7 @@ export type PractitionerFrameworkApplicationReceipt = {
     causal_claim_boundary: 'correlational_only'
   }
   content_shape: {
-    format: 'standard_post' | 'justified_short_form'
+    format: 'standard_post' | 'justified_short_form' | 'reviewed_instagram_carousel'
     target_min_characters: number
     target_max_characters: number
     short_form_justification: string | null
@@ -544,6 +545,8 @@ export function validatePractitionerContentQuality(
   }
 
   const shape = application?.content_shape
+  const reviewedCarousel = shape?.format === 'reviewed_instagram_carousel'
+    && (shape.short_form_justification?.length ?? 0) >= 30 && hasReviewedInstagramCopy(item)
   const standardShape = shape?.format === 'standard_post'
     && shape.target_min_characters === 1800
     && shape.target_max_characters === 2100
@@ -553,7 +556,7 @@ export function validatePractitionerContentQuality(
     && postText.length >= 800
     && postText.length < 1800
     && (shape.short_form_justification?.length ?? 0) >= 30
-  if ((!standardShape && !justifiedShortShape) || postText.length > 3000) {
+  if ((!standardShape && !justifiedShortShape && !reviewedCarousel) || postText.length > 3000) {
     findings.push({ code: 'post_length_out_of_range', message: `Use the 1,800-2,100 character standard-post target or document a justified short-form path. Current copy: ${postText.length} characters.` })
   }
 

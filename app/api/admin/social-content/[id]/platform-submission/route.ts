@@ -15,6 +15,7 @@ import {
 
 import { hasIntactSocialReleaseReceipts, socialReleaseFingerprint } from '@/lib/social-release-evidence'
 import { isAcceleratedCampaignRecordId } from '@/lib/accelerated-campaign-activation'
+import { isStandardInstagramCarousel, verifyInstagramRelease } from '@/lib/instagram-carousel-release'
 import { confirmedSocialPlatforms, hasAmbiguousSocialPublishRows, socialReleaseGate, isSocialReleaseLocked, nextSocialReleaseVersion } from '@/lib/social-release-safety'
 
 export const dynamic = 'force-dynamic'
@@ -115,6 +116,11 @@ export async function POST(
     }
 
     const targetPlatforms = targetPlatformsFor(itemRecord, requestedPlatforms)
+    const carousel = isStandardInstagramCarousel(itemRecord, targetPlatforms)
+      ? await verifyInstagramRelease(admin, itemRecord, targetPlatforms, 'approve') : null
+    if (isStandardInstagramCarousel(itemRecord, targetPlatforms) && !carousel) {
+      return NextResponse.json({ error: 'Recheck the Instagram calendar, immutable decisions, approved media, pending publish record and destination.' }, { status: 409 })
+    }
     const autoSubmitBlockedPlatforms = targetPlatforms.filter((platform) => (
       FINAL_GATE_ONLY_PLATFORMS.has(platform) || !isAutomaticSubmissionSupported(platform)
     ))
@@ -197,6 +203,7 @@ export async function POST(
         confirmed_platforms: confirmedSocialPlatforms(itemRecord.rag_context),
         status: 'approved',
         approved_version: itemRecord.updated_at,
+        ...(carousel && { instagram_account_id: carousel.accountId }),
         approved_fingerprint: socialReleaseFingerprint(itemRecord),
         approved_at: approvedAt,
         approved_by: authResult.user.id,

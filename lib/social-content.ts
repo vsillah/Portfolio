@@ -405,6 +405,8 @@ export type ContentFormat = 'single_image' | 'carousel' | 'text_only'
 
 export interface CarouselSlide {
   type: CarouselSlideType
+  alt_text?: string
+  asset_sha256?: string
   eyebrow?: string
   headline: string
   subhead?: string

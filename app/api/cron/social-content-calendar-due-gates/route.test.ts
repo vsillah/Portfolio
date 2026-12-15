@@ -76,6 +76,21 @@ describe('/api/cron/social-content-calendar-due-gates', () => {
     expect(mocks.from).not.toHaveBeenCalled()
   })
 
+  it('leaves pending scoped carousel slots untouched and silent, including after expiry', async () => {
+    vi.stubEnv('SOCIAL_CALENDAR_PREPARATION_NOTIFICATIONS_ENABLED', 'true')
+    mockDueGateQuery([1, -24].map(hours => ({
+      id: 'carousel-' + hours, campaign_id: 'campaign-1', channel: 'instagram', authorization_status: 'pending',
+      scheduled_for: new Date(Date.now() + hours * 3600000).toISOString(),
+      due_status: 'planned', metadata: { instagram_carousel: { scope: 'internal_calendar_intake' } },
+    })))
+    const response = await POST(request('http://localhost/api/cron/social-content-calendar-due-gates', 'POST') as never)
+    expect(response.status).toBe(200)
+    expect(mocks.createAgentWorkItem).not.toHaveBeenCalled()
+    expect(mocks.prepareCampaignReviewBatch).not.toHaveBeenCalled()
+    expect(mocks.runAgentSlackNotificationSweep).not.toHaveBeenCalled()
+    expect(mocks.from).toHaveBeenCalledTimes(1)
+  })
+
   it('supports dry-run due-gate scans without creating work items', async () => {
     const scheduledFor = new Date(Date.now() + 60 * 60 * 1000).toISOString()
     const query = mockDueGateQuery([
@@ -464,6 +479,13 @@ describe('/api/cron/social-content-calendar-due-gates', () => {
                 '2h': { pinged_at: '2026-08-14T10:00:00.000Z', work_item_id: 'work-old-2h' },
               },
             },
+          },
+          {
+            id: 'calendar-bound-instagram',
+            scheduled_for: '2026-08-16T11:00:00.000Z',
+            authorization_status: 'pending',
+            due_status: 'planned',
+            metadata: { instagram_carousel: { scope: 'internal_calendar_intake' } },
           },
           {
             id: 'calendar-future-1',
