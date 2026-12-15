@@ -258,9 +258,16 @@ async function changeImageReceipt(row: Row, patch: Row) {
     .is('platform_post_id', null).is('platform_post_url', null).is('published_at', null)
   const { data, error } = await (row.error_message == null
     ? update.is('error_message', null) : update.eq('error_message', row.error_message)).select('*').maybeSingle()
-  if (error || !data?.updated_at || data.updated_at === row.updated_at
-    || !sameEvidence(data, { ...row, ...patch, updated_at: data.updated_at })) return null
-  return data
+  if (error || !data?.updated_at || data.updated_at === row.updated_at) return null
+  const expected: Row = { ...row, ...patch, updated_at: data.updated_at }
+  if (patch.status === 'published') {
+    // Match the toISOString() patch without letting Date.parse truncate nonzero microseconds.
+    const utc = typeof data.published_at === 'string'
+      && /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,3})0*)?(?:Z|\+00:00)$/.exec(data.published_at)
+    if (!utc || `${utc[1]}.${(utc[2] ?? '').padEnd(3, '0')}Z` !== patch.published_at) return null
+    expected.published_at = data.published_at
+  }
+  return sameEvidence(data, expected) ? data : null
 }
 
 async function ownsImage(item: Row, row: Row, account: Account) {
