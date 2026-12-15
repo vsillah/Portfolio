@@ -6,7 +6,9 @@ export function socialReleaseGate(ragContext: unknown): Record<string, unknown> 
 }
 
 export function isSocialReleaseLocked(ragContext: unknown): boolean {
-  return Object.keys(confirmedSocialPlatforms(ragContext)).length > 0 || ['partially_submitted', 'claimed', 'submitting', 'publishing', 'uncertain', 'ambiguous', 'submitted'].includes(String(socialReleaseGate(ragContext).status))
+  const gate = socialReleaseGate(ragContext)
+  return gate.instagram_failures != null || gate.instagram_history_digest != null
+    || Object.keys(confirmedSocialPlatforms(ragContext)).length > 0 || ['partially_submitted', 'claimed', 'submitting', 'publishing', 'uncertain', 'ambiguous', 'submitted'].includes(String(gate.status))
 }
 
 export function nextSocialReleaseVersion(current: unknown, now = Date.now()): string {

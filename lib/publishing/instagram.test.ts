@@ -11,7 +11,8 @@ vi.mock('@/lib/supabase', () => ({
   },
 }))
 
-import { publishToInstagram } from './instagram'
+import { publishToInstagram, type InstagramPublishPayload } from './instagram'
+import { imageStore } from '../instagram-image-release.test-fixtures'
 
 function installSupabase(configData: Record<string, unknown>) {
   const single = vi.fn().mockResolvedValue({ data: configData, error: null })
@@ -30,7 +31,23 @@ function installSupabase(configData: Record<string, unknown>) {
   return { update }
 }
 
-const imagePost = {
+let imagePost: InstagramPublishPayload
+function installImage() {
+  const store = imageStore()
+  Object.assign(store.item().rag_context.platform_submission_gate, {
+    status: 'submitting', release_id: 'claim', claimed_at: store.item().updated_at, release_platforms: ['instagram'],
+  })
+  imagePost = {
+    ...payload, contentId: store.item().id, releaseClaimId: 'claim', instagramAccountId: '789',
+    imageAttempt: { claimed: structuredClone(store.item()), receipt: structuredClone(store.publish()) },
+  }
+  const update = vi.fn()
+  store.controls.beforeWrite = (table, patch) => { if (table === 'social_content_publishes') update(patch) }
+  mocks.from.mockImplementation(store.admin.from)
+  mocks.fetch.mockResolvedValueOnce(Response.json({ id: '789', username: 'amadutown' }))
+  return { update, store }
+}
+const payload = {
   contentId: 'content-1',
   postText: 'Post text',
   hashtags: ['AI'],
@@ -59,23 +76,24 @@ describe('publishToInstagram', () => {
   })
 
   it('publishes an image post through the configured Instagram Graph account', async () => {
-    const { update } = installSupabase(account)
+    const { update } = installImage()
 
     mocks.fetch
       .mockResolvedValueOnce(Response.json({ id: '123' }))
       .mockResolvedValueOnce(containerStatus('FINISHED'))
-      .mockResolvedValueOnce(Response.json({ id: 'media-1' }))
+      .mockResolvedValueOnce(Response.json({ id: '991' }))
 
     const result = await publishToInstagram(imagePost)
 
     expect(result).toMatchObject({
       success: true,
       status: 'published',
-      platformPostId: 'media-1',
+      platformPostId: '991',
     })
-    expect(mocks.fetch).toHaveBeenCalledTimes(3)
-    const [create, read, publish] = mocks.fetch.mock.calls
-    expect(create[0]).toBe(`${graph}/ig-1/media`)
+    expect(mocks.fetch).toHaveBeenCalledTimes(4)
+    const [identity, create, read, publish] = mocks.fetch.mock.calls
+    expect(identity[0]).toBe(`${graph}/789?fields=id,username`)
+    expect(create[0]).toBe(`${graph}/789/media`)
     expect(create[1].body.get('image_url')).toBe(imagePost.imageUrl)
     expect(create[1].body.get('caption')).toBe('Post text\n\n#AI')
     expect(read[0]).toBe(`${graph}/123?fields=id,status_code`)
@@ -83,7 +101,7 @@ describe('publishToInstagram', () => {
       method: 'GET', cache: 'no-store', redirect: 'error',
       headers: { Authorization: 'Bearer test-token' }, signal: expect.any(AbortSignal),
     })
-    expect(publish[0]).toBe(`${graph}/ig-1/media_publish`)
+    expect(publish[0]).toBe(`${graph}/789/media_publish`)
     expect(publish[1].body.get('creation_id')).toBe('123')
     expect(update).toHaveBeenNthCalledWith(1, expect.objectContaining({
       status: 'publishing',
@@ -92,38 +110,39 @@ describe('publishToInstagram', () => {
     expect(update).toHaveBeenNthCalledWith(2, expect.objectContaining({
       status: 'published',
       error_message: null,
-      platform_post_id: 'media-1',
+      platform_post_id: '991',
     }))
   })
 
   it('polls just the same image until finished and publishes once, even on the last check', async () => {
     vi.useFakeTimers()
-    installSupabase(account)
+    installImage()
     mocks.fetch.mockResolvedValueOnce(Response.json({ id: '123' }))
     for (let i = 0; i < 4; i++) mocks.fetch.mockResolvedValueOnce(containerStatus('IN_PROGRESS'))
-    mocks.fetch.mockResolvedValueOnce(containerStatus('FINISHED')).mockResolvedValueOnce(Response.json({ id: 'post' }))
+    mocks.fetch.mockResolvedValueOnce(containerStatus('FINISHED')).mockResolvedValueOnce(Response.json({ id: '991' }))
 
     const pending = publishToInstagram(imagePost)
     await vi.advanceTimersByTimeAsync(7999)
     expect(publishCalls()).toHaveLength(0)
     await vi.advanceTimersByTimeAsync(1)
-    expect(await pending).toMatchObject({ success: true, platformPostId: 'post' })
+    expect(await pending).toMatchObject({ success: true, platformPostId: '991' })
     expect(mocks.fetch.mock.calls.map(([url, init]) => [url, init.method])).toEqual([
-      [`${graph}/ig-1/media`, 'POST'],
+      [`${graph}/789?fields=id,username`, 'GET'],
+      [`${graph}/789/media`, 'POST'],
       ...Array(5).fill([`${graph}/123?fields=id,status_code`, 'GET']),
-      [`${graph}/ig-1/media_publish`, 'POST'],
+      [`${graph}/789/media_publish`, 'POST'],
     ])
   })
 
   it('stops after five in-progress reads without recreating or publishing the image', async () => {
     vi.useFakeTimers()
-    const { update } = installSupabase(account)
+    const { update } = installImage()
     mocks.fetch.mockResolvedValueOnce(Response.json({ id: '123' }))
       .mockImplementation(() => Promise.resolve(containerStatus('IN_PROGRESS')))
     const pending = publishToInstagram(imagePost)
     await vi.advanceTimersByTimeAsync(8000)
     expect(await pending).toMatchObject({ success: false, error: expect.stringContaining('not ready') })
-    expect(mocks.fetch).toHaveBeenCalledTimes(6)
+    expect(mocks.fetch).toHaveBeenCalledTimes(7)
     expect(publishCalls()).toHaveLength(0)
     expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'failed' }))
     expect(vi.getTimerCount()).toBe(0)
@@ -131,7 +150,7 @@ describe('publishToInstagram', () => {
 
   it('aborts a stalled status response body and never publishes after the timeout', async () => {
     vi.useFakeTimers()
-    const { update } = installSupabase(account)
+    const { update } = installImage()
     mocks.fetch.mockResolvedValueOnce(Response.json({ id: '123' }))
       .mockImplementationOnce(async (_, { signal }: RequestInit) => ({
         status: 200,
@@ -142,17 +161,17 @@ describe('publishToInstagram', () => {
     const pending = publishToInstagram(imagePost)
     await vi.advanceTimersByTimeAsync(3000)
     expect(await pending).toEqual({ success: false, error: 'Instagram image readiness could not be verified' })
-    expect(mocks.fetch).toHaveBeenCalledTimes(2)
+    expect(mocks.fetch).toHaveBeenCalledTimes(3)
     expect(publishCalls()).toHaveLength(0)
     expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'failed' }))
     expect(vi.getTimerCount()).toBe(0)
   })
 
   it.each([null, '', '../media_publish', '123?other'])('rejects an invalid creation ID %j before polling', async id => {
-    installSupabase(account)
+    installImage()
     mocks.fetch.mockResolvedValueOnce(Response.json({ id }))
     expect((await publishToInstagram(imagePost)).success).toBe(false)
-    expect(mocks.fetch).toHaveBeenCalledTimes(1)
+    expect(mocks.fetch).toHaveBeenCalledTimes(2)
   })
 
   it.each([
@@ -168,11 +187,11 @@ describe('publishToInstagram', () => {
     ['rate limited', () => Response.json({ error: { message: 'private details' } }, { status: 429 })],
     ['network failure', () => { throw new Error('private details') }],
   ] as const)('blocks a %s readiness result without leaking provider data', async (_, response) => {
-    const { update } = installSupabase(account)
+    const { update } = installImage()
     mocks.fetch.mockResolvedValueOnce(Response.json({ id: '123' })).mockImplementationOnce(response)
     const result = await publishToInstagram(imagePost)
     expect(result.success).toBe(false)
-    expect(mocks.fetch).toHaveBeenCalledTimes(2)
+    expect(mocks.fetch).toHaveBeenCalledTimes(3)
     expect(publishCalls()).toHaveLength(0)
     expect(update).toHaveBeenLastCalledWith({ status: 'failed', error_message: result.error })
     expect(JSON.stringify([result, update.mock.calls, vi.mocked(console.error).mock.calls]))
@@ -180,15 +199,35 @@ describe('publishToInstagram', () => {
   })
 
   it('never retries a failed publication after readiness was confirmed', async () => {
-    const { update } = installSupabase(account)
+    const { update } = installImage()
     mocks.fetch.mockResolvedValueOnce(Response.json({ id: '123' }))
       .mockResolvedValueOnce(containerStatus('FINISHED'))
       .mockResolvedValueOnce(Response.json({ error: { message: 'Media ID is not available' } }, { status: 400 }))
     const result = await publishToInstagram(imagePost)
-    expect(result).toEqual({ success: false, error: 'Media ID is not available' })
+    expect(result).toEqual({ success: false, error: 'Instagram image submission unconfirmed. Reconcile the release.' })
     expect(publishCalls()).toHaveLength(1)
-    expect(mocks.fetch).toHaveBeenCalledTimes(3)
+    expect(mocks.fetch).toHaveBeenCalledTimes(4)
     expect(update).toHaveBeenLastCalledWith({ status: 'failed', error_message: result.error })
+  })
+
+  it('refuses direct submission without an owned claim or with a different payload', async () => {
+    const { store } = installImage()
+    for (const change of [{ releaseClaimId: undefined }, { imageAttempt: undefined }, { imageUrl: 'other' },
+      { postText: 'unapproved' }, { hashtags: ['other'] }, { instagramAccountId: '456' }]) {
+      expect((await publishToInstagram({ ...imagePost, ...change })).success).toBe(false)
+    }
+    expect(store.writes).toHaveLength(0)
+    expect(mocks.fetch).not.toHaveBeenCalled()
+  })
+
+  it('allows only one adapter to claim the exact pending receipt', async () => {
+    installImage()
+    mocks.fetch.mockResolvedValueOnce(Response.json({ id: '123' }))
+      .mockResolvedValueOnce(containerStatus('FINISHED')).mockResolvedValueOnce(Response.json({ id: '991' }))
+    const results = await Promise.all([publishToInstagram(imagePost), publishToInstagram(structuredClone(imagePost))])
+    expect(results.filter(result => result.success)).toHaveLength(1)
+    expect(publishCalls()).toHaveLength(1)
+    expect(mocks.fetch).toHaveBeenCalledTimes(4)
   })
 
   it('leaves the Reel flow on its existing readiness path', async () => {

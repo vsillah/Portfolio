@@ -311,9 +311,9 @@ describe('POST /api/admin/social-content/[id]/platform-submission', () => {
         {
           platform: 'instagram',
           is_active: true,
-          credentials: { access_token: 'token', ig_user_id: 'ig-user-1' },
+          credentials: { access_token: 'token', ig_user_id: '12345', scope: 'instagram_content_publish' },
           settings: {
-            instagram_account_type: 'business',
+            instagram_account_type: 'business', instagram_username: 'amadutown', instagram_content_publish_permission: true,
             meta_page_linked: true,
             app_review_permissions_confirmed: true,
           },
