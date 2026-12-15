@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import { validateSocialContentFinalCopyQuality } from '@/lib/social-content-lifecycle'
 import { sanitizeApprovedSourceSummary } from '@/lib/social-topic-source-receipts'
-import { matchesReviewedInstagramContent } from '@/lib/agentified-instagram-review'
+import { instagramCarouselReviews, matchesInstagramReviewEvidence, matchesReviewedInstagramContent } from '@/lib/agentified-instagram-review'
 
 type Row = Record<string, any>
 const hash = z.string().regex(/^[0-9a-f]{64}$/)
@@ -38,6 +38,44 @@ const approvedPackage = z.strictObject({
   })).length(8),
 })
 export type InstagramPackage = z.infer<typeof approvedPackage>
+
+// A hold carries only the original first-party source citations. Strict objects
+// reject asset URLs (even null), execution switches and additional payloads.
+const reservation = approvedPackage.extend({
+  scope: z.literal('internal_calendar_reservation'),
+  ordered_slides: z.array(approvedPackage.shape.ordered_slides.element.omit({ asset_url: true })).length(8),
+})
+const authority = identity.pick({
+  campaign_id: true, campaign_version: true, source_packet_id: true, source_version: true, source_receipt_id: true,
+}).extend({ authorized_at: timestamp })
+export type ReservationAuthority = z.infer<typeof authority>
+
+// A Postgres version one microsecond ahead of the JS clock is still in the future.
+function observedBy(value: string, now: Date) {
+  const milliseconds = Date.parse(value)
+  return milliseconds < +now || (milliseconds === +now && !/\.\d{3}\d*[1-9]/.test(value))
+}
+
+/** Supply current identifiers and versions from a trusted record independent of the proposed hold. */
+export function verifiedCarouselReservation(value: unknown, trustedBinding: ReservationAuthority, now = new Date()) {
+  const parsed = reservation.safeParse(value)
+  const expected = authority.safeParse(trustedBinding)
+  if (!parsed.success || !expected.success || !Number.isFinite(+now)) return null
+  const pack = parsed.data
+  const { binding, authorized_at, visual_human_qa_approved_at } = pack
+  const { campaign_id, campaign_version, source_packet_id, source_version, source_receipt_id } = binding
+  if (!isDeepStrictEqual(expected.data, { campaign_id, campaign_version, source_packet_id, source_version, source_receipt_id, authorized_at })) return null
+  const reviews = instagramCarouselReviews.filter(r => r.package_fingerprint === binding.package_fingerprint)
+  const review = reviews[0]
+  if (reviews.length !== 1 || review.version !== 2 || pack.scope !== review.scope
+    || binding.scheduled_for !== review.scheduled_for || Date.parse(binding.scheduled_for) <= +now
+    || binding.expires_at !== review.expires_at || visual_human_qa_approved_at !== review.visual_human_qa_approved_at
+    || Date.parse(authorized_at) < Date.parse(visual_human_qa_approved_at)
+    || ![campaign_version, source_version, authorized_at].every(v => observedBy(v, now))
+    || digest([review.source_commit, review.source_manifest_sha256, review.caption_sha256, review.mp4_sha256, review.expires_at].join('|')) !== review.package_fingerprint
+    || !matchesInstagramReviewEvidence(pack, review, now)) return null
+  return pack
+}
 
 export function reviewedCalendarFields(value: unknown, pack: InstagramPackage) {
   const result = z.object({
