@@ -6,9 +6,10 @@
  */
 
 import {
-  imageBinding, instagramDestination, instagramImageAccount, noPost, numericId, readinessErrors,
+  imageBinding, instagramCaption, instagramDestination, instagramImageAccount, matchesImageFailureKind, noPost, numericId, readinessErrors,
   sameEvidence, singleInstagramImage, type ImageAttempt,
 } from '@/lib/instagram-image-release'
+import { historicalResolution } from '@/lib/instagram-historical-recovery'
 import { socialReleaseFingerprint } from '@/lib/social-release-evidence'
 import { nextSocialReleaseVersion } from '@/lib/social-release-safety'
 import { supabaseAdmin } from '@/lib/supabase'
@@ -99,16 +100,6 @@ async function updatePublishStatus(
     })
     .eq('content_id', contentId)
     .eq('platform', platform)
-}
-
-function buildCaption(payload: InstagramPublishPayload) {
-  const parts = [payload.postText]
-  if (payload.ctaText) parts.push(payload.ctaText)
-  if (payload.ctaUrl) parts.push(payload.ctaUrl)
-  if (payload.hashtags?.length) {
-    parts.push(payload.hashtags.map((tag) => tag.startsWith('#') ? tag : `#${tag}`).join(' '))
-  }
-  return parts.filter(Boolean).join('\n\n')
 }
 
 function graphUrl(apiVersion: string, path: string) {
@@ -310,6 +301,12 @@ async function publishImage(payload: InstagramPublishPayload): Promise<Instagram
         : receipt.status !== 'pending' || receipt.error_message != null)
       || !await ownsImage(claimed, receipt, account)) return blocked
 
+    const historical = prior?.status === 'TERMINAL_NON_DELIVERY'
+    const historicalClear = async () => !historical
+      || Boolean(await historicalResolution(supabaseAdmin, claimed, [receipt], account.id, prior, 'dispatch'))
+    const fresh = () => !historical || Date.now() < Date.parse(gate.instagram_recovery_approval?.expires_at)
+    if ((prior && !matchesImageFailureKind(prior, receipt)) || !await historicalClear()
+      || (historical && !await ownsImage(claimed, receipt, account)) || !fresh()) return blocked
     publishing = await changeImageReceipt(receipt, { status: 'publishing', error_message: null })
     if (!publishing) return blocked
     const fail = async (error: string) => {
@@ -317,8 +314,8 @@ async function publishImage(payload: InstagramPublishPayload): Promise<Instagram
       return { success: false, error }
     }
     if (await readInstagramField(account, account.id, 'username') !== instagramDestination
-      || !await ownsImage(claimed, publishing, account)) return await fail(interrupted)
-    const creationId = await createImageContainer(account.apiVersion, account.id, account.token, payload.imageUrl, buildCaption(payload))
+      || !await ownsImage(claimed, publishing, account) || !fresh()) return await fail(interrupted)
+    const creationId = await createImageContainer(account.apiVersion, account.id, account.token, payload.imageUrl, instagramCaption(payload))
     if (!numericId(creationId) || gate.instagram_failures?.some((f: Row) => f.image.creation_id === creationId)) return await fail(interrupted)
 
     const image = imageBinding(claimed, publishing, creationId)
@@ -345,7 +342,7 @@ async function publishImage(payload: InstagramPublishPayload): Promise<Instagram
     }
     attempt.readiness = status === 'PUBLISHED' || status === 'FINISHED' ? status : 'UNVERIFIED'
     if (status !== 'FINISHED') return await fail('Instagram image readiness could not be verified')
-    if (!await ownsImage(saved, publishing, account)) return await fail(interrupted)
+    if (!await historicalClear() || !await ownsImage(saved, publishing, account) || !fresh()) return await fail(interrupted)
     const post = await publishContainer(account.apiVersion, account.id, account.token, creationId).catch(() => null)
     if (!numericId(post) || post === creationId) return await fail(interrupted)
     attempt.postId = post
@@ -422,7 +419,7 @@ export async function publishToInstagram(payload: InstagramPublishPayload): Prom
   const pack = verifiedCarouselPackage(payload.carouselReview)
   if (!accelerated && carousel && (!pack || !payload.releaseClaimId || !payload.instagramAccountId || payload.imageUrl != null || payload.videoUrl != null
     || Date.now() < Date.parse(pack.binding.scheduled_for)
-    || payload.postText !== pack.caption || buildCaption(payload) !== pack.caption
+    || payload.postText !== pack.caption || instagramCaption(payload) !== pack.caption
     || !isDeepStrictEqual(payload.carouselSlides, carouselFields(pack).carousel_slides)
     || !isDeepStrictEqual(payload.carouselSlideUrls, pack.ordered_slides.map(s => s.asset_url))
     || !isDeepStrictEqual(payload.carouselSlideAltTexts, pack.ordered_slides.map(s => s.alt_text))
@@ -463,7 +460,7 @@ export async function publishToInstagram(payload: InstagramPublishPayload): Prom
   await updatePublishStatus(payload.contentId, 'instagram', 'publishing')
 
   try {
-    const caption = pack?.caption ?? buildCaption(payload)
+    const caption = pack?.caption ?? instagramCaption(payload)
     let creationId: string | null = null
 
     if (payload.videoUrl && !pack) {

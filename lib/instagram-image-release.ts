@@ -20,6 +20,18 @@ export function instagramImageAccount(configs: Row[] | null) {
   return { id: ids[0], apiVersion, token: credentials.access_token }
 }
 
+export function instagramCaption(payload: {
+  postText: string; ctaText?: string | null; ctaUrl?: string | null; hashtags?: string[] | null
+}) {
+  const parts = [payload.postText]
+  if (payload.ctaText) parts.push(payload.ctaText)
+  if (payload.ctaUrl) parts.push(payload.ctaUrl)
+  if (payload.hashtags?.length) {
+    parts.push(payload.hashtags.map((tag) => tag.startsWith('#') ? tag : `#${tag}`).join(' '))
+  }
+  return parts.filter(Boolean).join('\n\n')
+}
+
 export function singleInstagramImage(item: Row, targets: string[]) {
   return Array.isArray(targets) && targets.includes('instagram') && Boolean(item.image_url) && !item.video_url
     && !item.carousel_slide_urls?.length && !item.carousel_slides?.length
@@ -58,6 +70,20 @@ export const readinessErrors = {
   IN_PROGRESS: 'Instagram image container was not ready for publish',
 }
 
+export const missingMediaError = 'Media ID is not available'
+
+// A history checksum detects drift, but cannot establish which kind of
+// evidence the unchanged database receipt requires.
+export function matchesImageFailureKind(resolution: Row, receipt: Row) {
+  if (receipt.status !== 'failed' || !resolution.image) return false
+  if (receipt.error_message === missingMediaError) {
+    return resolution.status === 'TERMINAL_NON_DELIVERY' && !('creation_id' in resolution.image)
+  }
+  return ['ERROR', 'EXPIRED'].includes(resolution.status) && numericId(resolution.image.creation_id)
+    && (resolution.readiness === resolution.status || resolution.readiness === 'IN_PROGRESS')
+    && receipt.error_message === readinessErrors[resolution.readiness as keyof typeof readinessErrors]
+}
+
 // Cover the full gate as well as the failed row. Late additions to either
 // (including new provider evidence) invalidate the original observation.
 export function failureDigest(gate: Row, row: Row) {
@@ -65,7 +91,7 @@ export function failureDigest(gate: Row, row: Row) {
   return socialReleaseFingerprint({ evidence, row })
 }
 
-function isolatedImage(item: Row, rows: Row[]) {
+export function isolatedImage(item: Row, rows: Row[]) {
   const gate = item.rag_context?.platform_submission_gate
   const row = rows[0]
   return gate && ['approved', 'scheduled'].includes(item.status) && item.platform === 'instagram'
@@ -109,8 +135,11 @@ export function confirmedImageFailure(item: Row, rows: Row[]) {
   const history = gate.instagram_failures
   const last = Array.isArray(history) && history.at(-1)
   if (!last || gate.instagram_history_digest !== socialReleaseFingerprint({ history })
-    || !['ERROR', 'EXPIRED'].includes(last.status) || !last.resolved_by || !version(last.resolved_at)
-    || !numericId(last.image?.creation_id) || !numericId(last.image.account_id)
+    || !last.resolved_by || !version(last.resolved_at) || !numericId(last.image?.account_id)
+    || !matchesImageFailureKind(last, rows[0])
+    || (last.status === 'TERMINAL_NON_DELIVERY' && (history.length !== 1 || item.status !== 'approved'
+      || item.scheduled_for != null || !last.proof || !last.original_gate || !version(last.queue_version)
+      || !version(last.checked_through) || !version(last.expires_at) || !last.audit_sha256))
     || last.image.destination !== instagramDestination || last.image.content_id !== item.id
     || !last.image.release_id || last.image.publish_row_id !== rows[0].id
     || last.image.approved_fingerprint !== socialReleaseFingerprint(item)
