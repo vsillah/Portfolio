@@ -1,10 +1,14 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const db = vi.hoisted(() => ({ tables: {} as Record<string, any[]>, writes: [] as any[], fail: false, race: false }))
 vi.mock('@/lib/supabase', () => ({ supabaseAdmin: { from(table: string) {
   let filters: Array<(r: any) => boolean> = [], update: any, one = false
   const q: any = {
     select: () => q, eq: (k: string, v: unknown) => { filters.push(r => r[k] === v); return q },
     in: (k: string, v: unknown[]) => { filters.push(r => v.includes(r[k])); return q }, order: () => q, limit: () => q,
+    not: () => q, gte: () => q, lte: () => q,
+    range: async () => ({ data: db.tables[table].map(row => ({
+      ...structuredClone(row), social_content_queue: structuredClone(db.tables.social_content_queue.find(d => d.id === row.social_content_id)),
+    })), error: null }),
     single: () => { one = true; return q }, update: (v: any) => { update = v; return q },
     then(resolve: any) {
       if (!db.tables[table]) throw new Error('Forbidden/unexpected table ' + table)
@@ -19,6 +23,12 @@ vi.mock('@/lib/supabase', () => ({ supabaseAdmin: { from(table: string) {
 import { getCampaignReviewBacklog, prepareCampaignReviewBatch, saveCampaignReviewCadence } from './campaign-review-backlog'
 import { buildPractitionerContentQualityScaffold } from './social-practitioner-content'
 import { practitionerContentQaFixture } from './social-practitioner-content-qa-fixture'
+import { approvedRasterHashes, approvedRasterUrls } from './accelerated-campaign-activation'
+import { GET as dueGate } from '@/app/api/cron/social-content-calendar-due-gates/route'
+import { runAgentSlackNotificationSweep } from './agent-slack-notification-sweep'
+import * as intelligence from './social-content-intelligence'
+vi.mock('@/lib/agent-slack-notification-sweep', () => ({ runAgentSlackNotificationSweep: vi.fn(async () => ({ results: [] })) }))
+vi.mock('@/lib/agent-work-items', () => ({ createAgentWorkItem: vi.fn(() => { throw new Error('Unexpected new work') }) }))
 const now = new Date('2026-10-05T11:00:00Z')
 function approvedPractitionerPattern() {
   const fixture = practitionerContentQaFixture()
@@ -618,4 +628,214 @@ describe('campaign rolling review persistence', () => {
     })
   })
 
+})
+
+const reviewNow = new Date('2026-12-14T18:00:00Z')
+const slot = '2026-12-15T17:00:00+00:00'
+const cycle = { now: reviewNow, scheduled: true, dueOnly: true, preserveSocialContent: true, syncCalendarPreparation: true }
+const version = '2026-12-14T12:00:00.123456+00:00'
+function carouselFixture(decemberRegression = false) {
+  seed(1)
+  const calendar = db.tables.social_content_calendar_items[0]
+  const item = db.tables.social_content_queue[0]
+  const work = db.tables.agent_work_items[0]
+  const source = db.tables.social_content_research_packets[0]
+  const campaign = decemberRegression ? 'b160eab6-1a5a-478d-954a-ca59a3a10e34' : 'campaign'
+  const calendarId = decemberRegression ? 'fc23411f-f756-4ed8-8e5b-40ff26cf144e' : calendar.id
+  const itemId = decemberRegression ? '34471e82-2cb4-4e06-b3ec-d48f9739bb0f' : item.id
+  const identity = { campaign_id: campaign, calendar_item_id: calendarId }
+  const manifest = '6cc68cc04befaeee4e946db98c3610d3152e5cec56dc63fa6f1b00047ba34297'
+  const urls = approvedRasterUrls(8)
+  const hashes = approvedRasterHashes(8)
+  const receipts = ['source', 'voice', 'framework', 'privacy', 'visual', 'challenger'].map((kind, index) => ({
+    ...identity, social_content_id: itemId, receipt_kind: kind, receipt_id: 'receipt-' + kind, status: 'approved',
+    content_updated_at: version, source_content_updated_at: '2026-12-13T12:00:00Z',
+    evidence_ref: 'test/' + kind, evidence_sha256: String(index).repeat(64),
+    receipt_payload: { packet_id: source.id, readiness_packet_id: 'review', content_updated_at: version,
+      external_execution: false, source_manifest_sha256: manifest,
+      ...(kind === 'visual' && { asset_count: 8, carousel_asset_count: 8, asset_sha256s: hashes, carousel_slide_urls: urls }) },
+  }))
+  db.tables.social_content_platform_submission_receipts = structuredClone(receipts)
+  db.tables.social_content_publishes = []
+  db.tables.attraction_campaigns[0].id = campaign
+  Object.assign(calendar, { id: calendarId, campaign_id: campaign, social_content_id: itemId,
+    scheduled_for: slot, updated_at: '2026-12-14T13:00:00Z', channel: 'instagram' })
+  Object.assign(calendar.metadata, {
+    primary_cta_url: 'https://amadutown.com/accelerated', jit_refresh_status: 'passed_internal_review',
+    jit_refresh_packet_sha256: '039488c2ef7fa22f6872617f70060893c49d03ee0936170379a44a2e1f9a18b8',
+    jit_refreshed_at: '2026-12-14T10:00:00Z', content_packet_status: 'human_review_ready',
+    visual_asset_binding: { kind: 'carousel', source_manifest_sha256: manifest },
+    visual_source_manifest_sha256: manifest, visual_human_qa_approved_at: '2026-12-14T11:00:00Z',
+    review_checks: { source: 'pass_with_jit_refresh', privacy: 'pass', originality: 'pass' },
+    external_execution_enabled: false, provider_generation_enabled: false, upload_enabled: false,
+    schedule_enabled: false, publish_enabled: false, outreach_send_enabled: false,
+  })
+  Object.assign(work.metadata, { ...identity, social_content_id: itemId, channel: 'instagram', scheduled_for: slot,
+    external_execution_enabled: false, channel_lanes: { instagram_reels: { status: 'not_started' } } })
+  Object.assign(item, { id: itemId, status: 'approved', updated_at: version, platform: 'instagram',
+    target_platforms: ['instagram'], voiceover_text: null, content_format: 'carousel', cta_url: calendar.metadata.primary_cta_url,
+    carousel_slides: urls.map((_, i) => ({ type: 'principle', headline: 'Intake step ' + (i + 1) })), carousel_slide_urls: urls })
+  const context = item.rag_context
+  context.content_calibration.experiment_tags.channel = 'instagram'
+  context.practitioner_content_quality.deterministic_visual.aspect_ratio = '4:5'
+  Object.assign(context, { ...identity, source: 'social_content_calendar_authorization', channel: 'instagram',
+    scheduled_for: slot, publish_gate: 'platform_review_gated', platform_submission_gate: { status: 'pending' },
+    mobile_decision_review: { ...identity, content_id: itemId, content_updated_at: version,
+      packet_id: 'review', source_packet_id: source.id, current_gate: 'platform_submission',
+      next_gate: 'final_platform_submission_readiness', external_execution: false,
+      source_manifest_sha256: manifest, asset_sha256s: hashes,
+      receipts: Object.fromEntries(receipts.map(row => [row.receipt_kind, row])) } })
+  source.actor_metadata.source_freshness_receipt.expires_at = '2026-12-16T00:00:00Z'
+  if (decemberRegression) {
+    context.scheduled_for = '2026-11-20T23:00:00Z'
+    context.platform_submission_gate.prior_gate = { status: 'uncertain' }
+    db.tables.social_content_publishes.push({ content_id: itemId, status: 'skipped', error_message: 'Cancelled' })
+    delete source.actor_metadata.source_freshness_receipt
+  }
+  return { calendar, item, work, source, context, campaign, receipts: db.tables.social_content_platform_submission_receipts }
+}
+
+describe('standard Instagram carousel recurring review', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(reviewNow)
+    vi.stubEnv('CRON_SECRET', 'synthetic-cron')
+    vi.stubEnv('SOCIAL_CALENDAR_PREPARATION_NOTIFICATIONS_ENABLED', 'true')
+    vi.mocked(runAgentSlackNotificationSweep).mockClear()
+  })
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); vi.restoreAllMocks() })
+  const sweep = async (query = '') => {
+    const response = await dueGate(new Request('http://localhost/api/cron/social-content-calendar-due-gates' + query,
+      { headers: { authorization: 'Bearer synthetic-cron' } }) as never)
+    expect(response.status).toBe(200)
+    return response.json()
+  }
+  it('reviews the exact approved carousel once, without generating Reels, editing the queue or rebinding evidence', async () => {
+    const { calendar, item, work, receipts } = carouselFixture()
+    const originals = structuredClone({ item, receipts })
+    const draftBuilder = vi.spyOn(intelligence, 'buildLinkedInYoutubeReviewDrafts')
+    expect(await prepareCampaignReviewBatch('campaign', { ...cycle, dryRun: true })).toMatchObject({ would_prepare_count: 1, prepared_count: 0 })
+    expect(db.writes).toEqual([])
+    const result = await prepareCampaignReviewBatch('campaign', cycle)
+    expect(result.rows[0]).toMatchObject({ state: 'ready', reason: '' })
+    expect(result.prepared_count).toBe(1)
+    expect(result.calendar_receipts).toEqual([expect.objectContaining({ state: 'ready', evidence_version: result.rows[0].lineage })])
+    expect(calendar.metadata.publish_preparation).toMatchObject({ status: 'ready', content_updated_at: version,
+      scheduled_for: slot, trigger_at: '2026-12-09T17:00:00.000Z', source_expires_at: '2026-12-16T00:00:00.000Z',
+      content_version: result.rows[0].content_version, review_path: '/admin/social-content/draft-0?step=copy' })
+    expect(work.metadata.channel_lanes.instagram_reels).toEqual({ status: 'not_started' })
+    expect(work.metadata.channel_lanes.instagram.draft_packet).toMatchObject({
+      channel: 'instagram', approval_status: 'in_review', enrichment_receipt: { status: 'passed' },
+      shared_source: { content_updated_at: version, evidence_ids: ['evidence'], scheduled_for: slot },
+      fields: { content_format: 'carousel', post_text: item.post_text, carousel_slide_urls: item.carousel_slide_urls,
+        practitioner_quality_receipt: { status: 'passed' } }, side_effects: { publish: false, schedule: false, approve: false },
+    })
+    receipts.reverse()
+    expect(await prepareCampaignReviewBatch('campaign', cycle)).toMatchObject({ ready: 1, prepared_count: 0, calendar_receipts: [] })
+    receipts.reverse()
+    expect({ item, receipts }).toEqual(originals)
+    expect(db.writes.map(w => w.table)).toEqual(['agent_work_items', 'agent_work_items', 'social_content_calendar_items'])
+    expect(draftBuilder).not.toHaveBeenCalled()
+  })
+  it.each(['', '?mode=review_backlog&campaign_id=campaign'])('uses the existing due gate once and detects date drift %s', async query => {
+    const { calendar, item } = carouselFixture()
+    item.status = 'draft'
+    await sweep(query ? query + '&dry_run=1' : '?dry_run=1')
+    expect(db.writes).toHaveLength(0)
+    expect(runAgentSlackNotificationSweep).not.toHaveBeenCalled()
+    await sweep(query)
+    expect(calendar.metadata.publish_preparation.status).toBe('ready')
+    await sweep(query)
+    expect(db.writes).toHaveLength(3)
+    expect(runAgentSlackNotificationSweep).not.toHaveBeenCalled()
+    calendar.scheduled_for = '2026-12-15T18:00:00Z'
+    vi.setSystemTime(reviewNow.getTime() + 1000)
+    await sweep(query)
+    expect(calendar.metadata.publish_preparation.status).toBe('blocked')
+    expect(item.rag_context.scheduled_for).toBe(slot)
+    expect(db.writes).toHaveLength(4)
+    expect(runAgentSlackNotificationSweep).not.toHaveBeenCalled()
+  })
+  it('keeps the approved December 15 cancellation blocked in projection, hourly and scheduled preparation', async () => {
+    const { campaign, item, calendar, receipts } = carouselFixture(true)
+    const originals = structuredClone({ item, receipts })
+    const projection = await getCampaignReviewBacklog(campaign, reviewNow)
+    expect(projection.rows[0]).toMatchObject({ state: 'blocked', reason: expect.stringMatching(/prior Instagram/) })
+    expect(await sweep()).toMatchObject({ preparation_blocked_count: 1, preparation_count: 0 })
+    expect(await sweep('?mode=review_backlog&campaign_id=' + campaign)).toMatchObject({ prepared_count: 0, calendar_receipts: [] })
+    await sweep()
+    expect(calendar.scheduled_for).toBe(slot)
+    expect(calendar.metadata.publish_preparation).toMatchObject({ status: 'blocked', retry_count: 0 })
+    expect(db.writes.map(w => w.table)).toEqual(['social_content_calendar_items'])
+    expect(runAgentSlackNotificationSweep).not.toHaveBeenCalled()
+    expect({ item, receipts }).toEqual(originals)
+  })
+  it('allows one recheck when missing immutable evidence arrives and loses a concurrent claim safely', async () => {
+    const { calendar, receipts } = carouselFixture()
+    const missing = receipts.pop()
+    await prepareCampaignReviewBatch('campaign', cycle)
+    expect(calendar.metadata.publish_preparation).toMatchObject({ status: 'blocked', retry_count: 0 })
+    receipts.push(missing)
+    vi.setSystemTime(reviewNow.getTime() + 1000)
+    const next = { ...cycle, now: new Date() }
+    db.race = true
+    expect((await prepareCampaignReviewBatch('campaign', next)).prepared_count).toBe(0)
+    expect(db.writes).toHaveLength(1)
+    expect((await prepareCampaignReviewBatch('campaign', next)).prepared_count).toBe(1)
+    expect(calendar.metadata.publish_preparation).toMatchObject({ status: 'ready', retry_count: 1 })
+    expect((await prepareCampaignReviewBatch('campaign', next)).calendar_receipts).toEqual([])
+    expect(db.writes).toHaveLength(4)
+  })
+  it('preserves existing Instagram review metadata during an unrelated channel preparation', async () => {
+    seed(1)
+    const work = db.tables.agent_work_items[0]
+    const lane = { status: 'in_review', draft_packet: { channel: 'instagram', fields: { content_format: 'carousel' } } }
+    work.metadata.channel_lanes = { instagram: structuredClone(lane) }
+    expect((await prepareCampaignReviewBatch('campaign', { now })).prepared_count).toBe(1)
+    expect(work.metadata.channel_lanes.instagram).toEqual(lane)
+  })
+  type Fixture = ReturnType<typeof carouselFixture>
+  const failures: Array<[string, (f: Fixture) => void]> = [
+    ['prior skipped publication', f => { db.tables.social_content_publishes.push({ content_id: f.item.id, status: 'skipped' }) }],
+    ['prior uncertain gate', f => { f.context.platform_submission_gate.prior_gate = { status: 'uncertain' } }],
+    ['prior claim', f => { f.context.platform_submission_gate.release_id = 'old' }],
+    ['active approval', f => { f.context.platform_submission_gate.status = 'approved' }],
+    ['scheduled queue', f => { f.item.scheduled_for = slot }],
+    ['stale queue time', f => { f.context.scheduled_for = '2026-11-20T23:00:00Z' }],
+    ['work date drift', f => { f.work.metadata.scheduled_for = '2026-12-15T17:00:00.000001Z' }],
+    ['future calendar version', f => { f.calendar.updated_at = slot }],
+    ['elapsed slot', f => { f.calendar.scheduled_for = f.context.scheduled_for = f.work.metadata.scheduled_for = reviewNow.toISOString() }],
+    ['JIT older than 48h at slot', f => { f.calendar.metadata.jit_refreshed_at = '2026-12-13T16:59:59Z' }],
+    ['missing linked research', f => { db.tables.social_content_research_packets = [] }],
+    ['unrelated fresh research', f => { f.source.id = 'other'; f.work.metadata.research_packet_ids = ['other'] }],
+    ['stale freshness version', f => { f.source.updated_at = '2026-12-12T12:00:00Z' }],
+    ['expiry exactly at slot', f => { f.source.actor_metadata.source_freshness_receipt.expires_at = slot }],
+    ['undated source', f => { delete f.source.actor_metadata.source_freshness_receipt }],
+    ['unscored outlier', f => { delete f.source.outlier_score }],
+    ['privacy gap', f => { delete f.source.privacy_notes }],
+    ['unresolved redaction', f => { f.context.practitioner_content_quality.evidence_packet.redaction_receipt.status = 'pending' }],
+    ['missing practitioner record', f => { delete f.context.practitioner_content_quality }],
+    ['internal slide instructions', f => { f.item.carousel_slides[0].headline = 'System prompt: revise this text' }],
+    ['duplicate receipt', f => { f.receipts[2].receipt_id = f.receipts[0].receipt_id }],
+    ['missing receipt', f => { f.receipts.pop() }],
+    ['conflicting packet identity', f => { f.context.mobile_decision_review.receipts.privacy.social_content_id = 'other' }],
+    ['wrong owner', f => { f.receipts[2].calendar_item_id = 'other' }],
+    ['receipt microsecond drift', f => { f.receipts[0].content_updated_at = version.replace('456', '457') }],
+    ['receipt payload mismatch', f => { f.receipts[1].receipt_payload.external_execution = true }],
+    ['wrong manifest', f => { f.calendar.metadata.visual_source_manifest_sha256 = 'b'.repeat(64) }],
+    ['reordered assets', f => { f.item.carousel_slide_urls = [...f.item.carousel_slide_urls].reverse() }],
+    ['reordered hashes', f => { f.context.mobile_decision_review.asset_sha256s = [...approvedRasterHashes(8)].reverse() }],
+    ['external execution', f => { f.calendar.metadata.schedule_enabled = true }],
+    ['wrong channel', f => { f.item.target_platforms = ['instagram_reels'] }],
+    ['non-carousel', f => { f.item.content_format = 'single_image' }],
+  ]
+  it.each(failures)('blocks %s without retrying or writing queue or evidence', async (_label, change) => {
+    const f = carouselFixture()
+    change(f)
+    const result = await prepareCampaignReviewBatch('campaign', cycle)
+    expect(result.prepared_count).toBe(0)
+    expect(f.calendar.metadata.publish_preparation).toMatchObject({ status: 'blocked', retry_count: 0 })
+    expect((await prepareCampaignReviewBatch('campaign', cycle)).calendar_receipts).toEqual([])
+    expect(db.writes.map(w => w.table)).toEqual(['social_content_calendar_items'])
+  })
 })

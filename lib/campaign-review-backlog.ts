@@ -18,7 +18,8 @@ import {
   socialChannelReviewPublicCopyFields,
 } from '@/lib/social-content-intelligence'
 import { HORMOZI_FRAMEWORK_TYPES, type HormoziFrameworkType } from '@/lib/social-content'
-import { validateSocialPublicCopyFields } from '@/lib/social-content-lifecycle'
+import { validateSocialContentFinalCopyQuality, validateSocialPublicCopyFields } from '@/lib/social-content-lifecycle'
+import { carouselPreparationBlocker, loadCarouselEvidence } from '@/lib/instagram-carousel-preparation'
 import {
   buildPractitionerContentQualityScaffold,
   PRACTITIONER_CONTENT_QUALITY_VERSION,
@@ -426,14 +427,18 @@ function packetReadiness(input: {
   youtubeDescriptionResearchPackets: Row[]
 }) {
   const enriched = enrichCampaignReviewInsight({ insight: input.insight, metadata: input.metadata })
-  const drafts = buildLinkedInYoutubeReviewDrafts({
+  // Standard Instagram is a review of the existing carousel. The intelligence
+  // builder creates a Reel and the practitioner builder can rewrite the queue.
+  const drafts = input.channel === 'instagram' ? null : buildLinkedInYoutubeReviewDrafts({
     insight: enriched.insight,
     generatedAt: input.generatedAt,
     latestFeedback: record(input.metadata.autoresearch_feedback_latest),
     calibrationReferences: input.calibrationReferences,
     youtubeDescriptionResearchPackets: input.youtubeDescriptionResearchPackets,
   })
-  const copyQualityGate = validateSocialPublicCopyFields(socialChannelReviewPublicCopyFields(drafts))
+  const copyQualityGate = drafts
+    ? validateSocialPublicCopyFields(socialChannelReviewPublicCopyFields(drafts))
+    : validateSocialContentFinalCopyQuality(input.socialContent)
   const enrichmentReceipt = buildSocialContentEnrichmentReceipt({
     insight: enriched.insight,
     copyQualityGate,
@@ -441,20 +446,31 @@ function packetReadiness(input: {
     synthesizedCampaignFields: enriched.synthesizedFields,
     calibrationReferences: input.calibrationReferences,
   })
-  for (const draft of Object.values(drafts)) draft.enrichment_receipt = enrichmentReceipt
-
-  if (!isSocialContentIntelligenceChannel(input.channel)) {
+  const draft = drafts && isSocialContentIntelligenceChannel(input.channel) ? drafts[input.channel] : null
+  if (!draft && input.channel !== 'instagram') {
     return { packet: null, blockers: ['This channel needs a manual Social Content review.'], practitionerGate: null, socialContentUpdate: null, recoveryTarget: 'social_insights' as const }
   }
-  const packet = drafts[input.channel]
+  if (draft) draft.enrichment_receipt = enrichmentReceipt
+  const item = input.socialContent
+  const packet = draft ?? {
+    channel: 'instagram', generated_at: input.generatedAt, approval_status: 'in_review',
+    shared_source: { content_updated_at: item.updated_at, scheduled_for: record(item.rag_context).scheduled_for },
+    fields: {
+      content_format: 'carousel', post_text: item.post_text, cta: item.cta_text, cta_url: item.cta_url,
+      hashtags: item.hashtags, carousel_slides: item.carousel_slides, carousel_slide_urls: item.carousel_slide_urls,
+    } as Record<string, unknown>,
+    enrichment_receipt: enrichmentReceipt, side_effects: REVIEW_SIDE_EFFECTS,
+  }
   const youtubeDescriptionReadiness = input.channel === 'youtube'
-    ? validateYouTubeDescriptionReviewPacket(packet)
+    ? validateYouTubeDescriptionReviewPacket(draft)
     : null
-  const preparation = buildAutomaticPractitionerContent(input)
+  const preparation = draft ? buildAutomaticPractitionerContent(input)
+    : { item, update: null, blockers: requiresPractitionerContentQuality(item) ? [] : ['Attach the passing practitioner evidence and redaction receipt to the existing carousel.'] }
   const practitionerGate = preparation.blockers.length
     ? null
     : validatePractitionerContentQuality(preparation.item)
-  const privacyNotes = packet.orchestration_evidence?.visual_reinforcement.privacy_notes ?? []
+  const privacyNotes = draft ? draft.orchestration_evidence?.visual_reinforcement.privacy_notes ?? []
+    : input.evidence.map(row => text(row.privacy_notes).trim()).filter(Boolean)
   const blockers = [
     ...enrichmentReceipt.blockers,
     ...(enrichmentReceipt.checks.research_frameworks.status === 'passed' ? [] : ['Approved usable-framework receipt is missing.']),
@@ -544,7 +560,8 @@ async function load(campaignId: string) {
   const calibrationRows = checked(calibrationResult) as SocialContentCalibrationHistoryRow[]
   const calibrationReferences = selectSocialContentHistoryReferences(calibrationRows, 3)
   const youtubeDescriptionResearchPackets = checked(youtubeDescriptionResult) as Row[]
-  return { campaign, calendar, works, evidence, drafts, calibrationReferences, youtubeDescriptionResearchPackets }
+  const carousels = await loadCarouselEvidence(calendar, drafts)
+  return { campaign, calendar, works, evidence, drafts, calibrationReferences, youtubeDescriptionResearchPackets, carousels }
 }
 type Snapshot = Awaited<ReturnType<typeof load>>
 function project(s: Snapshot, now: Date): ReviewProjection {
@@ -570,6 +587,11 @@ function project(s: Snapshot, now: Date): ReviewProjection {
       ? new Date(Math.min(...freshness.map(item => Date.parse(item.expiresAt!)))).toISOString() : null
     const lanes = record(wm.channel_lanes), lane = record(lanes[c.channel]), packet = record(lane.draft_packet)
     const draft = s.drafts.find(d => d.id === c.social_content_id)
+    const carousel = c.channel === 'instagram' && draft?.content_format === 'carousel'
+    const carouselEvidence = carousel ? s.carousels.get(c.social_content_id) : undefined
+    const { publish_preparation, ...calendarInputs } = cm
+    const previous = record(publish_preparation)
+    const saved = record(record(wm.rolling_review)[c.channel])
     const lineage = hash({
       campaign: s.campaign.id,
       calendar: c.id,
@@ -593,15 +615,24 @@ function project(s: Snapshot, now: Date): ReviewProjection {
         content_calibration: record(draft.rag_context).content_calibration,
       } : null,
       calibration_references: s.calibrationReferences,
+      ...(carousel && { carousel: {
+        scheduled_for: c.scheduled_for, trigger_at: due, due_status: c.due_status,
+        handoff_time: wm.scheduled_for, handoff_source: w?.source_id, external_execution_enabled: wm.external_execution_enabled,
+        calendarInputs, draft, carouselEvidence,
+      } }),
     })
+    const carouselBlocker = carousel && draft && w && wid
+      ? carouselPreparationBlocker(c, w, draft, carouselEvidence, evidence, now) : ''
     let href = wid ? `/admin/agents/social-insights/${encodeURIComponent(wid)}?channel=${encodeURIComponent(c.channel)}` : `/admin/agents/content-intelligence?section=calendar&calendar_item=${encodeURIComponent(c.id)}#content-calendar-gate`
+    if (carousel) href = `/admin/social-content/${encodeURIComponent(c.social_content_id)}?step=copy`
     let reason = '', state: ReviewRow['state'] = 'eligible'
     if (s.campaign.status !== 'active') reason = 'Activate the campaign before preparing review batches.'
     else if (c.authorization_status !== 'authorized') reason = 'Authorize this calendar handoff.'
     else if (!w || w.source_type !== 'social_content_calendar_authorization' || wm.draft_handoff_only !== true || wm.calendar_item_id !== c.id || wm.campaign_id !== s.campaign.id || wm.social_content_id !== c.social_content_id || wm.channel !== c.channel || wm.campaign_phase !== c.campaign_phase) reason = 'Recover the authorized calendar handoff.'
     else if (wm.external_execution_enabled === true || Object.keys(REVIEW_SIDE_EFFECTS).some(key => record(wm.side_effects)[key] === true)) reason = 'This handoff has external execution enabled; review its existing controls.'
-    else if (!isSocialContentIntelligenceChannel(c.channel)) reason = 'This channel needs a manual Social Content review.'
+    else if (!carousel && !isSocialContentIntelligenceChannel(c.channel)) reason = 'This channel needs a manual Social Content review.'
     else if (!c.social_content_id || !draft) reason = 'Recover the linked Social Content draft.'
+    else if (carouselBlocker) reason = carouselBlocker
     else if (!['draft', 'approved', 'scheduled', 'published'].includes(draft.status)) reason = 'Recover the rejected Social Content draft before preparing.'
     else if (!ids.length || evidence.some((e, index) => !e || e.status !== 'approved' || e.pattern_status !== 'usable_framework' || !text(e.source_url) || !Number.isFinite(e.outlier_score) || !Object.keys(record(e.pattern_packet)).length || !freshness[index].expiresAt || Date.parse(freshness[index].expiresAt) <= now.getTime())) {
       const usable = evidence.filter((e, index) => e && e.status === 'approved' && e.pattern_status === 'usable_framework' && text(e.source_url) && Number.isFinite(e.outlier_score) && Object.keys(record(e.pattern_packet)).length && freshness[index].expiresAt && Date.parse(freshness[index].expiresAt) > now.getTime()).length
@@ -611,12 +642,22 @@ function project(s: Snapshot, now: Date): ReviewProjection {
       reason = `Current approved, attributable, outlier-scored usable-framework research packets observed: ${usable}; required: ${Math.max(1, ids.length)}. Stale packets observed: ${stale}; required: 0. Undated freshness windows observed: ${undated}; required: 0. Unscored packets observed: ${unscored}; required: 0. Refresh or replace the linked research evidence in Social Insights.`
     }
     else if (!Object.keys(insight).length) reason = 'Link approved evidence to complete the insight.'
-    else if (['approved', 'published', 'scheduled'].includes(draft.status) || lane.status === 'approved') state = 'reviewed'
+    else if ((!carousel && ['approved', 'published', 'scheduled'].includes(draft.status)) || lane.status === 'approved') state = 'reviewed'
     else if (lane.status === 'blocked' && !text(lane.decision_note)) reason = 'Add revision feedback in the existing review panel.'
     if (reason === 'Authorize this calendar handoff.' || reason === 'Recover the authorized calendar handoff.') href = `/admin/agents/content-intelligence?section=calendar&calendar_item=${encodeURIComponent(c.id)}#content-calendar-gate`
     if ((reason === 'This channel needs a manual Social Content review.' || reason === 'Recover the rejected Social Content draft before preparing.') && c.social_content_id) href = `/admin/social-content/${encodeURIComponent(c.social_content_id)}`
-    const saved = record(record(wm.rolling_review)[c.channel])
     const claim = record(record(wm.rolling_review_claims)[c.channel])
+    if (!reason && carousel && previous.status === 'ready'
+      && (previous.scheduled_for !== c.scheduled_for || previous.trigger_at !== due
+        || previous.source_lineage !== lineage || previous.evidence_version !== lineage
+        || previous.content_version !== saved.content_version || previous.source_expires_at !== sourceExpiresAt
+        || previous.social_content_id !== draft?.id || previous.content_updated_at !== draft?.updated_at
+        || lane.status !== 'in_review' || packet.approval_status !== 'in_review')) {
+      reason = 'Recheck the existing Instagram preparation. The calendar time or reviewed version has changed.'
+    }
+    if (!reason && carousel && previous.status === 'blocked' && previous.evidence_version === lineage) {
+      reason = text(previous.blocker) || 'Resolve the Instagram preparation blocker before retrying this evidence version.'
+    }
     if (!reason && state === 'eligible' && lane.status === 'in_review' && packet.approval_status === 'in_review') {
       const source = record(packet.shared_source)
       const packetFields = record(packet.fields)
@@ -630,6 +671,9 @@ function project(s: Snapshot, now: Date): ReviewProjection {
       if (!practitionerReceiptAttached) {
         reason = 'The prepared packet is missing its passed practitioner-quality receipt. Resolve the linked Social Content checks, then prepare it again.'
         state = 'blocked'
+      } else if (carousel && (packet.channel !== 'instagram' || source.content_updated_at !== draft?.updated_at
+        || saved.content_version !== hash({ packet, lineage }) || Date.parse(text(saved.prepared_at)) > now.getTime())) {
+        reason = 'Recheck the Instagram carousel. Its packet, evidence version or scheduled time has changed.'
       } else if (existingMatches && saved.lineage === lineage && text(saved.content_version) && Number.isFinite(Date.parse(text(saved.prepared_at))) && saved.trigger_at === due && saved.source_expires_at === sourceExpiresAt && Number.isFinite(Date.parse(text(saved.source_expires_at))) && Date.parse(text(saved.source_expires_at)) > now.getTime() && saved.review_path === `/admin/social-content/${encodeURIComponent(c.social_content_id)}?step=copy`) state = 'ready'
       else { reason = 'The prepared packet lacks a current version, trigger, or exact calendar binding. Recheck the source and revise it in the existing review panel.'; state = 'blocked' }
     }
@@ -648,6 +692,7 @@ function project(s: Snapshot, now: Date): ReviewProjection {
       id: c.id,
       title: c.title,
       channel: c.channel,
+      ...(carousel && { content_format: 'carousel' }),
       phase: c.campaign_phase,
       scheduled_for: text(c.scheduled_for),
       trigger_at: due,
@@ -690,6 +735,7 @@ async function syncDueCalendarPreparation(
     const work = snapshot.works.find(item => item.id === row.work_item_id)
     const saved = record(record(work?.metadata).rolling_review)[row.channel]
     const review = record(saved)
+    if (row.channel === 'instagram' && claimIsActive(record(record(work?.metadata).rolling_review_claims).instagram, row.lineage, now)) continue
     const ready = row.state === 'ready' && Boolean(row.social_content_id && row.content_version
       && review.lineage === row.lineage && review.content_version === row.content_version
       && Number.isFinite(Date.parse(text(review.prepared_at))) && review.trigger_at === row.trigger_at
@@ -703,11 +749,15 @@ async function syncDueCalendarPreparation(
       && previous.trigger_at === row.trigger_at && previous.scheduled_for === calendar.scheduled_for
       && previous.source_expires_at === row.source_expires_at) continue
     if (!ready && previous.status === 'blocked' && previous.evidence_version === row.lineage
-      && previous.blocker === blocker && previous.recovery_action === recoveryPath) continue
-    const attempt = preparationAttempt({ previous, evidenceVersion: row.lineage, ready })
+      && (row.channel === 'instagram' || (previous.blocker === blocker && previous.recovery_action === recoveryPath))) continue
+    // Count the changed evidence that recovered a blocked carousel once, even
+    // when this cycle has already produced a ready work packet.
+    const retryingCarousel = row.channel === 'instagram' && previous.status === 'blocked'
+    const attempt = preparationAttempt({ previous, evidenceVersion: row.lineage, ready: ready && !retryingCarousel })
     const preparation = ready ? {
       status: 'ready', prepared_at: review.prepared_at, trigger_at: row.trigger_at,
       work_item_id: row.work_item_id, social_content_id: row.social_content_id,
+      ...(row.channel === 'instagram' && { content_updated_at: snapshot.drafts.find(d => d.id === row.social_content_id)?.updated_at }),
       action: 'review_receipt_backed_social_content_package', review_path: review.review_path,
       content_version: row.content_version, source_lineage: row.lineage,
       source_expires_at: row.source_expires_at, source_freshness_status: 'fresh',
@@ -802,7 +852,7 @@ export async function prepareCampaignReviewBatch(id: string, options: {
     let w = current.works.find(w => w.id === live!.work_item_id)!, wm = record(w.metadata)
     const evidence = current.evidence.filter(e => live!.evidence_ids.includes(e.id)).map(e => ({ ...e, packet_id: e.id }))
     const insight = { ...record(wm.insight), approved_research_patterns: evidence }
-    if (!isSocialContentIntelligenceChannel(live.channel)) {
+    if (live.channel !== 'instagram' && !isSocialContentIntelligenceChannel(live.channel)) {
       blockedItems.push({
         calendar_item_id: live.id,
         reason: 'This channel needs a manual Social Content review.',
@@ -862,7 +912,7 @@ export async function prepareCampaignReviewBatch(id: string, options: {
       w = current.works.find(work => work.id === live!.work_item_id)!
       wm = record(w.metadata)
     }
-    if (!isSocialContentIntelligenceChannel(live.channel)) continue
+    if (live.channel !== 'instagram' && !isSocialContentIntelligenceChannel(live.channel)) continue
     const channel = live.channel
     const claimToken = hash({ calendar_item_id: live.id, lineage: live.lineage, trigger_at: live.trigger_at })
     const claimedMetadata = {
@@ -893,14 +943,15 @@ export async function prepareCampaignReviewBatch(id: string, options: {
     const packet = readiness.packet
     Object.assign(packet.shared_source, { campaign_id: id, calendar_item_id: live.id, work_item_id: w.id, social_content_id: live.social_content_id, evidence_ids: live.evidence_ids, campaign_phase: live.phase, channel: live.channel })
     const contentVersion = hash({ packet, lineage: live.lineage })
-    const lanes = normalizeSocialChannelLanes(claimedWorkMetadata.channel_lanes)
-    lanes[channel] = { ...lanes[channel], status: 'in_review', draft_packet: packet, review_requested_at: now.toISOString(), updated_at: now.toISOString() }
+    const existingLanes = record(claimedWorkMetadata.channel_lanes)
+    const lanes = channel === 'instagram' ? existingLanes : { ...existingLanes, ...normalizeSocialChannelLanes(existingLanes) }
+    const channelLane = { ...record(lanes[channel]), status: 'in_review', draft_packet: packet, review_requested_at: now.toISOString(), updated_at: now.toISOString() }
     const reviewPath = live.social_content_id
       ? `/admin/social-content/${encodeURIComponent(live.social_content_id)}?step=copy`
       : `/admin/agents/social-insights/${encodeURIComponent(w.id)}?channel=${encodeURIComponent(channel)}`
     const updatedMetadata = {
       ...claimedWorkMetadata,
-      channel_lanes: lanes,
+      channel_lanes: { ...lanes, [channel]: channelLane },
       rolling_review_claims: {
         ...record(claimedWorkMetadata.rolling_review_claims),
         [channel]: {
@@ -957,7 +1008,9 @@ export async function prepareCampaignReviewBatch(id: string, options: {
       })
     }
   }
-  const campaignCandidates = options.dryRun ? null : await reconcileCampaignPreparationCandidatesSafely({
+  const scopedRows = s.calendar.filter(r => !selectedIds.size || selectedIds.has(r.id))
+  const instagramOnly = scopedRows.length > 0 && scopedRows.every(r => r.channel === 'instagram')
+  const campaignCandidates = options.dryRun || instagramOnly ? null : await reconcileCampaignPreparationCandidatesSafely({
     campaignIds: [id],
     triggerSource: options.scheduled ? 'scheduled_campaign_review_preparation' : 'campaign_review_preparation',
     now,

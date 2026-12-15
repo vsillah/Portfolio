@@ -86,11 +86,12 @@ function isDryRun(request: NextRequest, body: Record<string, unknown>) {
 
 type BlockerReceipt = { blockedAt: string; evidenceVersion: string }
 
-function notificationIds(rows: Array<{ id: string; state: string; trigger_at: string }>, now: Date, blockerReceipts: Map<string, BlockerReceipt>) {
+function notificationIds(rows: Array<{ id: string; state: string; trigger_at: string; channel?: string; content_format?: string }>, now: Date, blockerReceipts: Map<string, BlockerReceipt>) {
   // A newly persisted preparation blocker can supersede an eligible backlog
   // projection, so the write receipt is authoritative for blocked notices.
+  const internal = new Set(rows.filter(row => row.channel === 'instagram' && row.content_format === 'carousel').map(row => row.id))
   return [...new Set([...blockerReceipts.keys(), ...rows.filter(row => row.state === 'ready'
-    && Date.parse(row.trigger_at) <= now.getTime()).map(row => row.id)])]
+    && Date.parse(row.trigger_at) <= now.getTime()).map(row => row.id)])].filter(id => !internal.has(id))
 }
 
 function currentBlockerReceipts(receipts: Array<{ calendar_item_id: string; state: string; evidence_version: string }>, now: Date) {
@@ -187,10 +188,18 @@ function isWithinPreparationWindow(item: SocialContentCalendarItem, now: Date) {
     && triggerAt <= now.getTime()
 }
 
+function isInstagramCarousel(item: SocialContentCalendarItem) {
+  const queue = item.social_content_queue
+  return item.channel === 'instagram' && queue && 'content_format' in queue && queue.content_format === 'carousel'
+}
+
 function needsPublishPreparation(item: SocialContentCalendarItem, now: Date) {
   if (item.authorization_status !== 'authorized' || !isWithinPreparationWindow(item, now)) return false
   const queue = item.social_content_queue
   if (!queue || !['draft', 'approved'].includes(queue.status)) return false
+  // A prior calendar receipt alone cannot attest to current queue, source,
+  // publication and immutable receipt versions. The backlog dedupes the write.
+  if (isInstagramCarousel(item)) return !['completed', 'cancelled'].includes(item.due_status)
   return !preparationAlreadyRecorded(item, now)
 }
 
@@ -219,7 +228,7 @@ async function collectDueGateCandidates(input: {
         attraction_campaigns (id, name, slug, status, starts_at, ends_at),
         agent_work_items (id, title, status, priority),
         social_content_queue (
-          id, status, platform, target_platforms, post_text, scheduled_for, rag_context,
+          id, status, platform, content_format, target_platforms, post_text, scheduled_for, rag_context,
           social_content_publishes (id, platform, status)
         )
       `), 'calendar')
@@ -417,7 +426,7 @@ async function runDueGateSweep(request: NextRequest) {
     }
 
     if (dryRun) {
-      const slackDryRun = candidates.length + preparationCandidates.length + recalibrationCandidates.length > 0
+      const slackDryRun = candidates.length + recalibrationCandidates.length > 0 || preparationCandidates.some(item => !isInstagramCarousel(item))
         ? await runAgentSlackNotificationSweep({
             mode: 'immediate',
             kinds: ['social_calendar_approval_due'],
@@ -595,6 +604,24 @@ async function runDueGateSweep(request: NextRequest) {
         continue
       }
 
+      if (isInstagramCarousel(item)) {
+        // Let the same version-checked write own both scheduled and hourly
+        // preparation. Never replay the earlier scan's metadata over a new slot.
+        const result = await prepareCampaignReviewBatch(item.campaign_id, {
+          now, calendarItemIds: [item.id], dueOnly: true, preserveSocialContent: true, syncCalendarPreparation: true,
+        })
+        const receipt = result.calendar_receipts.find(r => r.calendar_item_id === item.id)
+        const row = result.rows.find(r => r.id === item.id)
+        if (!receipt || !row || receipt.evidence_version !== row.lineage) continue
+        if (receipt.state === 'blocked') {
+          const blocked = result.blocked_items.find(r => r.calendar_item_id === item.id)
+          preparationBlocked.push({ calendar_item_id: row.id, blocker: blocked?.reason || row.reason, recovery_action: blocked?.recovery_action || row.href })
+        } else if (row.state === 'ready' && row.work_item_id && row.social_content_id && row.content_version) {
+          prepared.push({ calendar_item_id: row.id, social_content_id: row.social_content_id, work_item_id: row.work_item_id,
+            review_path: row.href, content_version: row.content_version, source_expires_at: row.source_expires_at })
+        }
+        continue
+      }
       const before = await getCampaignReviewBacklog(item.campaign_id, now)
       const current = before.rows.find(row => row.id === item.id)
       const evidenceVersion = current?.lineage ?? `missing:${item.id}`
@@ -747,8 +774,8 @@ async function runDueGateSweep(request: NextRequest) {
     }
 
     const preparationNotificationResult = await notifyCalendarPreparation(preparationCandidates
-      .filter(item => parseMetadata(parseMetadata(item.metadata).publish_preparation).status !== 'blocked'
-        || blockerReceipts.has(item.id)).map(item => item.id), {
+      .filter(item => !isInstagramCarousel(item) && (parseMetadata(parseMetadata(item.metadata).publish_preparation).status !== 'blocked'
+        || blockerReceipts.has(item.id))).map(item => item.id), {
       dryRun: false, triggerSource: `${triggerSource}_preparation`, blockerReceipts,
     })
 
