@@ -54,6 +54,63 @@ beforeEach(() => {
 })
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
+describe('Instagram image receipt readback', () => {
+  const second = '2031-03-01T07:08:09'
+  afterEach(() => { vi.useRealTimers() })
+
+  function publishWithReadback(milliseconds: string, returned: Record<string, unknown>) {
+    vi.useFakeTimers({ now: new Date(`${second}.${milliseconds}Z`) })
+    // Model database serialization without mutating the adapter's original patch.
+    mocks.from.mockImplementation((table: string) => {
+      const query = store.admin.from(table)
+      if (table === 'social_content_publishes') {
+        const update = query.update
+        query.update = (patch: Record<string, unknown>) => update(patch.status === 'published' ? { ...patch, ...returned } : patch)
+      }
+      return query
+    })
+    create().mockResolvedValueOnce(container('FINISHED')).mockResolvedValueOnce(Response.json({ id: '999' }))
+    return dispatch()
+  }
+
+  it.each([
+    ['457', '.457+00:00'], ['120', '.12+00:00'], ['100', '.1Z'], ['000', '+00:00'],
+    ['000', 'Z'], ['005', '.005000+00:00'], ['457', '.457000Z'],
+  ])('confirms .%sZ returned as %s exactly once', async (milliseconds, suffix) => {
+    const published_at = second + suffix
+    const result = await publishWithReadback(milliseconds, { published_at })
+    expect(result.status).toBe(200)
+    expect(result.body).toMatchObject({ published: true, reconciliation_required: false })
+    expect(store.publish()).toMatchObject({ published_at, status: 'published', platform_post_id: '999' })
+    expect(gate()).toMatchObject({ status: 'submitted', confirmed_platforms: { instagram: '999' } })
+    expect((await dispatch()).status).not.toBe(200)
+    expect(publishCalls()).toHaveLength(1)
+    expect(mocks.sync).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    { published_at: second + '.457001+00:00' },
+    { published_at: second + '.4571Z' },
+    { published_at: second + '.458Z' },
+    { published_at: second + '.457' },
+    { published_at: second + '.457+00' },
+    { published_at: '2031-03-01T08:08:09.457+01:00' },
+    { published_at: '2031-02-29T07:08:09.457Z' },
+    { published_at: null },
+    { published_at: second + '.457+00:00', platform_post_id: '998' },
+    { published_at: second + '.457+00:00', id: 'other-receipt' },
+    { published_at: second + '.457+00:00', error_message: 'conflicting evidence' },
+    { published_at: second + '.457+00:00', created_at: '2026-09-08T00:00:00+00:00' },
+  ])('locks a conflicting receipt %j without resubmission', async returned => {
+    const result = await publishWithReadback('457', returned)
+    expect(result.status).toBe(409)
+    expect(gate()).toMatchObject({ status: 'uncertain', reconciliation_required: true, instagram_image_post_id: '999' })
+    expect((await dispatch()).status).toBe(409)
+    expect(publishCalls()).toHaveLength(1)
+    expect(mocks.sync).not.toHaveBeenCalled()
+  })
+})
+
 describe('Instagram release ownership and durability', () => {
   it('binds and reads back the exact container before polling and preserves it through concurrent completion', async () => {
     const before = store.item().updated_at
