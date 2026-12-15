@@ -1,3 +1,4 @@
+import { isSocialReleaseLocked } from './social-release-safety'
 import { editorialInputVersion } from './video-editorial-quality'
 import { createHash } from 'node:crypto'
 import { hasSubmissionOrPublishEvidence, validateSocialContentFinalCopyQuality, type LifecycleItem } from './social-content-lifecycle'
@@ -31,8 +32,8 @@ export function hasSocialCopyReleaseEvidence(item: object): boolean {
   // Reuse durable lifecycle evidence, then conservatively lock in-flight or
   // uncertain outcomes even when the provider has not supplied an ID yet.
   const inFlight = ['claimed', 'submitting', 'publishing', 'submitted', 'uncertain', 'ambiguous']
-  const gate = record(record(row.rag_context).platform_submission_gate)
-  return gate.status === 'partially_submitted' || Object.keys(record(gate.confirmed_platforms)).length > 0 || inFlight.includes(String(gate.status)) || hasSubmissionOrPublishEvidence(row as LifecycleItem) || Boolean(row.scheduled_for) || inFlight.includes(row.status || '') ||
+  return isSocialReleaseLocked(row.rag_context) || hasSubmissionOrPublishEvidence(row as LifecycleItem)
+    || Boolean(row.scheduled_for) || inFlight.includes(row.status || '') ||
     (Array.isArray(row.publishes) && row.publishes.some(value => ['scheduled', ...inFlight].includes(String(record(value).status))))
 }
 export function socialCopyVersion(item: object) {

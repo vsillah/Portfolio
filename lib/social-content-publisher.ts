@@ -4,6 +4,10 @@ import { ACCELERATED_INSTAGRAM_ID, readInstagramEvidence } from '@/lib/accelerat
 import { randomUUID } from 'node:crypto'
 import { confirmedSocialPlatforms, hasAmbiguousSocialPublishRows, isSocialReleaseLocked, nextSocialReleaseVersion, socialReleaseGate } from '@/lib/social-release-safety'
 import { publishToFacebook } from '@/lib/publishing/facebook'
+import {
+  confirmedImageFailure, failureDigest, instagramDestination, instagramImageAccount, noPost, sameEvidence,
+  singleInstagramImage, type ImageAttempt,
+} from '@/lib/instagram-image-release'
 import { publishToInstagram } from '@/lib/publishing/instagram'
 import { isStandardInstagramCarousel, verifyInstagramRelease } from '@/lib/instagram-carousel-release'
 import { publishToLinkedIn } from '@/lib/publishing/linkedin'
@@ -135,7 +139,12 @@ export async function publishSocialContentItem(input: {
     return { status: 400, body: { error: 'No publish records found - approve the content first' } }
   }
 
-  if (hasAmbiguousPublishRowsForRelease(item, publishes)) {
+  const gate = socialReleaseGate(item.rag_context)
+  const imageRetry = gate.instagram_failures != null && gate.status === 'approved' && confirmedImageFailure(item, publishes)
+  if (imageRetry && (input.expectedUpdatedAt !== item.updated_at || !sameEvidence(targetPlatforms, ['instagram']))) {
+    return { status: 409, body: { error: 'An Instagram retry requires separate manual submission of the reviewed version.' } }
+  }
+  if (!imageRetry && (gate.instagram_failures != null || hasAmbiguousPublishRowsForRelease(item, publishes))) {
     return { status: 409, body: { error: 'Existing provider dispatch requires reconciliation before another release.', reconciliation_required: true } }
   }
 
@@ -145,7 +154,7 @@ export async function publishSocialContentItem(input: {
   }
   const safeLinkedInRetry = isRetryableLinkedInFailure(item, publishes)
   if (targetPlatforms?.some(platform => !publishes.some((row: PublishRecord) => row.platform === platform
-    && (row.status === 'pending' || (safeLinkedInRetry && platform === 'linkedin' && row.status === 'failed'))))) {
+    && (row.status === 'pending' || (imageRetry && platform === 'instagram') || (safeLinkedInRetry && platform === 'linkedin' && row.status === 'failed'))))) {
     return { status: 409, body: { error: 'Select only unsubmitted pending targets. Published targets cannot be repeated.' } }
   }
 
@@ -258,6 +267,18 @@ export async function publishSocialContentItem(input: {
     : !hasCurrentSocialReleaseApproval(item)) {
     return { status: 409, body: { error: 'Final platform approval does not match the current content version. Reload and approve the release.' } }
   }
+  const image = singleInstagramImage(item, publishPlatforms)
+  const imageAccount = image ? instagramImageAccount(platformConfigs) : null
+  const imageRows = pendingPublishes.filter((r: PublishRecord) => r.platform === 'instagram')
+  if (image && (!imageAccount || imageAccount.id !== gate.instagram_account_id || gate.instagram_destination !== instagramDestination
+    || gate.instagram_image || gate.instagram_image_failure || gate.instagram_reconciliation || gate.reconciliation_required
+    || gate.instagram_image_post_id != null || gate.instagram_image_status != null || !noPost(gate)
+    || (!Object.keys(confirmedSocialPlatforms(item.rag_context)).length && (gate.release_id || gate.claimed_at || gate.release_platforms))
+    || gate.submit_after_approval !== false || !gate.approved_by || !gate.approved_at || !gate.approved_version
+    || !noPost(item) || imageRows.length !== 1 || !imageRows[0].id || !imageRows[0].updated_at
+    || (!imageRetry && imageRows[0].error_message != null))) {
+    return { status: 409, body: { error: 'Verify the approved Instagram destination and publish receipt before release.' } }
+  }
   const releaseId = randomUUID()
   const claimedVersion = nextSocialReleaseVersion(item.updated_at)
   const claimedContext = {
@@ -304,6 +325,10 @@ export async function publishSocialContentItem(input: {
       return { status: 409, body: { error: 'Instagram evidence changed at claim. Reconcile before retrying.', reconciliation_required: true } }
     }
   }
+  if (image && !sameEvidence(claimed, { ...item, rag_context: claimedContext, updated_at: ownedVersion })) {
+    return { status: 409, body: { error: 'Instagram claim changed. Reconcile the release.', reconciliation_required: true } }
+  }
+  const imageAttempt: ImageAttempt | undefined = image ? { claimed, receipt: imageRows[0] } : undefined
   const results = await Promise.allSettled(
     pendingPublishes.map(async (publish: PublishRecord): Promise<PlatformPublishResult> => {
       const platform = publish.platform as SocialPlatform
@@ -330,7 +355,7 @@ export async function publishSocialContentItem(input: {
         case 'instagram':
           return { platform, result: await publishToInstagram({
             ...payload, releaseClaimId: releaseId, carouselSlides: carousel ? item.carousel_slides : undefined, carouselSlideAltTexts: carousel?.pack.ordered_slides.map(s => s.alt_text),
-            carouselAssetHashes: carousel?.pack.binding.asset_sha256s, carouselReview: carousel?.pack, instagramAccountId: carousel?.accountId,
+            carouselAssetHashes: carousel?.pack.binding.asset_sha256s, carouselReview: carousel?.pack, instagramAccountId: carousel?.accountId ?? imageAccount?.id, imageAttempt,
           }) }
         case 'facebook':
           return { platform, result: await publishToFacebook(payload as never) }
@@ -400,7 +425,11 @@ export async function publishSocialContentItem(input: {
         approved_fingerprint: socialReleaseGate(item.rag_context).approved_fingerprint as string, error }
     }
   }
-  const selectedPublished = allConfirmed && Boolean(updatedPublishes)
+  const checkpoint = imageAttempt?.checkpoint
+  const imageOutcome = imageAttempt?.outcome
+  const imageVerified = checkpoint?.version && imageOutcome && updatedPublishes?.some(row => sameEvidence(row, imageOutcome))
+  const readiness = imageAttempt?.readiness
+  const selectedPublished = allConfirmed && (!image || Boolean(imageVerified)) && Boolean(updatedPublishes)
     && !hasAmbiguousSocialPublishRows(updatedPublishes!)
     && publishPlatforms.every(platform => updatedPublishes!.filter(row => row.platform === platform
       && row.status === 'published' && typeof row.platform_post_id === 'string' && row.platform_post_id.length > 0).length === 1)
@@ -411,19 +440,36 @@ export async function publishSocialContentItem(input: {
   const remainingPlatforms = (updatedPublishes ?? []).filter(row => row.status === 'pending').map(row => row.platform)
   const allPublished = selectedPublished && Boolean(updatedPublishes?.length) && updatedPublishes!.every(row =>
     row.status === 'published' && typeof row.platform_post_id === 'string' && row.platform_post_id.length > 0)
-  const finalContext = { ...claimedContext, platform_submission_gate: {
+  const finalGate: PublishRecord = {
     ...claimedContext.platform_submission_gate, status: allPublished ? 'submitted' : selectedPublished ? 'partially_submitted' : deterministicFailure ? 'approved' : 'uncertain',
     confirmed_platforms: confirmedPlatforms,
     reconciliation_required: !selectedPublished && !deterministicFailure,
     ...(deterministicFailure ? { deterministic_failure: deterministicFailure } : {}),
-  } }
+    ...(checkpoint && { instagram_image: checkpoint.image }),
+    ...(readiness && { instagram_image_status: readiness }),
+    ...(imageAttempt?.postId && { instagram_image_post_id: imageAttempt.postId }),
+  }
+  if (imageVerified && imageOutcome?.status === 'failed' && publishes.length === 1 && updatedPublishes?.length === 1
+    && (readiness === 'ERROR' || readiness === 'EXPIRED' || readiness === 'IN_PROGRESS')) {
+    finalGate.instagram_image_failure = failureDigest(finalGate, imageOutcome)
+  }
+  const finalContext = { ...claimedContext, platform_submission_gate: finalGate }
+  const finalVersion = checkpoint?.version ?? ownedVersion
   try {
-    const saved = await asQuery(admin.from('social_content_queue'))
-      .update({ rag_context: finalContext, updated_at: nextSocialReleaseVersion(ownedVersion),
+    let completion = asQuery(admin.from('social_content_queue'))
+      .update({ rag_context: finalContext, updated_at: nextSocialReleaseVersion(finalVersion),
         ...(allPublished ? { status: 'published', published_at: publishedAt } : {}) })
-      .eq('id', id).eq('updated_at', ownedVersion)
+      .eq('id', id).eq('updated_at', finalVersion)
       .eq('rag_context->platform_submission_gate->>release_id', releaseId)
-      .select('id').maybeSingle()
+    if (image) {
+      completion = completion.eq('status', item.status)
+        .eq('rag_context->platform_submission_gate->>status', 'submitting')
+        .eq('rag_context->platform_submission_gate->>approved_fingerprint', gate.approved_fingerprint)
+      completion = checkpoint?.version
+        ? completion.eq('rag_context->platform_submission_gate->instagram_image->>creation_id', checkpoint.image.creation_id)
+        : completion.is('rag_context->platform_submission_gate->instagram_image', null)
+    }
+    const saved = await completion.select('id').maybeSingle()
     if (saved.error || !saved.data) throw new Error('Release outcome was not saved')
   } catch {
     return { status: 409, body: { error: 'Provider outcome persistence is unconfirmed. Reconcile this release; do not resubmit.',

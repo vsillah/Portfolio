@@ -15,6 +15,7 @@ import {
 
 import { hasIntactSocialReleaseReceipts, socialReleaseFingerprint } from '@/lib/social-release-evidence'
 import { isAcceleratedCampaignRecordId } from '@/lib/accelerated-campaign-activation'
+import { confirmedImageFailure, instagramDestination, instagramImageAccount, sameEvidence, singleInstagramImage } from '@/lib/instagram-image-release'
 import { isStandardInstagramCarousel, verifyInstagramRelease } from '@/lib/instagram-carousel-release'
 import { confirmedSocialPlatforms, hasAmbiguousSocialPublishRows, socialReleaseGate, isSocialReleaseLocked, nextSocialReleaseVersion } from '@/lib/social-release-safety'
 
@@ -102,7 +103,10 @@ export async function POST(
     const itemRecord = asRecord(item)
     const previousGate = socialReleaseGate(itemRecord.rag_context)
     const continuation = previousGate.status === 'partially_submitted'
-    if (isSocialReleaseLocked(itemRecord.rag_context) && !continuation) {
+    const reapproveImage = previousGate.status === 'confirmed_failure' && previousGate.instagram_failures != null
+      && sameEvidence(body.platforms, ['instagram']) && body.submit_after_approval === false
+      && typeof body.instagram_failure_release_id === 'string'
+    if (isSocialReleaseLocked(itemRecord.rag_context) && !continuation && !reapproveImage) {
       return NextResponse.json({ error: 'Release is submitting or requires reconciliation. Reload the current release evidence.' }, { status: 409 })
     }
     if (typeof body.expected_updated_at !== 'string' || body.expected_updated_at !== itemRecord.updated_at) {
@@ -142,7 +146,10 @@ export async function POST(
       .select('*')
       .eq('content_id', id)
 
-    if (publishReadError || !existingPublishes || hasAmbiguousSocialPublishRows(existingPublishes)
+    const resolved = reapproveImage && existingPublishes && confirmedImageFailure(itemRecord, existingPublishes)
+    if (publishReadError || !existingPublishes || (reapproveImage
+      ? !resolved || resolved.image.release_id !== body.instagram_failure_release_id
+      : hasAmbiguousSocialPublishRows(existingPublishes))
       || (continuation ? !hasIntactSocialReleaseReceipts(itemRecord, existingPublishes)
         : existingPublishes.some((row: Record<string, unknown>) => row.status === 'published'))) {
       return NextResponse.json({ error: 'Existing provider release evidence requires reconciliation before a new final approval.' }, { status: 409 })
@@ -195,6 +202,11 @@ export async function POST(
       )
     }
 
+    const image = singleInstagramImage(itemRecord, targetPlatforms)
+    const account = image ? instagramImageAccount(platformConfigs) : null
+    if (image && (!account || (resolved && account.id !== resolved.image.account_id))) {
+      return NextResponse.json({ error: 'Verify the configured Instagram destination before approval.' }, { status: 409 })
+    }
     const approvedAt = nextSocialReleaseVersion(itemRecord.updated_at)
     const updatedRagContext = {
       ...asRecord(itemRecord.rag_context),
@@ -204,6 +216,8 @@ export async function POST(
         status: 'approved',
         approved_version: itemRecord.updated_at,
         ...(carousel && { instagram_account_id: carousel.accountId }),
+        ...(account && { instagram_account_id: account.id, instagram_destination: instagramDestination }),
+        ...(resolved && { instagram_failure_release_id: resolved.image.release_id }),
         approved_fingerprint: socialReleaseFingerprint(itemRecord),
         approved_at: approvedAt,
         approved_by: authResult.user.id,
@@ -230,7 +244,7 @@ export async function POST(
       return NextResponse.json({ error: 'Final approval was not confirmed. Reload the current content before retrying.' }, { status: 409 })
     }
 
-    const { error: upsertError } = await admin.from('social_content_publishes')
+    const { error: upsertError } = resolved ? { error: null } : await admin.from('social_content_publishes')
       .upsert(targetPlatforms.map(platform => ({ content_id: id, platform, status: 'pending' as const })),
         { onConflict: 'content_id,platform', ignoreDuplicates: true })
     if (upsertError) {
