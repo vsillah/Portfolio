@@ -63,7 +63,7 @@ async function updatePublishStatus(
   contentId: string,
   platform: SocialPlatform,
   status: PublishStatus,
-  extra?: { platform_post_id?: string; platform_post_url?: string; error_message?: string }
+  extra?: { platform_post_id?: string; platform_post_url?: string | null; error_message?: string }
 ) {
   const admin = supabaseAdmin
   if (!admin) return
@@ -124,8 +124,40 @@ async function postGraph(apiVersion: string, path: string, params: Record<string
   return data
 }
 
-function platformPostUrl(pageId: string, postId: string) {
-  return `https://www.facebook.com/${pageId}/posts/${postId}`
+async function readFacebookPermalink(
+  apiVersion: string,
+  pageId: string,
+  postId: string,
+  accessToken: string,
+): Promise<string | undefined> {
+  const [, ownerId, postSuffix] = /^(?:(\d+)_)?(\d+)$/.exec(postId) ?? []
+  if (!postSuffix || (ownerId && ownerId !== pageId) || !/^v\d+\.\d+$/.test(apiVersion)) return
+
+  try {
+    const url = new URL(graphUrl(apiVersion, postId))
+    url.searchParams.set('fields', 'id,from{id},is_published,permalink_url')
+    const response = await fetch(url.toString(), {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${accessToken}` },
+      redirect: 'error',
+      cache: 'no-store',
+      credentials: 'omit',
+      signal: AbortSignal.timeout(5000),
+    })
+    if (!response.ok || response.redirected) return
+
+    const post = parseJson(await response.text())
+    if (!post || post.error || post.id !== postId || post.is_published !== true) return
+    if (!post.from || typeof post.from !== 'object' || !('id' in post.from) || post.from.id !== pageId) return
+    if (typeof post.permalink_url !== 'string') return
+
+    // The public Page segment can differ from the API Page ID. Only the post suffix is shared.
+    const permalink = /^https:\/\/(?:www\.)?facebook\.com\/[A-Za-z0-9][A-Za-z0-9._-]*\/posts\/(\d+)\/?$/.exec(post.permalink_url)
+    return permalink?.[1] === postSuffix ? post.permalink_url : undefined
+  } catch {
+    // The POST already succeeded. A missing permalink must never trigger another submission.
+    return undefined
+  }
 }
 
 export async function publishToFacebook(payload: FacebookPublishPayload): Promise<FacebookPublishResult> {
@@ -182,10 +214,10 @@ export async function publishToFacebook(payload: FacebookPublishPayload): Promis
 
     if (!platformPostId) throw new Error('Facebook publish response missing post ID')
 
-    const url = platformPostUrl(pageId, platformPostId)
+    const url = await readFacebookPermalink(apiVersion, pageId, platformPostId, accessToken)
     await updatePublishStatus(payload.contentId, 'facebook', 'published', {
       platform_post_id: platformPostId,
-      platform_post_url: url,
+      platform_post_url: url ?? null,
     })
 
     return {
