@@ -137,6 +137,7 @@ export type BuildPlatformOrchestrationInput = {
   productionReady?: boolean
   redactionReady?: boolean
   draftHandoffReady?: boolean
+  draftHandoffBlockers?: Partial<Record<SocialPlatform, string>>
   finalSubmissionGateReady?: boolean
 }
 
@@ -663,21 +664,25 @@ export function buildPlatformOrchestrationPlan(input: BuildPlatformOrchestration
         : productionReady
           ? assetReadiness.detail
           : 'Finish visual assets, asset packet, and channel-specific readiness.'
-    const draftState: PlatformOrchestrationStageState = assetState !== 'complete'
+    const draftBlocker = input.draftHandoffBlockers?.[platform]
+    const draftState: PlatformOrchestrationStageState = assetState !== 'complete' || draftBlocker
       ? 'blocked'
       : (draftHandoffReady || Boolean(publishRecord))
         ? 'complete'
         : 'pending'
-    const configurationState: PlatformOrchestrationStageState = draftState !== 'complete'
+    // Keep setup diagnostics visible even when a persisted handoff fails verification.
+    const configurationState: PlatformOrchestrationStageState = draftState !== 'complete' && !draftBlocker
       ? 'blocked'
       : configuration.ready
         ? 'complete'
         : 'blocked'
-    const finalGateState: PlatformOrchestrationStageState = finalSubmissionGateReady || submissionComplete
-      ? 'complete'
-      : configurationState !== 'complete'
-        ? 'blocked'
-        : 'pending'
+    const finalGateState: PlatformOrchestrationStageState = draftBlocker
+      ? 'blocked'
+      : finalSubmissionGateReady || submissionComplete
+        ? 'complete'
+        : configurationState !== 'complete'
+          ? 'blocked'
+          : 'pending'
     const automaticState: PlatformOrchestrationStageState = submissionComplete
       ? 'complete'
       : configurationState !== 'complete' || finalGateState !== 'complete'
@@ -703,15 +708,15 @@ export function buildPlatformOrchestrationPlan(input: BuildPlatformOrchestration
         'platform_draft_handoff',
         'Platform draft handoff',
         draftState,
-        draftState === 'complete'
+        draftBlocker ?? (draftState === 'complete'
           ? 'Internal platform draft handoff exists.'
-          : `Create or authorize the ${PLATFORM_LABELS[platform]} draft handoff.`,
+          : `Create or authorize the ${PLATFORM_LABELS[platform]} draft handoff.`),
       ),
       stage(
         'platform_configuration',
         'Platform configuration',
         configurationState,
-        configurationState === 'complete'
+        configurationState === 'complete' || draftBlocker
           ? configuration.detail
           : draftState !== 'complete'
             ? `Create the ${PLATFORM_LABELS[platform]} draft handoff before checking platform credentials.`
@@ -731,9 +736,11 @@ export function buildPlatformOrchestrationPlan(input: BuildPlatformOrchestration
         automaticState,
         automaticState === 'complete'
           ? `${PLATFORM_LABELS[platform]} has a published platform record.`
-          : !automaticSubmissionSupported
-            ? `${PLATFORM_LABELS[platform]} automatic submission is not connected yet.`
-            : `Submit to ${PLATFORM_LABELS[platform]} through the configured platform integration.`,
+          : draftBlocker
+            ? 'Resolve the draft handoff before submission.'
+            : !automaticSubmissionSupported
+              ? `${PLATFORM_LABELS[platform]} automatic submission is not connected yet.`
+              : `Submit to ${PLATFORM_LABELS[platform]} through the configured platform integration.`,
       ),
     ]
 
