@@ -15,6 +15,7 @@ import {
 
 import { hasIntactSocialReleaseReceipts, socialReleaseFingerprint } from '@/lib/social-release-evidence'
 import { isAcceleratedCampaignRecordId } from '@/lib/accelerated-campaign-activation'
+import { historicalApproval, historicalResolution } from '@/lib/instagram-historical-recovery'
 import { confirmedImageFailure, instagramDestination, instagramImageAccount, sameEvidence, singleInstagramImage } from '@/lib/instagram-image-release'
 import { isStandardInstagramCarousel, verifyInstagramRelease } from '@/lib/instagram-carousel-release'
 import { confirmedSocialPlatforms, hasAmbiguousSocialPublishRows, socialReleaseGate, isSocialReleaseLocked, nextSocialReleaseVersion } from '@/lib/social-release-safety'
@@ -103,7 +104,10 @@ export async function POST(
     const itemRecord = asRecord(item)
     const previousGate = socialReleaseGate(itemRecord.rag_context)
     const continuation = previousGate.status === 'partially_submitted'
-    const reapproveImage = previousGate.status === 'confirmed_failure' && previousGate.instagram_failures != null
+    const historicalExpiry = asRecord(previousGate.instagram_recovery_approval).expires_at
+    const renewHistorical = previousGate.status === 'approved' && typeof historicalExpiry === 'string'
+      && Date.parse(historicalExpiry) <= Date.now()
+    const reapproveImage = (previousGate.status === 'confirmed_failure' || renewHistorical) && previousGate.instagram_failures != null
       && sameEvidence(body.platforms, ['instagram']) && body.submit_after_approval === false
       && typeof body.instagram_failure_release_id === 'string'
     if (isSocialReleaseLocked(itemRecord.rag_context) && !continuation && !reapproveImage) {
@@ -149,6 +153,7 @@ export async function POST(
     const resolved = reapproveImage && existingPublishes && confirmedImageFailure(itemRecord, existingPublishes)
     if (publishReadError || !existingPublishes || (reapproveImage
       ? !resolved || resolved.image.release_id !== body.instagram_failure_release_id
+        || (renewHistorical && resolved.status !== 'TERMINAL_NON_DELIVERY')
       : hasAmbiguousSocialPublishRows(existingPublishes))
       || (continuation ? !hasIntactSocialReleaseReceipts(itemRecord, existingPublishes)
         : existingPublishes.some((row: Record<string, unknown>) => row.status === 'published'))) {
@@ -207,6 +212,11 @@ export async function POST(
     if (image && (!account || (resolved && account.id !== resolved.image.account_id))) {
       return NextResponse.json({ error: 'Verify the configured Instagram destination before approval.' }, { status: 409 })
     }
+    const historical = resolved?.status === 'TERMINAL_NON_DELIVERY' && account
+      ? await historicalResolution(admin, itemRecord, existingPublishes, account.id, resolved) : null
+    if (resolved?.status === 'TERMINAL_NON_DELIVERY' && !historical) {
+      return NextResponse.json({ error: 'Reverify Instagram non-delivery and the duplicate audit before approval.' }, { status: 409 })
+    }
     const approvedAt = nextSocialReleaseVersion(itemRecord.updated_at)
     const updatedRagContext = {
       ...asRecord(itemRecord.rag_context),
@@ -218,6 +228,7 @@ export async function POST(
         ...(carousel && { instagram_account_id: carousel.accountId }),
         ...(account && { instagram_account_id: account.id, instagram_destination: instagramDestination }),
         ...(resolved && { instagram_failure_release_id: resolved.image.release_id }),
+        ...(historical && { instagram_recovery_approval: historicalApproval(historical, body.expected_updated_at, approvedAt, authResult.user.id) }),
         approved_fingerprint: socialReleaseFingerprint(itemRecord),
         approved_at: approvedAt,
         approved_by: authResult.user.id,

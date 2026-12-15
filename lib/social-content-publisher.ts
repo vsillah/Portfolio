@@ -3,6 +3,7 @@ import { hasAmbiguousPublishRowsForRelease, isRetryableLinkedInFailure } from '@
 import { ACCELERATED_INSTAGRAM_ID, readInstagramEvidence } from '@/lib/accelerated-instagram-calendar'
 import { randomUUID } from 'node:crypto'
 import { confirmedSocialPlatforms, hasAmbiguousSocialPublishRows, isSocialReleaseLocked, nextSocialReleaseVersion, socialReleaseGate } from '@/lib/social-release-safety'
+import { historicalResolution } from '@/lib/instagram-historical-recovery'
 import { publishToFacebook } from '@/lib/publishing/facebook'
 import {
   confirmedImageFailure, failureDigest, instagramDestination, instagramImageAccount, noPost, sameEvidence,
@@ -278,6 +279,10 @@ export async function publishSocialContentItem(input: {
     || !noPost(item) || imageRows.length !== 1 || !imageRows[0].id || !imageRows[0].updated_at
     || (!imageRetry && imageRows[0].error_message != null))) {
     return { status: 409, body: { error: 'Verify the approved Instagram destination and publish receipt before release.' } }
+  }
+  if (imageRetry?.status === 'TERMINAL_NON_DELIVERY'
+    && (!imageAccount || !await historicalResolution(admin, item, publishes, imageAccount.id, imageRetry, 'dispatch'))) {
+    return { status: 409, body: { error: 'Instagram historical evidence or duplicate checks changed. No submission started.' } }
   }
   const releaseId = randomUUID()
   const claimedVersion = nextSocialReleaseVersion(item.updated_at)
