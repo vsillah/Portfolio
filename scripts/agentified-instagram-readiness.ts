@@ -28,7 +28,7 @@ function read(rootPath: string, name: string, expected: string) {
 function localGit(...args: string[]) {
   return execFileSync('git', ['--no-replace-objects', '--no-optional-locks', ...args], {
     cwd: root, stdio: ['ignore', 'pipe', 'pipe'], timeout: 10000,
-    env: { PATH: process.env.PATH, GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '', GIT_TERMINAL_PROMPT: '0' },
+    env: { PATH: process.env.PATH, NODE_ENV: 'production', GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '', GIT_TERMINAL_PROMPT: '0' },
   })
 }
 
