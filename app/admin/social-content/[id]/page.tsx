@@ -74,6 +74,7 @@ import {
 } from '@/lib/social-content'
 import { SocialGateDeepLinkLanding } from '@/lib/social-gate-deep-link'
 import { socialReleaseReview } from '@/lib/social-release-review-ui'
+import { isMetaTarget, verifiedMetaDraftHandoff } from '@/lib/social-meta-draft-handoff'
 import { buildVideoRenderApproval } from '@/lib/video-render-approval'
 import {
   getProductionAssets,
@@ -2210,14 +2211,14 @@ function SocialContentDetailPage() {
       return
     }
     const selected = platforms ?? platformSubmissionTargets
-    if (!item || publishing || releaseRequestActive.current || releaseEvidenceUnavailable || selected.some(platform => socialReleaseReview(item, platform).locked)) return
+    if (!item || publishing || releaseRequestActive.current || releaseEvidenceUnavailable || selected.some(platform => draftHandoffBlockers[platform] || socialReleaseReview(item, platform).locked)) return
     setReleaseConfirmation({ mode, platforms: selected, submit, reviewed: item })
   }
 
   const executeConfirmedRelease = async () => {
     const review = releaseConfirmation
     if (!review || !item || releaseRequestActive.current) return
-    if (review.reviewed.updated_at !== item.updated_at || review.platforms.some(platform => socialReleaseReview(item, platform).locked) || releaseEvidenceUnavailable) {
+    if (review.reviewed.updated_at !== item.updated_at || review.platforms.some(platform => draftHandoffBlockers[platform] || socialReleaseReview(item, platform).locked) || releaseEvidenceUnavailable) {
       setReleaseConfirmation(null)
       setReleaseNotice('Evidence changed. Review the current receipts before continuing.')
       return
@@ -3728,7 +3729,13 @@ function SocialContentDetailPage() {
   const canCreateLinkedInDraft = (isDraftOnlyPilot && linkedinDraftBlockers.length === 0 && linkedinDraftGateState === 'approved')
     || (receiptBackedLinkedInReview && !linkedinDraftHandoff && linkedinDraftBlockers.length === 0)
   const platformSubmissionTargets = isDraftOnlyPilot ? ['linkedin' as SocialPlatform] : targetPlatforms
-  const finalPlatformSubmissionApproved = isPlatformSubmissionGateApproved(ragContext, platformSubmissionTargets)
+  const metaTargets = platformSubmissionTargets.filter(isMetaTarget)
+  // Reconcile existing releases separately. A pending row alone must never
+  // promote a multi-target item, a draft-only pilot or a carousel approval.
+  const checkMetaHandoff = metaTargets.length > 0 && !isDraftOnlyPilot && !isAcceleratedCampaignReview
+    && item.content_format === 'single_image' && !item.video_url
+    && item.status !== 'scheduled' && item.status !== 'published'
+    && !item.publishes?.some(row => row.status === 'published' && row.platform_post_id)
   const historicalSubmissionEvidence = item.status === 'scheduled'
     || item.status === 'published'
     || Boolean(item.platform_post_id || item.published_at)
@@ -3755,6 +3762,20 @@ function SocialContentDetailPage() {
     deriveSocialContentLifecycleProjection({ item, acceleratedVisualEvidenceApproved }),
     'submit',
   )
+  const metaHandoff = checkMetaHandoff && !platformSubmissionPrerequisiteFailure && contextRecorded
+    && copyGateRawState === 'approved' && !copyGateRejected && !hasUnsavedCopyChanges
+    && visualAssetReady && !videoPrivacyBlocked && !releaseEvidenceUnavailable && !scheduledFor
+    && !previewFixtureReadOnly
+    ? verifiedMetaDraftHandoff(item, id, platformSubmissionTargets) : null
+  const draftHandoffBlockers: Partial<Record<SocialPlatform, string>> = {}
+  if (checkMetaHandoff && !metaHandoff) {
+    for (const platform of metaTargets) {
+      draftHandoffBlockers[platform] = platformSubmissionPrerequisiteFailure?.recovery_action
+        ?? 'Refresh evidence and verify the current approval and pending handoff for this channel.'
+    }
+  }
+  const finalPlatformSubmissionApproved = (!checkMetaHandoff || Boolean(metaHandoff))
+    && isPlatformSubmissionGateApproved(ragContext, platformSubmissionTargets)
   const platformSubmissionPlan = buildPlatformOrchestrationPlan({
     item,
     targetPlatforms: platformSubmissionTargets,
@@ -3765,7 +3786,9 @@ function SocialContentDetailPage() {
       ? visualAssetsGateState === 'approved' && assetPacketGateState === 'approved' && privacyGateState === 'approved'
       : !videoPrivacyBlocked,
     redactionReady: isDraftOnlyPilot ? visualPrivacyReady : !videoPrivacyBlocked,
-    draftHandoffReady: isDraftOnlyPilot ? Boolean(linkedinDraftHandoff) : Boolean(item.publishes?.length),
+    draftHandoffReady: isDraftOnlyPilot ? Boolean(linkedinDraftHandoff)
+      : checkMetaHandoff ? Boolean(metaHandoff) : Boolean(item.publishes?.length),
+    draftHandoffBlockers,
     finalSubmissionGateReady: finalPlatformSubmissionApproved,
   })
   const platformNextStages = platformSubmissionPlan.platforms
@@ -3798,11 +3821,15 @@ function SocialContentDetailPage() {
       : [visualAssetsGateState, assetPacketGateState, privacyGateState].some((state) => state === 'in_review')
         ? 'in_review'
         : 'pending'
+  const metaDraftState: GateState = metaHandoff ? 'approved'
+    : item.publishes?.length || submissionGateStatus === 'approved' || gateStateFromRawStatus(agentPilotPublishGate) === 'blocked'
+      ? 'blocked' : 'pending'
   const draftGateRawState: GateState = isDraftOnlyPilot
     ? (historicalSubmissionEvidence ? 'approved' : linkedinDraftGateState)
+    : checkMetaHandoff ? metaDraftState
     : (historicalSubmissionEvidence || receiptBackedVisualApproval && Boolean(linkedinDraftHandoff)
       ? 'approved' : gateStateFromRawStatus(agentPilotPublishGate))
-  const submitGateRawState: GateState = historicalSubmissionEvidence || finalPlatformSubmissionApproved
+  const submitGateRawState: GateState = (!checkMetaHandoff && historicalSubmissionEvidence) || finalPlatformSubmissionApproved
     ? 'approved'
     : platformSubmissionGateState
   const statusGateRawState: GateState = actualPublishedEvidence ? 'approved' : 'pending'
@@ -4087,8 +4114,11 @@ function SocialContentDetailPage() {
         ? 'The platform draft is a separate governed handoff after copy, visuals, asset packet, and privacy are approved.'
         : 'Publishing remains gated by channel, schedule, and explicit submission controls.'),
       owner: isDraftOnlyPilot ? 'Hannibal / Publishing lane' : 'Publishing lane',
-      lastUpdate: asString(linkedinDraftHandoff?.created_at) ? new Date(asString(linkedinDraftHandoff?.created_at)).toLocaleString() : 'No platform draft handoff yet',
-      nextAction: lifecycleMismatchByStep.draft.mismatch?.recoveryAction ?? (linkedinDraftBlockers.length ? linkedinDraftBlockers[0] : 'Create or inspect the governed platform draft.'),
+      lastUpdate: metaHandoff ? new Date(metaHandoff.created_at).toLocaleString()
+        : asString(linkedinDraftHandoff?.created_at) ? new Date(asString(linkedinDraftHandoff?.created_at)).toLocaleString() : 'No platform draft handoff yet',
+      nextAction: lifecycleMismatchByStep.draft.mismatch?.recoveryAction ?? (metaHandoff
+        ? 'Internal handoff recorded. Review the separate platform submission gate.'
+        : draftHandoffBlockers[item.platform] ?? linkedinDraftBlockers[0] ?? 'Create or inspect the governed platform draft.'),
       waitingOnYou: lifecycleMismatchByStep.draft.mismatch || effectiveDraftGateState === 'in_review' ? 'Yes - draft handoff approval' : 'No',
     },
     submit: {
@@ -7323,10 +7353,12 @@ function SocialContentDetailPage() {
           )}
 
           <div className="mt-4 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-xs leading-5 text-emerald-50/90">
-            {platformSubmissionGate?.status === 'approved'
+            {checkMetaHandoff && submissionGateStatus === 'approved' && !metaHandoff
+              ? 'Final approval could not be verified for this handoff. Refresh evidence before continuing.'
+              : platformSubmissionGate?.status === 'approved'
               ? 'Final approval is recorded. Provider submission still requires a configured integration and an eligible execution state.'
               : 'Until the final submission gate is approved, this path does not generate media, upload files, schedule externally, publish, or create public posts.'}
-            {platformSubmissionGate?.status === 'approved' ? (
+            {platformSubmissionGate?.status === 'approved' && (!checkMetaHandoff || metaHandoff) ? (
               <span className="mt-1 block text-emerald-100">
                 Final submission approved for {(platformSubmissionGate.platforms ?? platformSubmissionTargets).map((platform) => PLATFORMS.find((candidate) => candidate.value === platform)?.label ?? platform).join(', ')}.
               </span>
@@ -7348,10 +7380,13 @@ function SocialContentDetailPage() {
                   const recoveryStep: ApprovalStep | null = firstIncomplete?.key === 'human_approval' ? 'copy' : firstIncomplete?.key === 'asset_readiness' ? 'visuals' : firstIncomplete?.key === 'platform_draft_handoff' ? 'draft' : null
                   const releaseState = socialReleaseReview(item, platformPlan.platform)
                   const instagramPrerequisiteFailure = platformPlan.platform === 'instagram' ? platformSubmissionPrerequisiteFailure : null
-                  const releaseLocked = publishing || releaseEvidenceUnavailable || releaseState.locked || Boolean(instagramPrerequisiteFailure)
+                  const draftBlocker = draftHandoffBlockers[platformPlan.platform]
+                  const releaseLocked = publishing || releaseEvidenceUnavailable || releaseState.locked || Boolean(instagramPrerequisiteFailure || draftBlocker)
                   const canSubmitPlatform = !releaseLocked && !releaseState.continuation && automaticStage?.state === 'available'
                   const continuationReady = releaseState.continuation && platformPlan.stages.filter(stage => !['final_submission_gate','automatic_submission'].includes(stage.key)).every(stage => stage.state === 'complete')
                   const canApproveFinalSubmission = !releaseLocked && (continuationReady || (!releaseState.continuation && finalGateStage?.state === 'pending'))
+                  const awaitingHandoff = draftBlocker && !platformSubmissionPrerequisiteFailure && !submissionGateStatus
+                    && !releaseState.locked && configurationStage?.state === 'complete' && platformPlan.publishStatus === 'pending'
                   const shouldAutoSubmit = platformPlan.automaticSubmissionSupported && !FINAL_GATE_ONLY_PLATFORMS.has(platformPlan.platform)
                   const approveSubmissionLabel = shouldAutoSubmit
                     ? 'Approve & submit'
@@ -7512,12 +7547,13 @@ function SocialContentDetailPage() {
                   <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                     <p className="text-xs leading-5 text-gray-400">{instagramPrerequisiteFailure
                       ? `${instagramPrerequisiteFailure.blockers[0]} ${instagramPrerequisiteFailure.recovery_action}`
-                      : releaseLocked ? releaseState.label || releaseNotice || 'Refresh release evidence before continuing.' : platformPlan.nextAction}</p>
-                    {canApproveFinalSubmission ? (
+                      : releaseLocked ? releaseState.label || releaseNotice || draftBlocker || 'Refresh release evidence before continuing.' : platformPlan.nextAction}</p>
+                    {canApproveFinalSubmission || awaitingHandoff ? (
                       <button
                         type="button"
                         onClick={() => handleApprovePlatformSubmission([platformPlan.platform], shouldAutoSubmit)}
-                        disabled={publishing}
+                        disabled={!canApproveFinalSubmission}
+                        title={draftBlocker}
                         className="inline-flex min-h-9 shrink-0 items-center justify-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs font-semibold text-emerald-100 transition-colors hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-60"
                       >
                         {publishing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
