@@ -124,6 +124,21 @@ describe('/api/admin/content/agentified/campaign/import', () => {
     } })
   })
 
+  it('rejects malformed single-item requests without falling back to the bulk import', async () => {
+    const response = await POST(new Request(request(), { body: JSON.stringify({ mode: 'instagram_carousel' }) }) as never)
+    expect(response.status).toBe(400)
+    expect(mocks.from).not.toHaveBeenCalled()
+  })
+
+  it('stops legacy imports before any upsert when a scoped intake owns the reference', async () => {
+    const lookup = calendarLookup([{ id: 'single-intake' }])
+    mocks.from.mockReturnValueOnce(lookup)
+    expect((await POST(request() as never)).status).toBe(409)
+    expect(lookup.eq).toHaveBeenCalledWith('metadata->instagram_carousel->binding->>reference', 'AW-IG-CAR-01')
+    expect(mocks.from).toHaveBeenCalledTimes(1)
+    expect(mocks.createAgentWorkItem).not.toHaveBeenCalled()
+  })
+
   it('builds ten pending workshop rows and zero-value campaign fields on an explicitly invoked import', async () => {
     const campaignRead = campaignLookup(null)
     const campaignCreate = campaignInsert()
@@ -136,7 +151,7 @@ describe('/api/admin/content/agentified/campaign/import', () => {
       }
       if (table === 'social_content_calendar_items') {
         const count = mocks.from.mock.calls.filter(([name]) => name === 'social_content_calendar_items').length
-        return count === 1 ? { select: calendarRead.select } : { insert: calendarCreate.insert }
+        return count <= 2 ? { select: calendarRead.select } : { insert: calendarCreate.insert }
       }
       return {}
     })
@@ -198,8 +213,9 @@ describe('/api/admin/content/agentified/campaign/import', () => {
       }
       if (table === 'social_content_calendar_items') {
         const count = mocks.from.mock.calls.filter(([name]) => name === 'social_content_calendar_items').length
-        if (count === 1) return { select: existingCalendar.select }
-        if (count === 2) return { update: calendarExistingUpdate.update }
+        if (count === 1) return calendarLookup([])
+        if (count === 2) return { select: existingCalendar.select }
+        if (count === 3) return { update: calendarExistingUpdate.update }
         return { insert: calendarCreate.insert }
       }
       return {}

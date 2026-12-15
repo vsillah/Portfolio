@@ -419,6 +419,7 @@ async function buildSocialCalendarPreparationPayload(input: AgentSlackNotificati
   }
   if (!row || isEvidenceRepairCanaryId(row.id, 'calendar') || row.authorization_status !== 'authorized' || ['completed', 'cancelled'].includes(row.due_status)) return empty
   const metadata = preparationMetadata(row.metadata)
+  if (metadata.instagram_carousel != null) return empty
   const preparation = preparationMetadata(metadata.publish_preparation)
   if (['external_execution_enabled', 'provider_generation_enabled', 'upload_enabled', 'schedule_enabled', 'publish_enabled', 'outreach_send_enabled'].some(key => metadata[key] === true)) return empty
   if (preparation.scheduled_for !== row.scheduled_for || preparation.trigger_at !== preparationDeadline(row)
@@ -501,7 +502,7 @@ async function socialCalendarApprovalRows(calendarItemIds?: string[], limit = 50
     .filter((row) => {
       if (seenIds.has(row.id)) return false
       seenIds.add(row.id)
-      return row.due_status !== 'completed' && row.due_status !== 'cancelled'
+      return preparationMetadata(row.metadata).instagram_carousel == null && row.due_status !== 'completed' && row.due_status !== 'cancelled'
     })
     .map((row): SocialCalendarApprovalAttentionItem | null => {
       const window = dueGateWindow(row.scheduled_for, now)

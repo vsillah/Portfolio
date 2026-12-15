@@ -394,6 +394,17 @@ describe('Agent Ops Slack notifications', () => {
     expect(blocks).not.toContain('approval.approve')
   })
 
+  it('omits internal Instagram intakes from independent reminder sweeps', async () => {
+    mocks.from.mockReturnValueOnce(queryResult({
+      data: ['pending', 'authorized'].map(authorization_status => ({
+        id: 'bound-' + authorization_status, channel: 'instagram', title: 'Synthetic',
+        scheduled_for: new Date(Date.now() + 3600000).toISOString(), authorization_status, due_status: 'planned',
+        metadata: { instagram_carousel: { scope: 'internal_calendar_intake' } },
+      })), error: null,
+    }))
+    expect(await buildAgentSlackNotificationPayload({ kind: 'social_calendar_approval_due' })).toMatchObject({ itemCount: 0 })
+  })
+
   it('keeps governed calendar media gates link-only with exact gate links', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-08-15T12:00:00.000Z'))

@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
-import { supabaseAdmin } from '@/lib/supabase'
+import { agentifiedCarouselCheck, matchesCarouselMedia, pristineInstagramPublish, verifiedCarouselPackage } from '@/lib/agentified-instagram-carousel'
 import { SOCIAL_CONTENT_DECISION_RECEIPT_KEYS as kinds } from '@/lib/social-content-decision-receipts'
 import { ACCELERATED_INSTAGRAM_ID, hasPriorInstagramAttempt, instagramInstant } from '@/lib/accelerated-instagram-calendar'
 import {
@@ -9,7 +9,7 @@ import {
 } from '@/lib/accelerated-campaign-activation'
 
 type Row = Record<string, any>
-type Evidence = { receipts: Row[]; publicationIds: string[]; calendarIds: string[] }
+type Evidence = { receipts: Row[]; publicationIds: string[]; calendarIds: string[]; verifiedPending?: boolean }
 const timestamp = z.iso.datetime({ offset: true })
 // These two pins are private to accelerated-campaign-activation. Keep review
 // independent of its account/dispatch checks and never fabricate an activation.
@@ -28,7 +28,7 @@ const https = (v: unknown) => {
 
 // The review path needs neither account credentials nor an activation lookup.
 // Bound the reads and fail closed on truncated or unavailable evidence.
-export async function loadCarouselEvidence(calendar: Row[], drafts: Row[]) {
+export async function loadCarouselEvidence(calendar: Row[], drafts: Row[], supabaseAdmin: typeof import('@/lib/supabase').supabaseAdmin) {
   const ids = new Set(calendar.filter(c => c.channel === 'instagram').map(c => c.social_content_id))
   const items = drafts.filter(d => ids.has(d.id) && d.content_format === 'carousel' && validTime(d.updated_at))
   const result = new Map<string, Evidence>()
@@ -38,12 +38,16 @@ export async function loadCarouselEvidence(calendar: Row[], drafts: Row[]) {
     const [receipts, publications, links] = await Promise.all([
       supabaseAdmin.from('social_content_platform_submission_receipts').select('*')
         .in('social_content_id', keys).in('content_updated_at', batch.map(d => d.updated_at)).limit(1000),
-      supabaseAdmin.from('social_content_publishes').select('id, content_id').in('content_id', keys).limit(1000),
+      supabaseAdmin.from('social_content_publishes').select('id, content_id, platform, status, created_at, updated_at, error_message, platform_post_id, platform_post_url, published_at').in('content_id', keys).limit(1000),
       supabaseAdmin.from('social_content_calendar_items').select('id, social_content_id').in('social_content_id', keys).limit(1000),
     ])
     if ([receipts, publications, links].some(r => r.error || !Array.isArray(r.data) || r.data.length >= 1000)) continue
     for (const item of batch) {
+      const pending = publications.data.filter((r: Row) => r.content_id === item.id)
+      const pack = verifiedCarouselPackage(item.rag_context?.calendar_metadata?.instagram_carousel)
       result.set(item.id, {
+        ...(pack && { verifiedPending: pristineInstagramPublish(pending, item.id)
+          && await agentifiedCarouselCheck(supabaseAdmin, item, pack) }),
         receipts: receipts.data.filter((r: Row) => r.social_content_id === item.id && r.content_updated_at === item.updated_at)
           .sort((a: Row, b: Row) => String(a.receipt_kind).localeCompare(String(b.receipt_kind))),
         publicationIds: publications.data.filter((r: Row) => r.content_id === item.id).map((r: Row) => r.id).sort(),
@@ -54,12 +58,27 @@ export async function loadCarouselEvidence(calendar: Row[], drafts: Row[]) {
   return result
 }
 
-function matchingReceipts(item: Row, calendar: Row, receipts: Row[]) {
+function micros(value: string) {
+  return Date.parse(value) * 1000 + Number((value.match(/\.(\d+)/)?.[1] ?? '').padEnd(6, '0').slice(3, 6))
+}
+
+export function matchingReceipts(item: Row, calendar: Row, receipts: Row[], now: Date) {
   const packet = item.rag_context.mobile_decision_review
   const version = item.updated_at
   const manifest = calendar.metadata.visual_source_manifest_sha256
   const hashes = packet?.asset_sha256s
   const urls = item.carousel_slide_urls
+  const pack = verifiedCarouselPackage(calendar.metadata.instagram_carousel, now)
+  if (calendar.metadata.instagram_carousel != null || item.rag_context.calendar_metadata?.instagram_carousel != null) {
+    if (!pack || !isDeepStrictEqual(pack, item.rag_context.calendar_metadata?.instagram_carousel) || !matchesCarouselMedia(item, pack)
+      || pack.binding.campaign_id !== calendar.campaign_id || instagramInstant(pack.binding.scheduled_for) !== instagramInstant(calendar.scheduled_for)
+      || packet?.source_packet_id !== pack.binding.source_packet_id || manifest !== pack.binding.source_manifest_sha256
+      || !isDeepStrictEqual(hashes, pack.binding.asset_sha256s) || packet.calendar_item_id !== calendar.id
+      || packet.campaign_id !== calendar.campaign_id || packet.platform !== 'instagram'
+      || calendar.metadata.platform_submission_review?.content_updated_at !== version
+      || calendar.metadata.platform_submission_review?.work_item_id !== packet.work_item_id
+      || calendar.metadata.platform_submission_review?.approval_id !== packet.approval_id) return false
+  }
   if (packet?.content_id !== item.id || packet.content_updated_at !== version || packet.external_execution !== false
     || packet.current_gate !== 'platform_submission' || packet.next_gate !== 'final_platform_submission_readiness'
     || !nonempty(packet.packet_id) || !nonempty(packet.source_packet_id) || packet.packet_id === packet.source_packet_id
@@ -93,12 +112,22 @@ function matchingReceipts(item: Row, calendar: Row, receipts: Row[]) {
       || row.status !== 'approved' || review.status !== row.status || review.content_updated_at !== version
       || !nonempty(row.receipt_id) || review.receipt_id !== row.receipt_id || !nonempty(row.evidence_ref)
       || !digest(row.evidence_sha256) || !validTime(row.source_content_updated_at)
-      || Date.parse(row.source_content_updated_at) >= Date.parse(version)
+      || micros(row.source_content_updated_at) >= micros(version)
       || row.source_content_updated_at !== receipts[0].source_content_updated_at
       || (packet.source_content_updated_at != null && packet.source_content_updated_at !== row.source_content_updated_at)
       || ['social_content_id', 'campaign_id', 'calendar_item_id', 'receipt_kind', 'source_content_updated_at',
         'evidence_sha256', 'evidence_ref'].some(key => review[key] != null && review[key] !== row[key])) return false
     const payload = row.receipt_payload
+    if (pack && (row.social_content_id !== item.id || row.content_updated_at !== version
+      || payload?.social_content_id !== item.id || payload.calendar_item_id !== calendar.id || payload.campaign_id !== calendar.campaign_id
+      || payload.receipt_kind !== kind || payload.status !== 'approved' || payload.receipt_id !== row.receipt_id
+      || payload.evidence_sha256 !== row.evidence_sha256 || payload.evidence_ref !== row.evidence_ref
+      || payload.source_content_updated_at !== packet.source_content_updated_at
+      || payload.source_version !== pack.binding.source_version || payload.manifest_sha256 !== pack.binding.manifest_sha256
+      || payload.package_fingerprint !== pack.binding.package_fingerprint || !nonempty(payload.reviewed_by)
+      || !validTime(payload.expires_at) || Date.parse(payload.expires_at) <= Math.max(+now, Date.parse(calendar.scheduled_for))
+      || (kind === 'visual' && (!isDeepStrictEqual(payload.alt_texts, pack.ordered_slides.map(s => s.alt_text))
+        || payload.human_qa_sha256 !== pack.binding.human_qa_sha256)))) return false
     if (!payload || !isDeepStrictEqual(payload, review.receipt_payload)
       || payload.content_updated_at !== version || payload.external_execution !== false
       || payload.source_manifest_sha256 !== manifest || payload.packet_id !== packet.source_packet_id
@@ -115,6 +144,7 @@ export function carouselPreparationBlocker(calendar: Row, work: Row, item: Row, 
   const context = item.rag_context
   const gate = context?.platform_submission_gate
   const slot = instagramInstant(calendar.scheduled_for)
+  const pack = verifiedCarouselPackage(metadata.instagram_carousel, now)
   if (!evidence || evidence.calendarIds.length !== 1 || evidence.calendarIds[0] !== calendar.id
     || item.platform !== 'instagram' || !isDeepStrictEqual(item.target_platforms, ['instagram'])
     || context?.channel !== 'instagram' || context.source !== 'social_content_calendar_authorization'
@@ -127,7 +157,8 @@ export function carouselPreparationBlocker(calendar: Row, work: Row, item: Row, 
     return 'Verify one authorized Instagram carousel, its exact calendar handoff and current evidence version.'
   }
   if (!['draft', 'approved'].includes(item.status) || item.scheduled_for !== null || item.published_at != null
-    || item.platform_post_id != null || item.platform_post_url != null || evidence.publicationIds.length
+    || item.platform_post_id != null || item.platform_post_url != null
+    || (pack ? evidence.verifiedPending !== true || evidence.publicationIds.length !== 1 || item.status !== 'approved' : evidence.publicationIds.length)
     || context.accelerated_campaign_activation != null || context.platform_submission_reconciliation != null
     || context.schedule_recovery_resolution != null || context.schedule_cancelled_at != null || context.publication_cancelled_at != null
     || gate?.status !== 'pending' || gate.prior_gate != null || context.prior_gate != null
@@ -145,14 +176,15 @@ export function carouselPreparationBlocker(calendar: Row, work: Row, item: Row, 
     || metadata.review_checks?.source !== 'pass_with_jit_refresh' || metadata.jit_refresh_status !== 'passed_internal_review'
     || !digest(metadata.jit_refresh_packet_sha256) || !validTime(metadata.visual_human_qa_approved_at)
     || Date.parse(metadata.visual_human_qa_approved_at) > now.getTime()
-    || metadata.content_packet_status !== 'human_review_ready' || !https(item.cta_url) || item.cta_url !== metadata.primary_cta_url) {
+    || metadata.content_packet_status !== 'human_review_ready'
+    || (pack ? item.cta_url != null || metadata.primary_cta_url != null : !https(item.cta_url) || item.cta_url !== metadata.primary_cta_url)) {
     return 'Restore the reviewed Instagram source, privacy, originality, visual and CTA checks with all execution controls locked.'
   }
   if (!validTime(metadata.jit_refreshed_at) || Date.parse(metadata.jit_refreshed_at) > now.getTime()
     || Date.parse(slot) - Date.parse(metadata.jit_refreshed_at) > 48 * 60 * 60 * 1000) {
     return 'Refresh Instagram evidence within 48 hours of the authorized calendar time.'
   }
-  if (!matchingReceipts(item, calendar, evidence.receipts)) {
+  if (!matchingReceipts(item, calendar, evidence.receipts, now)) {
     return 'Verify six distinct approved immutable receipts, the source manifest and eight ordered Instagram assets for this exact version.'
   }
   const sourcePacket = context.mobile_decision_review.source_packet_id

@@ -7,6 +7,11 @@
 
 import { supabaseAdmin } from '@/lib/supabase'
 import type { PublishStatus, SocialPlatform } from '@/lib/social-content'
+import { isDeepStrictEqual } from 'node:util'
+import { createHash } from 'node:crypto'
+import { carouselFields, verifiedCarouselPackage, type InstagramPackage } from '@/lib/agentified-instagram-carousel'
+import { approvedRasterUrls, configuredAmaduTownAccount } from '@/lib/accelerated-campaign-activation'
+import { ACCELERATED_INSTAGRAM_ID } from '@/lib/accelerated-instagram-calendar'
 
 export interface InstagramPublishPayload {
   contentId: string
@@ -17,6 +22,12 @@ export interface InstagramPublishPayload {
   imageUrl?: string | null
   videoUrl?: string | null
   carouselSlideUrls?: string[] | null
+  carouselSlides?: unknown
+  carouselSlideAltTexts?: string[]
+  carouselAssetHashes?: string[]
+  carouselReview?: InstagramPackage
+  instagramAccountId?: string
+  releaseClaimId?: string
 }
 
 export interface InstagramPublishResult {
@@ -155,13 +166,12 @@ async function createImageContainer(
   accessToken: string,
   imageUrl: string,
   caption: string,
-  isCarouselItem = false,
+  altText?: string | null,
 ) {
   const data = await postGraph(apiVersion, `${igUserId}/media`, {
     image_url: imageUrl,
-    caption,
     access_token: accessToken,
-    ...(isCarouselItem ? { is_carousel_item: true } : {}),
+    ...(altText ? { is_carousel_item: true, alt_text: altText } : { caption, ...(altText === null && { is_carousel_item: true }) }),
   })
   return typeof data.id === 'string' ? data.id : null
 }
@@ -233,7 +243,46 @@ async function waitForVideoContainer(
   throw new Error('Instagram Reel container was not ready for publish')
 }
 
+// Verify every owned image after the release claim, before the first provider container.
+async function verifiedImageBytes(pack: InstagramPackage) {
+  try {
+    for (const slide of pack.ordered_slides) {
+      const response = await fetch(slide.asset_url, {
+        method: 'GET', redirect: 'error', cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(10000),
+      })
+      if (response.status !== 200 || response.redirected || !response.body
+        || !/^image\/(png|jpeg)(;|$)/i.test(response.headers.get('content-type') ?? '')) return false
+      const digest = createHash('sha256')
+      let size = 0
+      const reader = response.body.getReader()
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        size += value.byteLength
+        if (size > 16 * 1024 * 1024) { await reader.cancel(); return false }
+        digest.update(value)
+      }
+      if (!size || digest.digest('hex') !== slide.asset_sha256) return false
+    }
+    return true
+  } catch { return false }
+}
+
 export async function publishToInstagram(payload: InstagramPublishPayload): Promise<InstagramPublishResult> {
+  const accelerated = payload.contentId === ACCELERATED_INSTAGRAM_ID && payload.carouselReview == null
+    && isDeepStrictEqual(payload.carouselSlideUrls, approvedRasterUrls(8))
+  const carousel = payload.carouselReview != null || Boolean(payload.carouselSlideUrls?.length)
+    || payload.carouselSlideAltTexts != null || payload.carouselAssetHashes != null || payload.carouselSlides != null
+  const pack = verifiedCarouselPackage(payload.carouselReview)
+  if (!accelerated && carousel && (!pack || !payload.releaseClaimId || !payload.instagramAccountId || payload.imageUrl != null || payload.videoUrl != null
+    || Date.now() < Date.parse(pack.binding.scheduled_for)
+    || payload.postText !== pack.caption || buildCaption(payload) !== pack.caption
+    || !isDeepStrictEqual(payload.carouselSlides, carouselFields(pack).carousel_slides)
+    || !isDeepStrictEqual(payload.carouselSlideUrls, pack.ordered_slides.map(s => s.asset_url))
+    || !isDeepStrictEqual(payload.carouselSlideAltTexts, pack.ordered_slides.map(s => s.alt_text))
+    || !isDeepStrictEqual(payload.carouselAssetHashes, pack.binding.asset_sha256s))) {
+    return { success: false, error: 'Instagram carousel media, caption or accessibility evidence changed.' }
+  }
   const config = await getInstagramConfig()
   if (!config) {
     const error = 'Instagram is not connected or inactive'
@@ -253,9 +302,12 @@ export async function publishToInstagram(payload: InstagramPublishPayload): Prom
     return { success: false, error }
   }
 
-  const carouselUrls = payload.carouselSlideUrls?.filter(Boolean) ?? []
-  const hasCarousel = carouselUrls.length > 1
-  const hasMedia = hasCarousel || Boolean(payload.imageUrl || payload.videoUrl)
+  if (pack && (igUserId !== payload.instagramAccountId || !configuredAmaduTownAccount({ ...config, platform: 'instagram', is_active: true }, 'instagram')
+    || [config.credentials.instagram_user_id, config.credentials.ig_user_id, config.credentials.business_account_id].some(id => id && id !== igUserId))) {
+    return { success: false, error: 'Instagram account changed. Reconcile the release.' }
+  }
+  if (pack && !await verifiedImageBytes(pack)) return { success: false, error: 'Owned Instagram asset bytes could not be verified.' }
+  const hasMedia = accelerated || pack || Boolean(payload.imageUrl || payload.videoUrl)
   if (!hasMedia) {
     const error = 'Instagram publishing requires an image, carousel images, or a Reel video URL'
     await updatePublishStatus(payload.contentId, 'instagram', 'failed', { error_message: error })
@@ -265,10 +317,10 @@ export async function publishToInstagram(payload: InstagramPublishPayload): Prom
   await updatePublishStatus(payload.contentId, 'instagram', 'publishing')
 
   try {
-    const caption = buildCaption(payload)
+    const caption = pack?.caption ?? buildCaption(payload)
     let creationId: string | null = null
 
-    if (payload.videoUrl) {
+    if (payload.videoUrl && !pack) {
       creationId = await createReelContainer(
         apiVersion,
         igUserId,
@@ -280,21 +332,27 @@ export async function publishToInstagram(payload: InstagramPublishPayload): Prom
       if (creationId) {
         await waitForVideoContainer(apiVersion, accessToken, creationId, config.settings)
       }
-    } else if (hasCarousel) {
-      const childContainerIds = await Promise.all(
-        carouselUrls.map((url) => createImageContainer(apiVersion, igUserId, accessToken, url, caption, true))
-      )
-      const validChildren = childContainerIds.filter((id): id is string => Boolean(id))
-      if (validChildren.length !== carouselUrls.length) {
-        throw new Error('Instagram carousel media container creation failed')
+    } else if (pack) {
+      const validChildren: string[] = []
+      for (const slide of pack.ordered_slides) {
+        if (Date.now() >= Date.parse(pack.binding.expires_at)) throw new Error('Instagram carousel approval expired')
+        const child = await createImageContainer(apiVersion, igUserId, accessToken, slide.asset_url, caption, slide.alt_text)
+        if (!child || validChildren.includes(child)) throw new Error('Instagram carousel media container creation failed')
+        validChildren.push(child)
       }
+      if (Date.now() >= Date.parse(pack.binding.expires_at)) throw new Error('Instagram carousel approval expired')
       creationId = await createCarouselContainer(apiVersion, igUserId, accessToken, validChildren, caption)
+    } else if (accelerated) {
+      const children = await Promise.all(approvedRasterUrls(8).map(url => createImageContainer(apiVersion, igUserId, accessToken, url, caption, null)))
+      if (children.some(id => !id)) throw new Error('Instagram carousel media container creation failed')
+      creationId = await createCarouselContainer(apiVersion, igUserId, accessToken, children as string[], caption)
     } else if (payload.imageUrl) {
       creationId = await createImageContainer(apiVersion, igUserId, accessToken, payload.imageUrl, caption)
     }
 
     if (!creationId) throw new Error('Instagram media container creation failed')
 
+    if (pack && Date.now() >= Date.parse(pack.binding.expires_at)) throw new Error('Instagram carousel approval expired')
     const platformPostId = await publishContainer(apiVersion, igUserId, accessToken, creationId)
     if (!platformPostId) throw new Error('Instagram media publish failed')
 
@@ -304,8 +362,9 @@ export async function publishToInstagram(payload: InstagramPublishPayload): Prom
 
     return { success: true, status: 'published', platformPostId }
   } catch (err) {
-    const error = err instanceof Error ? err.message : 'Unknown error during Instagram publish'
-    console.error('[Instagram] Publish error:', err)
+    const error = carousel ? 'Instagram carousel submission was interrupted. Reconcile before any further action.'
+      : err instanceof Error ? err.message : 'Unknown error during Instagram publish'
+    if (!carousel) console.error('[Instagram] Publish error:', err)
     await updatePublishStatus(payload.contentId, 'instagram', 'failed', { error_message: error })
     return { success: false, error }
   }

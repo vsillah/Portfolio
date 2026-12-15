@@ -12,6 +12,7 @@ import {
 } from '@/lib/social-platform-orchestration'
 import type { ContentFormat, SocialPlatform } from '@/lib/social-content'
 import { buildPractitionerContentQualityScaffold } from '@/lib/social-practitioner-content'
+import { carouselFields, reviewedCalendarFields, verifiedCarouselPackage } from '@/lib/agentified-instagram-carousel'
 
 type CalendarActionAuth = {
   user: {
@@ -255,15 +256,38 @@ async function findExistingSocialContentDraft(calendarItemId: string) {
   return typeof data?.id === 'string' ? data.id : null
 }
 
-async function createSocialContentDraftForCalendarItem(item: SocialContentCalendarItem, auth: CalendarActionAuth) {
+async function createSocialContentDraftForCalendarItem(item: SocialContentCalendarItem, auth: CalendarActionAuth, research?: Record<string, any>) {
   const platform = socialPlatformForCalendarItem(item)
   if (!platform) return item.social_content_id
 
   const existingId = item.social_content_id ?? (await findExistingSocialContentDraft(item.id))
+  const metadata = parseMetadata(item.metadata)
+  const pack = verifiedCarouselPackage(metadata.instagram_carousel)
+  if (metadata.instagram_carousel != null && (!pack || existingId || item.channel !== 'instagram'
+      || item.authorization_status !== 'pending' || item.due_status !== 'planned'
+      || item.campaign_id !== pack.binding.campaign_id || Date.parse(item.scheduled_for) <= Date.now())) {
+    throw new Error('Recheck the current approved carousel, calendar and duplicate history before authorizing.')
+  }
   if (existingId) return existingId
 
   const contentFormat = contentFormatForCalendarItem(item)
   const ragContext = buildDraftRagContext(item, auth)
+  let fields = {}
+  if (pack) {
+    const { data, error } = await supabaseAdmin.rpc('check_agentified_instagram_carousel', {
+      p_package: pack, p_calendar_id: item.id, p_content_id: null,
+    })
+    if (error || data !== true) throw new Error('Refresh the approved carousel source, owned assets and calendar binding.')
+    const pattern = research?.pattern_packet
+    if (!pattern?.practitioner_content_quality || !pattern.hormozi_framework || !pattern.content_calibration) {
+      throw new Error('Complete practitioner, framework and calibration evidence before authorizing the carousel.')
+    }
+    fields = {
+      ...carouselFields(pack), hashtags: [], hormozi_framework: pattern.hormozi_framework,
+      rag_context: { ...ragContext, platform_submission_gate: { status: 'pending' },
+        practitioner_content_quality: pattern.practitioner_content_quality, content_calibration: pattern.content_calibration },
+    }
+  }
   const isYouTubeDraft = platform === 'youtube'
   const { data, error } = await supabaseAdmin
     .from('social_content_queue')
@@ -309,6 +333,7 @@ async function createSocialContentDraftForCalendarItem(item: SocialContentCalend
       content_pillar: 'technology_as_equalizer',
       companion_post_text: null,
       scheduled_for: null,
+      ...fields,
     })
     .select('id')
     .single()
@@ -324,8 +349,9 @@ async function createDraftHandoffWorkItem(input: {
   item: SocialContentCalendarItem
   socialContentId: string | null
   auth: CalendarActionAuth
+  research?: Record<string, any>
 }) {
-  const { item, socialContentId, auth } = input
+  const { item, socialContentId, auth, research } = input
   const channelLabel = CALENDAR_CHANNEL_LABELS[item.channel]
   const hasSocialContentDraft = supportsSocialContentDraft(item) && Boolean(socialContentId)
 
@@ -353,6 +379,18 @@ async function createDraftHandoffWorkItem(input: {
     overlapGroup: 'social-content-calendar',
     metadata: {
       source: 'social_content_calendar_authorization',
+      ...(research && {
+        research_packet_ids: [research.id],
+        insight: {
+          title: item.title, triggering_event: item.title, content_angle: item.planned_angle || item.title,
+          suggested_hook: item.title, source_type: 'social_content_calendar_authorization',
+          source_ids: [item.id, item.campaign_id], approved_research_patterns: [{
+            packet_id: research.id, platform: research.platform, source_url: research.source_url, pattern_status: research.pattern_status,
+            privacy_notes: research.privacy_notes, pattern_packet: research.pattern_packet, outlier_score: research.outlier_score,
+            title: research.title, creator_name: research.creator_name, creator_handle: research.creator_handle, retrieved_at: research.retrieved_at,
+          }],
+        },
+      }),
       calendar_item_id: item.id,
       campaign_id: item.campaign_id,
       campaign_name: campaignName(item),
@@ -400,18 +438,36 @@ export async function authorizeCalendarDraftHandoff(
     }
   }
 
+  let research: Record<string, any> | undefined
+  let review = {}
+  if (metadata.instagram_carousel != null) {
+    const pack = verifiedCarouselPackage(metadata.instagram_carousel)
+    if (!pack || item.channel !== 'instagram' || item.due_status !== 'planned' || existingSocialContentId) throw new Error('Verify the pending Instagram intake before handoff.')
+    const { data, error } = await supabaseAdmin.from('social_content_research_packets')
+      .select('id,updated_at,platform,source_url,status,pattern_status,privacy_notes,pattern_packet,outlier_score,title,creator_name,creator_handle,retrieved_at,actor_metadata->instagram_carousel_review')
+      .eq('id', pack.binding.source_packet_id).eq('updated_at', pack.binding.source_version).single()
+    const checked = reviewedCalendarFields(data?.instagram_carousel_review, pack)
+    if (error || !checked || data?.status !== 'approved' || data?.id !== pack.binding.source_packet_id
+      || data.updated_at !== pack.binding.source_version || data.pattern_status !== 'usable_framework') {
+      throw new Error('Link the approved version and a verified Instagram refresh within 48 hours of this calendar time.')
+    }
+    research = data
+    review = checked
+  }
   const socialContentId = supportsSocialContentDraft(item)
-    ? await createSocialContentDraftForCalendarItem(item, auth)
+    ? await createSocialContentDraftForCalendarItem(item, auth, research)
     : item.social_content_id
 
   const handoffWorkItem = await createDraftHandoffWorkItem({
     item,
     socialContentId,
     auth,
+    research,
   })
 
   const nextMetadata = {
     ...metadata,
+    ...review,
     authorized_at: new Date().toISOString(),
     authorized_by: auth.user.id,
     draft_handoff_only: true,
@@ -429,7 +485,7 @@ export async function authorizeCalendarDraftHandoff(
     }),
   }
 
-  const { data, error } = await supabaseAdmin
+  let authorization = supabaseAdmin
     .from('social_content_calendar_items')
     .update({
       authorization_status: 'authorized',
@@ -437,8 +493,9 @@ export async function authorizeCalendarDraftHandoff(
       metadata: nextMetadata,
     })
     .eq('id', id)
-    .select(calendarSelect())
-    .single()
+  if (metadata.instagram_carousel != null) authorization = authorization.eq('authorization_status', 'pending')
+    .eq('due_status', 'planned').eq('updated_at', item.updated_at).is('social_content_id', null)
+  const { data, error } = await authorization.select(calendarSelect()).single()
 
   if (error || !data) {
     throw new Error(error?.message ?? 'Failed to authorize calendar draft handoff')

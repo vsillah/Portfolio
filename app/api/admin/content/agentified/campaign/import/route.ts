@@ -8,6 +8,7 @@ import {
   buildAgentifiedWorkItemInput,
 } from '@/lib/agentified-launch-campaign'
 import { supabaseAdmin } from '@/lib/supabase'
+import { intakeRequest, readApprovedCarousel } from '@/lib/agentified-instagram-carousel'
 
 export const dynamic = 'force-dynamic'
 
@@ -112,6 +113,27 @@ export async function POST(request: NextRequest) {
   }
 
   try {
+    // Only the existing bodyless Admin action imports the launch template.
+    // A malformed scoped request must never fall through to the bulk upsert.
+    if (request.body !== null || new URL(request.url).search) {
+      const parsed = intakeRequest.safeParse(await request.json().catch(() => null))
+      if (!parsed.success || new URL(request.url).search) {
+        return NextResponse.json({ error: 'Specify one Instagram carousel, its approved version, ordered hashes and explicit calendar time.' }, { status: 400 })
+      }
+      const { action, binding } = parsed.data
+      const pack = await readApprovedCarousel(supabaseAdmin, binding)
+      if (!pack || binding.product !== 'agentified') return NextResponse.json({ error: 'Obtain current first-party approval for this package and calendar time. Local review alone cannot authorize intake.' }, { status: 409 })
+      const { data, error } = await supabaseAdmin.rpc('intake_agentified_instagram_carousel', {
+        p_package: pack, p_preview: action === 'preview', p_actor: auth.user.id,
+      })
+      if (error || !data) return NextResponse.json({ error: 'Verify the active workshop, approved research, slot, expiry and duplicate or cancelled records before intake.' }, { status: 409 })
+      return NextResponse.json({ ok: true, ...data, binding, external_execution: false })
+    }
+    const { data: scoped, error: lookupError } = await supabaseAdmin.from('social_content_calendar_items')
+      .select('id').eq('metadata->instagram_carousel->binding->>reference', 'AW-IG-CAR-01')
+    if (lookupError || !Array.isArray(scoped) || scoped.length) {
+      return NextResponse.json({ error: 'Resolve the existing single-item Instagram intake before importing this historical template.' }, { status: 409 })
+    }
     const plan = agentifiedLaunchImportPlan()
     const campaignResult = await upsertCampaign(auth.user.id)
 
@@ -125,7 +147,7 @@ export async function POST(request: NextRequest) {
     const existingByAssetId = new Map<string, ExistingCalendarRow>()
     for (const row of existingCalendar) {
       const assetId = asRecord(row.metadata).agentified_asset_id
-      if (typeof assetId === 'string') existingByAssetId.set(assetId, row)
+      if (typeof assetId === 'string' && !asRecord(row.metadata).instagram_carousel) existingByAssetId.set(assetId, row)
     }
 
     const inserted = []

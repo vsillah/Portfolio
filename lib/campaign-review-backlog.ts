@@ -562,7 +562,7 @@ async function load(campaignId: string) {
   const calibrationReferences = selectSocialContentHistoryReferences(calibrationRows, 3)
   const youtubeDescriptionResearchPackets = checked(youtubeDescriptionResult) as Row[]
   const [carousels, candidateInputs] = await Promise.all([
-    loadCarouselEvidence(calendar, drafts), loadCarouselCandidateInputs(calendar, drafts, works, evidence),
+    loadCarouselEvidence(calendar, drafts, supabaseAdmin), loadCarouselCandidateInputs(calendar, drafts, works, evidence),
   ])
   return { campaign, calendar, works, evidence, drafts, calibrationReferences, youtubeDescriptionResearchPackets, carousels, candidateInputs }
 }
@@ -762,6 +762,12 @@ async function syncDueCalendarPreparation(
     if (!calendar || calendar.authorization_status !== 'authorized' || !text(calendar.updated_at)) continue
     const metadata = record(calendar.metadata)
     const previous = record(metadata.publish_preparation)
+    const queue = snapshot.drafts.find(d => d.id === row.social_content_id)
+    // The central decision advances the queue version. Preserve the original
+    // review receipt for final verification instead of writing a new blocker.
+    if (metadata.instagram_carousel && previous.status === 'ready'
+      && queue?.rag_context?.latest_internal_decision_receipt_id
+      && queue.rag_context.current_gate === 'final_platform_submission_readiness') continue
     if (row.channel === 'instagram' && isCarouselSeed(snapshot.drafts.find(d => d.id === row.social_content_id))
       && metadata.publish_preparation != null && preservesPriorPreparation(previous)) continue
     const work = snapshot.works.find(item => item.id === row.work_item_id)

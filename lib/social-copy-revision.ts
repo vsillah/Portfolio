@@ -37,7 +37,10 @@ export function hasSocialCopyReleaseEvidence(item: object): boolean {
 }
 export function socialCopyVersion(item: object) {
   const row = item as Record<string, unknown>
-  return createHash('sha256').update(JSON.stringify(COPY_FIELDS.map((key) => row[key] ?? null))).digest('hex')
+  const fields: unknown[] = COPY_FIELDS.map((key) => row[key] ?? null)
+  const pack = record(record(row.rag_context).calendar_metadata).instagram_carousel
+  if (pack) fields.push(pack, row.carousel_slides, row.carousel_slide_urls)
+  return createHash('sha256').update(JSON.stringify(fields)).digest('hex')
 }
 export function socialCopyRevisionView(item: CopyRow): SocialCopyRevisionView {
   const revision = record(record(item.rag_context).copy_revision)

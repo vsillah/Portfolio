@@ -290,7 +290,7 @@ describe('POST /api/admin/social-content/[id]/approve', () => {
         production_lane: 'visual_strategy_qa',
         required_actions: expect.arrayContaining([
           'Search approved Portfolio, Agentified, AmaduTown, and comparable-pattern sources before creating anything new.',
-          'Run the agent-led QA gate across brand fit, factual consistency, LinkedIn/mobile legibility, alt-text readiness, privacy, rights, quality, and artifacts.',
+          'Run the agent-led QA gate across brand fit, factual consistency, source traceability, composition novelty, desktop/mobile legibility, alt-text readiness, privacy, rights, quality, and artifacts.',
         ]),
       }),
     }))

@@ -891,6 +891,7 @@ export type CalendarRecalibrationUpdate = {
 const NON_RECALIBRATABLE_DUE_STATUSES = new Set<SocialContentCalendarDueStatus>(['completed', 'cancelled'])
 
 export function unreleasedCalendarRowCanRecalibrate(row: CalendarRecalibrationRow) {
+  if (parseMetadata(row.metadata).instagram_carousel != null) return false
   if (row.authorization_status === 'authorized') return false
   if (NON_RECALIBRATABLE_DUE_STATUSES.has(row.due_status)) return false
   const scheduled = new Date(row.scheduled_for)
