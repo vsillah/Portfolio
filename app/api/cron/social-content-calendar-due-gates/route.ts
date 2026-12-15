@@ -490,6 +490,7 @@ async function runDueGateSweep(request: NextRequest) {
     const pinged: Array<{ calendar_item_id: string; work_item_id: string; window: '24h' | '2h' }> = []
     const prepared: Array<{ calendar_item_id: string; social_content_id: string | null; work_item_id: string; review_path: string; content_version: string; source_expires_at: string | null }> = []
     const preparationBlocked: Array<{ calendar_item_id: string; blocker: string; recovery_action: string }> = []
+    const draftReviewItems: Array<{ calendar_item_id: string; content_version: string }> = []
     const blockerReceipts = new Map<string, BlockerReceipt>()
     const recalibrated: Array<{
       anchor_calendar_item_id: string
@@ -610,6 +611,7 @@ async function runDueGateSweep(request: NextRequest) {
         const result = await prepareCampaignReviewBatch(item.campaign_id, {
           now, calendarItemIds: [item.id], dueOnly: true, preserveSocialContent: true, syncCalendarPreparation: true,
         })
+        draftReviewItems.push(...result.draft_review_items)
         const receipt = result.calendar_receipts.find(r => r.calendar_item_id === item.id)
         const row = result.rows.find(r => r.id === item.id)
         if (!receipt || !row || receipt.evidence_version !== row.lineage) continue
@@ -847,6 +849,7 @@ async function runDueGateSweep(request: NextRequest) {
       notification_incomplete: pinged.some((row) => !deliveredIds.has(row.calendar_item_id))
         || preparationNotificationResult.incomplete_count > 0,
       preparation_count: prepared.length,
+      draft_review_items: draftReviewItems,
       preparation_blocked_count: preparationBlocked.length,
       recalibrated_count: recalibrated.length,
       pinged: pinged.filter((row) => deliveredIds.has(row.calendar_item_id)),
