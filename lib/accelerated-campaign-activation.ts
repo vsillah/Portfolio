@@ -3,7 +3,11 @@ import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { projectAcceleratedCampaignReview } from './social-accelerated-campaign-review'
 import { projectSocialCalendarPreparation } from './social-calendar-preparation'
-import { hasCurrentSocialReleaseApproval } from './social-release-evidence'
+import { hasCurrentSocialReleaseApproval, hasMatchingSocialReleaseFingerprint } from './social-release-evidence'
+import {
+  ACCELERATED_INSTAGRAM_ID, hasPriorInstagramAttempt, instagramCalendarBinding, matchesInstagramApproval,
+  type InstagramClaim, type InstagramEvidence,
+} from './accelerated-instagram-calendar'
 
 export const ACCELERATED_CAMPAIGN_ID = 'b160eab6-1a5a-478d-954a-ca59a3a10e34'
 export const ACCELERATED_ACTIVATION_SCOPE = 'accelerated-2026-11-18-20-three-visual-zero-fee-v2'
@@ -29,7 +33,7 @@ export function approvedRasterHashes(count: number): string[] { return ASSET_HAS
 export const ACCELERATED_ACTIVATION_ITEMS = {
   '20d09867-24ce-4849-b03d-f877d7114d6a': { calendarId: '796d6523-d600-45cf-96bb-541058af5817', channel: 'linkedin', scheduledFor: '2026-11-18T15:00:00.000Z', copyHash: '78083f810ce16498613f3e1efe0a56f794b7d1638f4b1eda9635bafd6f11106f', assetCount: 1 },
   '9499ecbf-0349-472a-9b12-b6d987d1939d': { calendarId: '07fa29e5-40dc-4b86-9871-a49be6349613', channel: 'linkedin', scheduledFor: '2026-11-20T15:00:00.000Z', copyHash: '1a7dfd942aa1f99530066d7a685c374df20ba5f837357c359644aedb474b0629', assetCount: 8 },
-  '34471e82-2cb4-4e06-b3ec-d48f9739bb0f': { calendarId: 'fc23411f-f756-4ed8-8e5b-40ff26cf144e', channel: 'instagram', scheduledFor: '2026-11-20T23:00:00.000Z', copyHash: '6d2e12e180a040287d6b6712e7bc7e9f27ce99f971a68e96c413c1a8df17cb9a', assetCount: 8 },
+  [ACCELERATED_INSTAGRAM_ID]: { calendarId: 'fc23411f-f756-4ed8-8e5b-40ff26cf144e', channel: 'instagram', scheduledFor: null, copyHash: '6d2e12e180a040287d6b6712e7bc7e9f27ce99f971a68e96c413c1a8df17cb9a', assetCount: 8 },
 } as const
 
 export type ActivationId = keyof typeof ACCELERATED_ACTIVATION_ITEMS
@@ -74,15 +78,30 @@ export function verifiedZeroFeePath(config: Record<string, any> | null) {
   return settings.campaign_zero_fee_verified === true && settings.campaign_zero_fee_cap_usd === 0
 }
 
+export function instagramBinding(item: Record<string, any>, evidence: InstagramEvidence, now: number) {
+  const expected = ACCELERATED_ACTIVATION_ITEMS[ACCELERATED_INSTAGRAM_ID]
+  return instagramCalendarBinding(item, evidence, {
+    calendarId: expected.calendarId, campaignId: ACCELERATED_CAMPAIGN_ID,
+    hashes: approvedRasterHashes(expected.assetCount), manifest: MANIFEST_HASH,
+  }, now)
+}
+
 /** The scheduled raster receipt can satisfy Amina Visuals only for the three exact activation records. */
 export function hasApprovedAcceleratedVisualLifecycleEvidence(
   item: Record<string, any>, config: Record<string, any> | null,
   currentCopyHash = acceleratedCopyHash(item),
+  evidence?: InstagramEvidence, claim?: InstagramClaim,
 ) {
   if (!isAcceleratedActivationId(String(item.id ?? ''))) return false
   const expected = ACCELERATED_ACTIVATION_ITEMS[item.id as ActivationId]
   const context = rec(item.rag_context), activation = rec(context.accelerated_campaign_activation)
   const gate = rec(context.platform_submission_gate)
+  if (expected.channel === 'instagram') {
+    const now = Date.now()
+    if (!evidence || !matchesInstagramApproval(item, evidence, instagramBinding(item, evidence, now), now, claim)) return false
+  } else if (claim || activation.scope !== ACCELERATED_ACTIVATION_SCOPE
+    || !matchesApprovedAcceleratedInstant(item.scheduled_for, expected.scheduledFor)
+    || !matchesApprovedAcceleratedInstant(activation.scheduled_for, expected.scheduledFor)) return false
   const { publishes: _projectionPublishes, ...persistedItem } = item
   const media = approvedMediaBinding(expected.assetCount)
   const exactMedia = hasExactAcceleratedRasterBinding(item, expected.assetCount)
@@ -92,14 +111,11 @@ export function hasApprovedAcceleratedVisualLifecycleEvidence(
   return item.status === 'scheduled'
     && item.platform === expected.channel
     && JSON.stringify(item.target_platforms) === JSON.stringify([expected.channel])
-    && matchesApprovedAcceleratedInstant(item.scheduled_for, expected.scheduledFor)
     && context.campaign_id === ACCELERATED_CAMPAIGN_ID
     && context.calendar_item_id === expected.calendarId
-    && activation.scope === ACCELERATED_ACTIVATION_SCOPE
     && activation.campaign_id === ACCELERATED_CAMPAIGN_ID
     && activation.calendar_item_id === expected.calendarId
     && activation.channel === expected.channel
-    && matchesApprovedAcceleratedInstant(activation.scheduled_for, expected.scheduledFor)
     && activation.copy_sha256 === expected.copyHash
     && currentCopyHash === expected.copyHash
     && activation.source_manifest_sha256 === MANIFEST_HASH
@@ -110,10 +126,9 @@ export function hasApprovedAcceleratedVisualLifecycleEvidence(
     && activation.fee_usd === 0 && activation.no_spend === true
     && typeof activation.activated_by === 'string' && activation.activated_by.length > 0
     && Number.isFinite(Date.parse(activation.activated_at))
-    && gate.status === 'approved'
     && gate.submit_after_approval === false
     && JSON.stringify(gate.platforms) === JSON.stringify([expected.channel])
-    && hasCurrentSocialReleaseApproval(persistedItem)
+    && (claim ? hasMatchingSocialReleaseFingerprint(persistedItem) : hasCurrentSocialReleaseApproval(persistedItem))
     && configuredAmaduTownAccount(config, expected.channel)
     && verifiedZeroFeePath(config)
 }
@@ -134,7 +149,7 @@ export async function verifiedRasterHashes(count: number) {
 
 export async function evaluateAcceleratedActivation(input: {
   id: string; item: Record<string, any> | null; calendar: Record<string, any> | null
-  publishes: Record<string, any>[]; config: Record<string, any> | null; now?: Date
+  receipts?: Record<string, any>[]; publishes: Record<string, any>[]; config: Record<string, any> | null; now?: Date
   readAsset?: (url: string) => Promise<Buffer>
 }) {
   const blockers: string[] = []
@@ -142,16 +157,29 @@ export async function evaluateAcceleratedActivation(input: {
   const expected = ACCELERATED_ACTIVATION_ITEMS[input.id]
   const item = input.item ?? {}, calendar = input.calendar ?? {}, metadata = rec(calendar.metadata), context = rec(item.rag_context)
   const copyHash = acceleratedCopyHash(item)
+  const nowMs = (input.now ?? new Date()).getTime()
+  const binding = expected.channel === 'instagram'
+    ? instagramBinding(item, { ...input, receipts: input.receipts ?? [] }, nowMs) : null
+  const scheduledFor = expected.scheduledFor ?? binding?.scheduledFor ?? null
+  if (expected.channel === 'instagram') {
+    const gate = rec(context.platform_submission_gate)
+    if (!binding) blockers.push('A current Instagram calendar and six matching immutable review receipts are required.')
+    if (item.scheduled_for !== null || context.accelerated_campaign_activation != null
+      || gate.status !== 'pending' || gate.approved_at != null || gate.approved_by != null
+      || gate.approved_fingerprint != null || gate.approved_version != null || hasPriorInstagramAttempt(gate)) {
+      blockers.push('A previous activation, cancellation or release attempt requires reconciliation.')
+    }
+  }
   if (item.id !== input.id || context.campaign_id !== ACCELERATED_CAMPAIGN_ID || context.calendar_item_id !== expected.calendarId || context.source !== 'social_content_calendar_authorization') blockers.push('Campaign or source identity changed.')
   if (calendar.id !== expected.calendarId || calendar.social_content_id !== input.id || calendar.campaign_id !== ACCELERATED_CAMPAIGN_ID) blockers.push('Canonical calendar binding changed.')
   if (item.platform !== expected.channel || JSON.stringify(item.target_platforms) !== JSON.stringify([expected.channel]) || calendar.channel !== expected.channel || context.channel !== expected.channel) blockers.push('Channel identity changed.')
   if (item.status !== 'draft' || item.scheduled_for || input.publishes.length) blockers.push('A schedule or publish receipt already exists.')
-  if (iso(calendar.scheduled_for) !== expected.scheduledFor || iso(context.scheduled_for) !== expected.scheduledFor) blockers.push('The approved calendar time changed.')
-  if (Date.parse(expected.scheduledFor) <= (input.now ?? new Date()).getTime()) blockers.push('The approved calendar time is no longer in the future.')
+  if (!scheduledFor || iso(calendar.scheduled_for) !== scheduledFor || iso(context.scheduled_for) !== scheduledFor) blockers.push('The approved calendar time changed.')
+  if (scheduledFor && Date.parse(scheduledFor) <= nowMs) blockers.push('The approved calendar time is no longer in the future.')
   if (calendar.authorization_status !== 'authorized' || calendar.due_status !== 'planned') blockers.push('Calendar authorization is not current.')
   if (copyHash !== expected.copyHash || item.cta_url !== CTA || metadata.primary_cta_url !== CTA) blockers.push('Approved copy or CTA hash changed.')
   const review = projectAcceleratedCampaignReview({
-    id: input.id, status: String(item.status || ''), post_text: String(item.post_text || ''),
+    id: input.id, content_format: expected.channel === 'instagram' ? item.content_format : undefined, status: String(item.status || ''), post_text: String(item.post_text || ''),
     cta_url: typeof item.cta_url === 'string' ? item.cta_url : null,
     updated_at: typeof item.updated_at === 'string' ? item.updated_at : '',
     rag_context: context, calendar_preparation: projectSocialCalendarPreparation(calendar, input.id),
@@ -160,14 +188,16 @@ export async function evaluateAcceleratedActivation(input: {
   if (context.publish_gate !== (expected.channel === 'linkedin' ? 'draft_only' : 'platform_review_gated')) blockers.push('Campaign publication gate changed.')
   if (metadata.jit_refresh_status !== 'passed_internal_review' || metadata.content_packet_status !== 'human_review_ready') blockers.push('Human-review-ready or JIT status is missing.')
   const jitAt = Date.parse(metadata.jit_refreshed_at)
-  const nowMs = (input.now ?? new Date()).getTime()
   if (!Number.isFinite(jitAt) || jitAt > nowMs || nowMs - jitAt > 48 * 60 * 60 * 1000) blockers.push('The JIT refresh is missing or older than 48 hours.')
   const config = input.config ?? {}
   if (!configuredAmaduTownAccount(config, expected.channel)) blockers.push('Configured AmaduTown account or channel integration is unavailable.')
   if (!verifiedZeroFeePath(config)) blockers.push('A verified $0, no-spend execution path is unavailable.')
   const urls = approvedRasterUrls(expected.assetCount)
   const existingUrls = mediaUrls(item, expected.assetCount)
-  if (existingUrls.some(Boolean) && !hasExactAcceleratedRasterBinding(item, expected.assetCount)) blockers.push('An existing raster URL differs from the approved public route.')
+  if ((expected.channel === 'instagram' || existingUrls.some(Boolean)) && !hasExactAcceleratedRasterBinding(item, expected.assetCount)) blockers.push('An existing raster URL differs from the approved public route.')
+  if (expected.channel === 'instagram' && blockers.length) {
+    return { ready: false, blockers, copyHash, scheduledFor, ...binding, channel: expected.channel, calendarId: expected.calendarId }
+  }
   try {
     const localHashes = await verifiedRasterHashes(expected.assetCount)
     if (localHashes.some((hash, index) => hash !== ASSET_HASHES[index])) blockers.push('Approved local raster asset hash changed.')
@@ -183,5 +213,5 @@ export async function evaluateAcceleratedActivation(input: {
       }
     } else if (expected.assetCount) blockers.push('Public HTTPS raster bytes could not be verified.')
   } catch { blockers.push('Approved raster bytes could not be verified.') }
-  return { ready: blockers.length === 0, blockers, copyHash, scheduledFor: expected.scheduledFor, channel: expected.channel, calendarId: expected.calendarId, assetHashes: approvedRasterHashes(expected.assetCount), assetUrls: urls }
+  return { ready: blockers.length === 0, blockers, copyHash, scheduledFor, ...binding, channel: expected.channel, calendarId: expected.calendarId, assetHashes: approvedRasterHashes(expected.assetCount), assetUrls: urls }
 }
