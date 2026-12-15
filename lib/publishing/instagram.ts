@@ -218,6 +218,44 @@ async function publishContainer(apiVersion: string, igUserId: string, accessToke
   return typeof data.id === 'string' ? data.id : null
 }
 
+async function readImageStatus(apiVersion: string, accessToken: string, creationId: string) {
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), 3000)
+  try {
+    const response = await fetch(graphUrl(apiVersion, `${creationId}?fields=id,status_code`), {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${accessToken}` },
+      cache: 'no-store',
+      redirect: 'error',
+      signal: controller.signal,
+    })
+    if (response.status !== 200 || response.redirected) return null
+    const data = parseJson(await response.text())
+    if (controller.signal.aborted || data?.id !== creationId || 'error' in data || typeof data.status_code !== 'string') return null
+    return data.status_code
+  } catch {
+    // Neither the release receipt nor logs should include provider response details.
+    return null
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
+async function waitForImageContainer(apiVersion: string, accessToken: string, creationId: string) {
+  if (!/^\d+$/.test(creationId)) throw new Error('Invalid Instagram image container ID')
+  // Only repeat status reads. A PUBLISHED container must never be submitted again.
+  const maxChecks = 5
+  for (let check = 0; check < maxChecks; check++) {
+    if (check > 0) await sleep(2000)
+    const status = await readImageStatus(apiVersion, accessToken, creationId)
+    if (status === 'FINISHED') return
+    if (status === 'PUBLISHED') throw new Error('Instagram image already published. Reconcile the release.')
+    if (status === 'ERROR' || status === 'EXPIRED') throw new Error(`Instagram image container ${status.toLowerCase()}`)
+    if (status !== 'IN_PROGRESS') throw new Error('Instagram image readiness could not be verified')
+  }
+  throw new Error('Instagram image container was not ready for publish')
+}
+
 async function waitForVideoContainer(
   apiVersion: string,
   accessToken: string,
@@ -348,6 +386,7 @@ export async function publishToInstagram(payload: InstagramPublishPayload): Prom
       creationId = await createCarouselContainer(apiVersion, igUserId, accessToken, children as string[], caption)
     } else if (payload.imageUrl) {
       creationId = await createImageContainer(apiVersion, igUserId, accessToken, payload.imageUrl, caption)
+      if (creationId) await waitForImageContainer(apiVersion, accessToken, creationId)
     }
 
     if (!creationId) throw new Error('Instagram media container creation failed')
