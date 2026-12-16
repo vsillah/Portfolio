@@ -35,8 +35,14 @@ const observed = '2026-12-14T13:00:00Z', retrieved = '2026-12-15T07:00:00Z', res
 const slot = '2026-12-20T12:00:00Z', expires = '2026-12-21T12:00:00Z', decision = '2026-12-15T11:30:00Z'
 const account = 'urn:li:person:test-member'
 
-function observation(index: number, engagements: number): AcquisitionFixture {
-  const urn = 'urn:li:share:' + (100 + index)
+const regression = { id, calendarId, manifest, approval, workId, topicId, packet, run, artifactId, slot }
+function secondDraft(deadline = slot) {
+  return { id: randomUUID(), calendarId: randomUUID(), manifest: sha256('other manifest'), approval: randomUUID(),
+    workId: randomUUID(), topicId: randomUUID(), packet: randomUUID(), run: randomUUID(), artifactId: randomUUID(), slot: deadline }
+}
+
+function observation(index: number, engagements: number, decisionId = approval): AcquisitionFixture {
+  const urn = 'urn:li:share:' + ((decisionId === approval ? 100 : 200) + index)
   const start = '2026-12-07T13:00:00Z', end = observed
   const permalink = 'https://www.linkedin.com/feed/update/' + urn + '/'
   const raw_response = { urn, authorUrn: account, publishedAt: start, permalink, mediaType: 'image',
@@ -52,14 +58,15 @@ function observation(index: number, engagements: number): AcquisitionFixture {
     policy: { policy_id: 'test-policy', policy_version: 'v1', evidence_version: researchAt, platform: 'linkedin', format: 'image',
       source_class: 'owned_first_party', object_id: urn, observation_id: 'test-' + index, raw_response_sha256: rawResponseSha256(raw_response),
       approved: true, expiry_basis: 'approved_source_class_policy', issued_at: researchAt, expires_at: expires,
-      approval: { receipt_id: approval, authority_id: owner, authority_version: 'v1', policy_sha256: '' } },
+      approval: { receipt_id: decisionId, authority_id: owner, authority_version: 'v1', policy_sha256: '' } },
   }
   o.policy.approval.policy_sha256 = policyApprovalSha256(o.policy)
   return o
 }
 
-function snapshot() {
-  const sources = Array.from({ length: 5 }, (_, i) => observation(i + 10, 10))
+function snapshot(decisionId = approval) {
+  const sample = (index: number, count: number) => observation(index, count, decisionId)
+  const sources = Array.from({ length: 5 }, (_, i) => sample(i + 10, 10))
   const base: Baseline = {
     baseline_id: 'test-base', baseline_version: 'v1', platform: 'linkedin', format: 'image', account_id: account,
     metric_name: 'engagements', denominator_name: 'impressions', metric_value: 50, denominator: 5000, audience: 500,
@@ -71,42 +78,69 @@ function snapshot() {
   }
   base.input_sha256 = baselineInputSha256(base)
   base.receipt_sha256 = baselineReceiptSha256(base)
-  return { candidate: observation(0, 50), comparables: [10, 20, 30, 40, 60].map((n, i) => observation(i + 1, n)),
+  return { candidate: sample(0, 50), comparables: [10, 20, 30, 40, 60].map((n, i) => sample(i + 1, n)),
     baselines: [base], baseline_sources: sources }
 }
 
 let receipt: Row, c: Row, q: Row, work: Row, topic: Row, r: Row, a: Row, artifact: Row, reviews: Row[]
 let writes: Row[], extra: Record<string, Row[]>, race: boolean, fail: string
+let twin: ReturnType<typeof seed> | undefined
 const join = () => ({ ...c, social_content_queue: q })
-function seed() {
-  const data = snapshot()
-  receipt = buildApprovedSourceProjection({ sourceGroup: 'app_prototypes', sourceKind: 'app_prototype', sourceId: 'test-source',
+
+// Keep this draft in the same scan, with its own preparation window still ahead.
+function otherDraft(deadline = slot): Row {
+  twin = seed(secondDraft(deadline))
+  twin.c.metadata.preparation_lead_days = 4
+  return Object.assign(twin.c, { social_content_queue: twin.q })
+}
+
+function fieldAt(row: Row, path: string) {
+  return path.split(/->>?/).reduce<Row[string]>((item, key) => item?.[key], row)
+}
+
+// Evaluate the Supabase client's actual OR expression, including JSON paths
+// and a single level of AND groups. Values here are UUIDs, timestamps or labels.
+function matchesOwnership(row: Row, filter: string) {
+  const equals = (term: string) => {
+    const [path, value] = term.split('.eq.')
+    return value != null && fieldAt(row, path) === value
+  }
+  const terms = filter.slice(1, -1).match(/and\([^)]+\)|[^,]+/g) ?? []
+  return terms.some(term => term.startsWith('and(') ? term.slice(4, -1).split(',').every(equals) : equals(term))
+}
+
+type CalendarOrigin = { fk: string | null; adjust?: (calendar: Row, handoff: Row, queue: Row) => void }
+
+function seed({ id, calendarId, manifest, approval, workId, topicId, packet, run, artifactId, slot } = regression, origin?: CalendarOrigin) {
+  const data = snapshot(approval)
+  const receipt: Row = buildApprovedSourceProjection({ sourceGroup: 'app_prototypes', sourceKind: 'app_prototype', sourceId: 'test-source-' + id,
     productIdentity: 'test_product', label: 'Example', lifecycleStage: 'insight', approvedSummary: 'A synthetic account review.',
     privacyClassification: 'public_safe', provenance: 'test', approvedBy: owner, approvedAt: retrieved })
   const { receipt_id, source_id, summary_sha256, approval_status, raw_content_included, privacy_classification } = receipt
   const source_receipts = [{ receipt_id, source_id, summary_sha256, approval_status, raw_content_included, privacy_classification }]
-  const proof = { source_manifest_sha256: manifest, source_commit: '1'.repeat(40), review_mp4_sha256: sha256('video'),
-    media_sha256s: [sha256('one image')], alt_texts: ['One reviewed queue and its decision owner.'] }
-  q = { ...practitionerContentQaFixture(), id, updated_at: version, image_url: 'https://example.test/image.png', voiceover_text: null }
+  const proof = { source_manifest_sha256: manifest, source_commit: '1'.repeat(40), review_mp4_sha256: sha256('video' + id),
+    media_sha256s: [sha256('one image' + id)], alt_texts: ['One reviewed queue and its decision owner.'] }
+  const q: Row = { ...practitionerContentQaFixture(), id, updated_at: version, image_url: 'https://example.test/' + id + '.png', voiceover_text: null }
+  if (id !== regression.id) q.post_text = 'What makes a review useful? ' + q.post_text
   const { practitioner_content_quality, content_calibration } = q.rag_context
   q.rag_context = { source_receipts, publishing_authorized: false, provider_actions_enabled: false, practitioner_content_quality, content_calibration, source: 'social_topic_trigger', source_work_item_id: topicId,
     external_execution_enabled: false, platform_submission_gate: { status: 'pending' } }
-  r = { id: packet, platform: 'linkedin', source_url: data.candidate.source_url, title: 'Test image reference',
+  const r: Row = { id: packet, platform: 'linkedin', source_url: data.candidate.source_url, title: 'Test image reference',
     status: 'approved', updated_at: researchAt, retrieved_at: retrieved, pattern_status: 'usable_framework',
     pattern_packet: { hook: 'test pattern' }, privacy_notes: 'cleared', outlier_score: 80,
     actor_metadata: { source_freshness_receipt: { status: 'passed', observed_at: retrieved, evidence_version: researchAt,
       expires_at: expires, provenance_status: 'verified_primary_source', source_url: data.candidate.source_url, source_sha256: sha256('retained'),
       privacy_clearance: { status: 'cleared' }, rights_clearance: { status: 'cleared' } } } }
-  topic = { id: topicId, status: 'proposed', updated_at: researchAt, source_type: 'social_topic_trigger',
+  const topic: Row = { id: topicId, status: 'proposed', updated_at: researchAt, source_type: 'social_topic_trigger',
     metadata: { source_receipts, research_packet_ids: [packet], insight: { source_receipts, title: 'Test topic', approved_research_patterns: [{ ...structuredClone(r), packet_id: packet }] },
       channel_lanes: { linkedin: { status: 'approved', selected_for_content_id: id, draft_packet: { channel: 'linkedin', approval_status: 'approved' } } } } }
-  work = { id: workId, status: 'queued', updated_at: version, source_type: 'social_content_calendar_authorization', source_id: calendarId,
+  const work: Row = { id: workId, status: 'queued', updated_at: version, source_type: 'social_content_calendar_authorization', source_id: calendarId,
     metadata: { source: 'social_content_calendar_authorization', calendar_item_id: calendarId, social_content_id: id, campaign_id: null,
       agent_work_item_id: topicId, scheduled_for: slot, channel: 'linkedin', campaign_phase: 'teach', authorized_at: version,
       authorized_by: owner, draft_handoff_only: true, approval_boundary: 'internal_platform_draft_handoff_only', external_execution_enabled: false,
       side_effects: { ...CALENDAR_SIDE_EFFECTS, social_content_draft_created: true } } }
   const snapshot_sha256 = fingerprint(data)
-  c = { id: calendarId, title: 'Test topic', channel: 'linkedin', campaign_id: null, campaign_phase: 'teach', updated_at: version,
+  const c: Row = { id: calendarId, title: 'Test topic', channel: 'linkedin', campaign_id: null, campaign_phase: 'teach', updated_at: version,
     authorization_status: 'authorized', due_status: 'planned', autonomy_eligible: false, scheduled_for: slot,
     agent_work_item_id: topicId, social_content_id: id, metadata: { source_work_item_id: topicId, publishing_authorized: false, provider_actions_enabled: false,
       draft_handoff_only: true, external_execution_enabled: false, authorized_at: version, authorized_by: owner,
@@ -114,42 +148,77 @@ function seed() {
       review_checks: { privacy: 'pass', originality: 'pass', source: 'pass_with_jit_refresh' },
       jit_refresh_status: 'passed_internal_review', jit_refresh_packet_sha256: sha256('refresh'), jit_refreshed_at: researchAt, jit_refresh_expires_at: expires,
       visual_asset_binding: { kind: 'single_image', primary_asset: q.image_url, asset_sha256s: proof.media_sha256s, alt_texts: proof.alt_texts,
-        linkedin_image_evidence: { approval_id: approval, snapshot_sha256, work_sha256: fingerprint({ work, topic }), research_sha256: fingerprint(r) } } } }
+        linkedin_image_evidence: { approval_id: approval, snapshot_sha256, research_sha256: fingerprint(r) } } } }
+  // Calendar-created drafts bind their research to the handoff itself.
+  if (origin) {
+    c.agent_work_item_id = origin.fk
+    delete c.metadata.source_work_item_id
+    delete q.rag_context.source_work_item_id
+    Object.assign(work.metadata, { agent_work_item_id: origin.fk, research_packet_ids: [packet], insight: topic.metadata.insight })
+    Object.assign(q.rag_context, { source: work.source_type, authorization_status: 'authorized', publish_gate: 'draft_only',
+      linked_agent_work_item_id: origin.fk, calendar_item_id: c.id, campaign_id: null, channel: c.channel,
+      campaign_phase: c.campaign_phase, scheduled_for: slot, authorized_by: owner, authorized_at: version })
+    origin.adjust?.(c, work, q)
+  }
+  const source = origin ? null : topic
+  c.metadata.visual_asset_binding.linkedin_image_evidence.work_sha256 = fingerprint({ work, topic: source })
   const binding = buildCalendarCreativeBinding(c, q, proof)
-  reviews = REVIEW_SEQUENCE.map((agent_key, i) => ({ calendar_item_id: calendarId, social_content_id: id,
+  const reviews: Row[] = REVIEW_SEQUENCE.map((agent_key, i) => ({ calendar_item_id: calendarId, social_content_id: id,
     content_updated_at: version, position: i + 1, version: REVIEW_VERSION, binding,
     review: { agent_key, decision: 'passed', completed_at: '2026-12-15T10:0' + i + ':00Z', run_id: randomUUID(),
       creative_sha256: binding.creative_sha256, predecessor_sha256: i ? sha256(String(i - 1)) : null, result_sha256: sha256(String(i)) } }))
-  artifact = { id: artifactId, run_id: run, artifact_type: IMAGE_POLICY, ref_id: packet, created_at: version, metadata: data }
-  a = { id: approval, run_id: run, status: 'approved', approval_type: IMAGE_POLICY, decided_at: decision, decided_by_user_id: owner,
+  const artifact: Row = { id: artifactId, run_id: run, artifact_type: IMAGE_POLICY, ref_id: packet, created_at: version, metadata: data }
+  const a: Row = { id: approval, run_id: run, status: 'approved', approval_type: IMAGE_POLICY, decided_at: decision, decided_by_user_id: owner,
     metadata: { calendar_item_id: calendarId, social_content_id: id, content_updated_at: version, work_item_id: workId, work_updated_at: version,
       research_packet_id: packet, research_updated_at: researchAt, artifact_id: artifactId, snapshot_sha256,
-      scope_sha256: linkedInImageScope(c as SocialContentCalendarItem, q, work, r, binding, topic), policy_id: 'test-policy', policy_version: 'v1',
+      scope_sha256: linkedInImageScope(c as SocialContentCalendarItem, q, work, r, binding, source), policy_id: 'test-policy', policy_version: 'v1',
       authority_version: 'v1', source_class: 'owned_first_party', source_route: 'member_export', evidence_kind: 'approved_historical',
       purpose: IMAGE_POLICY, privacy_cleared: true, rights_cleared: true, retention_approved: true, external_execution: false, expires_at: expires } }
+  return { receipt, c, q, work, topic, r, a, artifact, reviews }
+}
+
+function primary(origin?: CalendarOrigin) {
+  ;({ receipt, c, q, work, topic, r, a, artifact, reviews } = seed(regression, origin))
 }
 
 async function db(input: RequestInfo | URL, init?: RequestInit) {
   const url = new URL(String(input)), params = url.searchParams, table = url.pathname.split('/').pop()!
   const response = (value: unknown) => Response.json(value, { headers: { 'content-range': '0-0/1' } })
   if (table === fail) return Response.json({ message: 'private database error' }, { status: 403 })
+  const drafts = [{ receipt, c, q, work, topic, r, a, artifact, reviews }, ...(twin ? [twin] : [])]
+  const calendars = drafts.map(item => item.c)
   if (init?.method === 'PATCH') {
     const patch = JSON.parse(String(init.body))
     writes.push({ table, patch, filters: Object.fromEntries(params) })
-    if (race || params.get('updated_at') !== 'eq.' + c.updated_at) return response([])
-    c.metadata = patch.metadata
-    c.updated_at = now.toISOString()
-    return response([{ id: c.id }])
+    const target = calendars.find(row => params.get('id') === 'eq.' + row.id)
+    if (race || !target || params.get('updated_at') !== 'eq.' + target.updated_at) return response([])
+    target.metadata = patch.metadata
+    target.updated_at = now.toISOString()
+    return response([{ id: target.id }])
   }
-  if (table === 'social_content_calendar_items' && !params.has('or')) return response([join()])
+  const or = params.get('or')
+  if (table === 'social_content_calendar_items' && !or) {
+    return response(drafts.map(item => ({ ...item.c, social_content_queue: item.q })))
+  }
   const tables: Record<string, Row[]> = {
-    social_content_calendar_items: [c], social_content_queue: params.has('image_url') ? [] : [q],
-    agent_work_items: params.has('source_type') ? [work] : [topic], social_content_research_packets: [r],
+    social_content_calendar_items: calendars, social_content_queue: drafts.map(item => item.q),
+    agent_work_items: drafts.flatMap(item => [item.work, item.topic]), social_content_research_packets: drafts.map(item => item.r),
     social_content_publishes: [], social_content_platform_submission_receipts: [],
-    social_calendar_review_results: params.has('binding') ? [] : reviews,
-    agent_approvals: [a], agent_run_artifacts: [artifact], social_topic_source_receipts: [receipt],
+    social_calendar_review_results: drafts.flatMap(item => item.reviews),
+    agent_approvals: drafts.map(item => item.a), agent_run_artifacts: drafts.map(item => item.artifact),
+    social_topic_source_receipts: drafts.map(item => item.receipt),
   }
-  return response([...tables[table], ...(extra[table] ?? [])])
+  const matches = tables[table].filter(row => [...params].every(([key, filter]) => {
+    if (key === 'or') return matchesOwnership(row, filter)
+    if (['order', 'limit', 'select'].includes(key)) return true
+    const field = fieldAt(row, key)
+    if (filter.startsWith('eq.')) return field === filter.slice(3)
+    if (filter.startsWith('neq.')) return field !== filter.slice(4)
+    if (filter.startsWith('in.(')) return filter.slice(4, -1).split(',').includes(field)
+    if (filter.startsWith('cs.')) return filter === 'cs.' + JSON.stringify({ media_sha256s: field.media_sha256s })
+    throw Error('Unexpected filter on ' + key)
+  }))
+  return response([...matches, ...(extra[table] ?? [])])
 }
 
 async function sweep(suffix = '') {
@@ -158,11 +227,11 @@ async function sweep(suffix = '') {
   expect(res.status).toBe(200)
   return res.json()
 }
-async function projection() {
+async function projection(target = calendarId) {
   const res = await list(new NextRequest('http://localhost/api/admin/social-content/calendar'))
   const body = await res.json()
   expect(res.status).toBe(200)
-  return projectReleaseAutomation(body.items[0], now)
+  return projectReleaseAutomation(body.items.find((item: Row) => item.id === target), now)
 }
 beforeEach(() => {
   vi.useFakeTimers()
@@ -173,7 +242,8 @@ beforeEach(() => {
   const admin = createClient('https://db.example.test', 'test', { global: { fetch: db }, auth: { persistSession: false } })
   mocks.from.mockImplementation((table: string) => admin.from(table))
   writes = []; extra = {}; race = false; fail = ''
-  seed()
+  twin = undefined
+  primary()
 })
 afterEach(() => {
   expect(fetch).not.toHaveBeenCalled()
@@ -192,6 +262,63 @@ afterEach(() => {
 })
 
 describe('standalone LinkedIn preparation', () => {
+  it('prepares only the due draft when independent image drafts share a Human QA deadline', async () => {
+    const peer = otherDraft()
+    const untouched = structuredClone(peer)
+    expect(await sweep()).toMatchObject({ scanned_count: 2, preparation_count: 1, preparation_blocked_count: 0,
+      side_effects: { slack_notification_requested: false, publish: false, upload: false, external_schedule: false },
+      prepared: [{ calendar_item_id: calendarId, social_content_id: id, content_version: reviews[0].binding.creative_sha256 }] })
+    expect((await projection()).state).toBe('ready for human review')
+    expect(await sweep()).toMatchObject({ preparation_count: 0, preparation_blocked_count: 0 })
+    expect(writes).toHaveLength(1)
+    expect(writes[0].filters).toMatchObject({ id: 'eq.' + calendarId, scheduled_for: 'eq.' + slot })
+    expect(peer).toEqual(untouched)
+  })
+
+  it('allows another channel to use the same topic with a separate queue and handoff', async () => {
+    const peer = otherDraft()
+    peer.channel = 'instagram'
+    peer.social_content_queue.platform = 'instagram'
+    peer.agent_work_item_id = topicId
+    peer.metadata.source_work_item_id = topicId
+    peer.social_content_queue.rag_context.source_work_item_id = topicId
+    expect(await sweep()).toMatchObject({ preparation_count: 1, preparation_blocked_count: 0 })
+  })
+
+  describe.each([slot, '2026-12-21T12:00:00Z'])('peer deadline %s', deadline => {
+    it.each([
+      ['canonical queue', (row: Row) => { row.social_content_id = id }],
+      ['queue alias', (row: Row) => { row.metadata.social_content_id = id }],
+      ['handoff queue', (row: Row) => { row.metadata.platform_draft_handoff.social_content_id = id }],
+      ['handoff work', (row: Row) => { row.metadata.platform_draft_handoff.work_item_id = workId }],
+      ['handoff FK', (row: Row) => { row.agent_work_item_id = workId }],
+      ['handoff alias', (row: Row) => { row.metadata.work_item_id = workId }],
+      ['handoff as source', (row: Row) => { row.metadata.source_work_item_id = workId }],
+      ['topic work', (row: Row) => { row.metadata.source_work_item_id = topicId }],
+      ['topic FK', (row: Row) => { row.agent_work_item_id = topicId }],
+      ['topic alias', (row: Row) => { row.metadata.work_item_id = topicId }],
+      ['topic as handoff', (row: Row) => { row.metadata.platform_draft_handoff.work_item_id = topicId }],
+      ['second queue for calendar', (row: Row) => { row.social_content_queue.rag_context.calendar_item_id = calendarId }],
+      ['second queue for topic', (row: Row) => { row.social_content_queue.rag_context.source_work_item_id = topicId }],
+      ['second linked queue for topic', (row: Row) => { row.social_content_queue.rag_context.linked_agent_work_item_id = topicId }],
+      ['image URL', (row: Row) => { row.social_content_queue.image_url = q.image_url }],
+      ['reviewed media hash', () => { twin!.reviews[0].binding.media_sha256s = reviews[0].binding.media_sha256s }],
+    ] as const)('blocks a shared %s', async (_, conflict) => {
+      const peer = otherDraft(deadline)
+      conflict(peer)
+      expect(await sweep()).toMatchObject({ preparation_count: 0, preparation_blocked_count: 1,
+        preparation_blocked: [{ blocker: expect.stringContaining('duplicate ownership') }] })
+      expect(c.metadata.publish_preparation.status).toBe('blocked')
+    })
+  })
+
+  it('still requires current five-review evidence when the deadline is shared', async () => {
+    otherDraft()
+    reviews.pop()
+    expect(await sweep()).toMatchObject({ preparation_count: 0, preparation_blocked_count: 1,
+      preparation_blocked: [{ blocker: expect.stringContaining('five independent calendar reviews') }] })
+  })
+
   it('prepares the exact saved version only once and verifies it again for the calendar', async () => {
     const first = await sweep()
     expect(first.preparation_blocked).toEqual([])
@@ -209,6 +336,73 @@ describe('standalone LinkedIn preparation', () => {
     a.status = 'approved'
     expect((await sweep()).preparation_count).toBe(0)
     expect(writes).toHaveLength(2)
+  })
+})
+
+describe('calendar-created LinkedIn drafts', () => {
+  const alias = (id: string): CalendarOrigin => ({ fk: null, adjust: row => { row.metadata.work_item_id = id } })
+  const origin = randomUUID()
+
+  it.each([
+    ['distinct foreign keys', { fk: origin }, { fk: randomUUID() }],
+    ['no originating work', { fk: null }, { fk: null }],
+    ['distinct metadata aliases', alias(origin), alias(randomUUID())],
+    ['agreeing foreign key and alias', { ...alias(origin), fk: origin }, { fk: randomUUID() }],
+  ] as const)('prepares two due drafts once with %s', async (_, first, second) => {
+    primary(first)
+    twin = seed(secondDraft(), second)
+    expect(await sweep()).toMatchObject({ preparation_count: 2, preparation_blocked_count: 0 })
+    expect((await projection()).state).toBe('ready for human review')
+    expect((await projection(twin.c.id)).state).toBe('ready for human review')
+    expect(await sweep()).toMatchObject({ preparation_count: 0, preparation_blocked_count: 0 })
+    expect(writes).toHaveLength(2)
+    twin.q.rag_context.platform_submission_gate = { status: 'uncertain', reconciliation_required: true }
+    expect((await projection()).state).toBe('ready for human review')
+    expect((await projection(twin.c.id)).state).toBe('blocked')
+    expect(await sweep()).toMatchObject({ preparation_count: 0, preparation_blocked_count: 1 })
+    expect(writes[2].filters.id).toBe('eq.' + twin.c.id)
+  })
+
+  describe.each([slot, '2026-12-20T13:00:00Z'])('second deadline %s', deadline => {
+    it.each([
+      ['foreign keys', { fk: origin }, { fk: origin }],
+      ['foreign key and alias', { fk: origin }, alias(origin)],
+      ['alias only', alias(origin), alias(origin)],
+      ['topic and calendar', undefined, { fk: topicId }],
+      ['topic and calendar alias', undefined, alias(topicId)],
+    ] as const)('blocks both drafts sharing originating work through %s', async (_, first, second) => {
+      primary(first)
+      twin = seed(secondDraft(deadline), second)
+      const result = await sweep()
+      expect(result).toMatchObject({ preparation_count: 0, preparation_blocked_count: 2 })
+      for (const item of [c, twin.c]) expect(item.metadata.publish_preparation).toMatchObject({
+        status: 'blocked', blocker: expect.stringContaining('duplicate ownership'),
+      })
+      expect(await sweep()).toMatchObject({ preparation_count: 0, preparation_blocked_count: 0 })
+      expect(writes).toHaveLength(2)
+    })
+
+    it('blocks an additional LinkedIn queue linked only by originating work', async () => {
+      primary({ fk: origin })
+      const peer = otherDraft(deadline)
+      peer.social_content_queue.rag_context.linked_agent_work_item_id = origin
+      expect(await sweep()).toMatchObject({ preparation_count: 0, preparation_blocked_count: 1 })
+    })
+  })
+
+  it.each([
+    ['invalid foreign key', { fk: 'bad,channel.eq.linkedin' }],
+    ['invalid alias', alias('')],
+    ['noncanonical alias', alias('Abcdefab-abcd-4567-abcd-abcdefabcdef')],
+    ['conflicting origin aliases', { ...alias(randomUUID()), fk: origin }],
+    ['handoff as origin', { fk: workId }],
+    ['handoff as alias', alias(workId)],
+    ['conflicting handoff', { fk: origin, adjust: (_c: Row, w: Row) => { w.metadata.agent_work_item_id = randomUUID() } }],
+    ['conflicting queue', { fk: origin, adjust: (_c: Row, _w: Row, queue: Row) => { queue.rag_context.linked_agent_work_item_id = randomUUID() } }],
+  ] as const)('rejects %s even when the supplied version was fully reviewed', async (_, candidate) => {
+    primary(candidate)
+    expect(await sweep()).toMatchObject({ preparation_count: 0, preparation_blocked_count: 1 })
+    expect(c.metadata.publish_preparation.status).toBe('blocked')
   })
 })
 
@@ -266,6 +460,7 @@ describe('holds and recovery', () => {
     ['topic drift', () => { topic.updated_at = observed }],
     ['research link drift', () => { topic.metadata.insight.approved_research_patterns[0].source_url += 'other' }],
     ['wrong handoff', () => { work.source_id = randomUUID() }],
+    ['handoff deadline drift', () => { work.metadata.scheduled_for = '2026-12-20T12:01:00Z' }],
     ['no origin', () => { delete c.metadata.source_work_item_id }],
     ['revoked original source', () => { receipt.approval_status = 'rejected' }],
     ['private source', () => { receipt.raw_content_included = true }],
