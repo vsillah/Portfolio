@@ -5,6 +5,7 @@ import { NextRequest } from 'next/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { baselineInputSha256, baselineReceiptSha256, policyApprovalSha256, rawResponseSha256, type Baseline } from '@/lib/attributable-performance-evidence'
 import { type AcquisitionFixture } from '@/lib/attributable-performance-acquisition'
+import { EVIDENCE_REPAIR_CANARY } from '@/lib/evidence-repair-canary'
 import { measuredImageBlocker, type OwnerDecision } from '@/lib/linkedin-image-evidence'
 import { linkedInImageScope } from '@/lib/linkedin-standalone-preparation'
 import { projectReleaseAutomation, type ReleaseAutomationRow } from '@/lib/release-calendar-automation'
@@ -85,6 +86,9 @@ function snapshot(decisionId = approval) {
 let receipt: Row, c: Row, q: Row, work: Row, topic: Row, r: Row, a: Row, artifact: Row, reviews: Row[]
 let writes: Row[], extra: Record<string, Row[]>, race: boolean, fail: string
 let twin: ReturnType<typeof seed> | undefined
+let priorPair: { calendar: Row; queue: Row } | undefined
+let related: Record<string, Row[]>
+let changeOnRecheck: boolean
 const join = () => ({ ...c, social_content_queue: q })
 
 // Keep this draft in the same scan, with its own preparation window still ahead.
@@ -181,6 +185,45 @@ function primary(origin?: CalendarOrigin) {
   ;({ receipt, c, q, work, topic, r, a, artifact, reviews } = seed(regression, origin))
 }
 
+function legacyDraft() {
+  const visual = { packet_id: 'synthetic-visual', status: 'human_review_ready', side_effects: { publish: false } }
+  Object.assign(q.rag_context, { source: 'approved_social_insight_linkedin_lane', source_type: 'agent_work_item',
+    calendar_item_id: c.id, reviewed_visual_packet: visual })
+  Object.assign(c.metadata, { purpose: 'internal_review', human_gate_required: true, reviewed_visual_packet_id: visual.packet_id })
+  topic.metadata.insight.sensitivity = 'public_safe'
+  topic.metadata.channel_lanes.linkedin = { status: 'approved', draft_packet: {
+    channel: 'linkedin', approval_status: 'approved', fields: { post_text: q.post_text },
+    asset_review_packet: structuredClone(visual), editorial_revision_receipt: { status: 'passed' },
+    orchestration_evidence: { editorial_challenger: { status: 'passed' } },
+  } }
+}
+
+function historicalPair() {
+  const content = randomUUID(), updated = '2026-12-01T12:00:00.000123Z'
+  const identity = { product_id: 'prior-product', content_version: 'older-copy-v1', stable_campaign_identity: 'campaign:old:v1' }
+  const calendar: Row = { id: randomUUID(), social_content_id: content, channel: 'linkedin', agent_work_item_id: topicId,
+    campaign_id: null, scheduled_for: '2026-12-02T12:00:00Z', updated_at: updated, autonomy_eligible: false,
+    due_status: 'cancelled', authorization_status: 'expired', metadata: { ...identity, purpose: 'internal_review',
+      social_content_id: content, review_only: true, publishing_authorized: false, provider_actions_enabled: false,
+      operator_calendar_decision: { decision: 'held', external_execution_authorized: false, decided_at: updated, reason: 'Old campaign held.' } } }
+  const queue: Row = { id: content, updated_at: '2026-11-30T12:00:00.000123Z', platform: 'linkedin', target_platforms: ['linkedin'], status: 'draft', scheduled_for: null,
+    post_text: 'Earlier campaign copy.', image_url: null, rag_context: { ...identity, source: 'human_qa_approved_jit_campaign_packet',
+      review_only: true, workflow_state: 'human_review_required', source_lineage: ['https://example.test/other-source'] } }
+  return { calendar, queue }
+}
+
+// Bind the synthetic decisions after constructing the candidate. A contradictory
+// source must fail even if the owner approved a digest of those exact bytes.
+function bindLegacy() {
+  c.metadata.visual_asset_binding.linkedin_image_evidence.work_sha256 = fingerprint({ work, topic })
+  const binding = buildCalendarCreativeBinding(c, q, reviews[0].binding)
+  for (const row of reviews) {
+    row.binding = binding
+    row.review.creative_sha256 = binding.creative_sha256
+  }
+  a.metadata.scope_sha256 = linkedInImageScope(c as SocialContentCalendarItem, q, work, r, binding, topic, priorPair)
+}
+
 async function db(input: RequestInfo | URL, init?: RequestInit) {
   const url = new URL(String(input)), params = url.searchParams, table = url.pathname.split('/').pop()!
   const response = (value: unknown) => Response.json(value, { headers: { 'content-range': '0-0/1' } })
@@ -207,8 +250,13 @@ async function db(input: RequestInfo | URL, init?: RequestInit) {
     social_calendar_review_results: drafts.flatMap(item => item.reviews),
     agent_approvals: drafts.map(item => item.a), agent_run_artifacts: drafts.map(item => item.artifact),
     social_topic_source_receipts: drafts.map(item => item.receipt),
+    social_linkedin_handoff_decisions: [],
   }
-  const matches = tables[table].filter(row => [...params].every(([key, filter]) => {
+  if (priorPair) {
+    tables.social_content_calendar_items.unshift(priorPair.calendar)
+    tables.social_content_queue.push(priorPair.queue)
+  }
+  const matches = [...tables[table], ...(related[table] ?? [])].filter(row => [...params].every(([key, filter]) => {
     if (key === 'or') return matchesOwnership(row, filter)
     if (['order', 'limit', 'select'].includes(key)) return true
     const field = fieldAt(row, key)
@@ -218,7 +266,11 @@ async function db(input: RequestInfo | URL, init?: RequestInit) {
     if (filter.startsWith('cs.')) return filter === 'cs.' + JSON.stringify({ media_sha256s: field.media_sha256s })
     throw Error('Unexpected filter on ' + key)
   }))
-  return response([...matches, ...(extra[table] ?? [])])
+  const result = response([...matches, ...(extra[table] ?? [])].slice(0, Number(params.get('limit') ?? Infinity)))
+  if (changeOnRecheck && priorPair && table === 'social_content_queue' && matches.includes(priorPair.queue)) {
+    priorPair.queue.updated_at = observed
+  }
+  return result
 }
 
 async function sweep(suffix = '') {
@@ -243,6 +295,9 @@ beforeEach(() => {
   mocks.from.mockImplementation((table: string) => admin.from(table))
   writes = []; extra = {}; race = false; fail = ''
   twin = undefined
+  priorPair = undefined
+  related = {}
+  changeOnRecheck = false
   primary()
 })
 afterEach(() => {
@@ -403,6 +458,136 @@ describe('calendar-created LinkedIn drafts', () => {
     primary(candidate)
     expect(await sweep()).toMatchObject({ preparation_count: 0, preparation_blocked_count: 1 })
     expect(c.metadata.publish_preparation.status).toBe('blocked')
+  })
+})
+
+describe('legacy approved LinkedIn lane', () => {
+  beforeEach(legacyDraft)
+
+  it('accepts the verified legacy pair with an insight receipt and no historical peer', async () => {
+    delete topic.metadata.source_receipts
+    bindLegacy()
+    expect(await sweep()).toMatchObject({ preparation_count: 1, preparation_blocked_count: 0 })
+    expect((await projection()).state).toBe('ready for human review')
+  })
+
+  it.each([
+    ['source', () => { q.rag_context.source = 'other' }],
+    ['source type', () => { q.rag_context.source_type = 'social_topic_trigger' }],
+    ['reverse link', () => { delete q.rag_context.calendar_item_id }],
+    ['calendar FK', () => { work.metadata.agent_work_item_id = c.agent_work_item_id = null }],
+    ['human gate', () => { c.metadata.human_gate_required = false }],
+    ['topic type', () => { topic.source_type = 'other' }],
+    ['source pins', () => { delete topic.metadata.insight.source_receipts; delete topic.metadata.source_receipts }],
+    ['source approval', () => { receipt.approval_status = 'rejected' }],
+    ['sensitivity', () => { topic.metadata.insight.sensitivity = 'private' }],
+    ['lane decision', () => { topic.metadata.channel_lanes.linkedin.status = 'in_review' }],
+    ['selected draft', () => { topic.metadata.channel_lanes.linkedin.selected_for_content_id = randomUUID() }],
+    ['packet decision', (packet: Row) => { packet.approval_status = 'in_review' }],
+    ['saved copy', (packet: Row) => { packet.fields.post_text += ' ' }],
+    ['shared work', (packet: Row) => { packet.shared_source = { work_item_id: randomUUID() } }],
+    ['shared receipt', (packet: Row) => { packet.shared_source = { source_receipts: [] } }],
+    ['nested execution', (packet: Row) => { packet.fields.external_execution_enabled = true }],
+    ['topic origin', () => { topic.metadata.source_work_item_id = randomUUID() }],
+    ['calendar origin', () => { c.metadata.agent_work_item_id = randomUUID() }],
+    ...['asset_sha256s', 'media_sha256s', 'alt_texts'].map(key =>
+      ['visual proof ' + key, (packet: Row) => {
+        packet.asset_review_packet[key] = [sha256('different')]
+        q.rag_context.reviewed_visual_packet[key] = [sha256('different')]
+      }] as const),
+    ...['calendar_item_id', 'channel', 'social_content_id', 'agent_work_item_id'].map(key =>
+      ['visual ' + key, (packet: Row) => {
+        const value = key === 'channel' ? 'instagram' : randomUUID()
+        packet.asset_review_packet[key] = value
+        q.rag_context.reviewed_visual_packet[key] = value
+      }] as const),
+    ['visual bytes', (packet: Row) => { packet.asset_review_packet.changed = true }],
+    ['visual ID', () => { c.metadata.reviewed_visual_packet_id = 'different' }],
+    ['visual status', (packet: Row) => { packet.asset_review_packet.status = q.rag_context.reviewed_visual_packet.status = 'draft' }],
+    ['revision', (packet: Row) => { packet.editorial_revision_receipt.status = 'rejected' }],
+    ['challenger', (packet: Row) => { packet.orchestration_evidence.editorial_challenger.status = 'hold' }],
+    ['side effect', (packet: Row) => { packet.side_effects = { upload: true } }],
+  ] as const)('rejects an unverified %s even with a matching scope', async (_, change) => {
+    change(topic.metadata.channel_lanes.linkedin.draft_packet)
+    bindLegacy()
+    expect(await sweep()).toMatchObject({ preparation_count: 0, preparation_blocked_count: 1 })
+  })
+
+  it('requires independent approval of the exact held versions, preserves history and revalidates on read and replay', async () => {
+    bindLegacy()
+    priorPair = historicalPair()
+    const original = structuredClone(priorPair)
+    expect(await sweep()).toMatchObject({ preparation_count: 0, preparation_blocked_count: 1 })
+    expect(await sweep()).toMatchObject({ preparation_count: 0, preparation_blocked_count: 0 })
+    bindLegacy()
+    expect(await sweep()).toMatchObject({ preparation_count: 1, preparation_blocked_count: 0 })
+    expect((await projection()).state).toBe('ready for human review')
+    expect(await sweep()).toMatchObject({ preparation_count: 0, preparation_blocked_count: 0 })
+    expect(writes).toHaveLength(2)
+    expect(priorPair).toEqual(original)
+    expect(writes.every(write => write.filters.id === 'eq.' + calendarId)).toBe(true)
+    expect(JSON.stringify(writes)).not.toContain(priorPair.calendar.id)
+    priorPair.queue.updated_at = '2026-11-30T12:00:00.000124Z'
+    expect((await projection()).state).toBe('blocked')
+    expect(await sweep()).toMatchObject({ preparation_count: 0, preparation_blocked_count: 1 })
+  })
+
+  it.each([
+    ['third owner', () => { related.social_content_calendar_items = [historicalPair().calendar] }],
+    ['alternate queue owner', (old: Row) => {
+      related.social_content_calendar_items = [{ id: randomUUID(), metadata: { social_content_id: old.social_content_id } }]
+    }],
+    ['prior attempt', (old: Row) => { related.social_content_publishes = [{ content_id: old.social_content_id }] }],
+    ['prior submission', (old: Row) => { related.social_content_platform_submission_receipts = [{ calendar_item_id: old.id }] }],
+    ['prior handoff work', (old: Row) => { related.agent_work_items = [{ metadata: { social_content_id: old.social_content_id } }] }],
+    ['calendar canary', (old: Row) => { old.id = EVIDENCE_REPAIR_CANARY.calendarIds[0] }],
+    ['queue canary', (old: Row, queue: Row) => {
+      old.social_content_id = old.metadata.social_content_id = queue.id = EVIDENCE_REPAIR_CANARY.queueIds[0]
+    }],
+    ['active slot', (old: Row) => { old.due_status = 'planned' }],
+    ['authorization', (old: Row) => { old.authorization_status = 'authorized' }],
+    ['autonomy', (old: Row) => { old.autonomy_eligible = true }],
+    ['campaign', (old: Row) => { old.campaign_id = randomUUID() }],
+    ['future', (old: Row) => { old.scheduled_for = slot }],
+    ['work alias', (old: Row) => { old.metadata.work_item_id = topicId }],
+    ['queue alias', (old: Row) => { old.metadata.social_content_id = id }],
+    ['old handoff', (old: Row) => { old.metadata.platform_draft_handoff = { work_item_id: randomUUID() } }],
+    ['hold missing', (old: Row) => { delete old.metadata.operator_calendar_decision }],
+    ['hold for another calendar', (old: Row) => { old.metadata.operator_calendar_decision.calendar_item_id = randomUUID() }],
+    ['hold time', (old: Row) => { old.metadata.operator_calendar_decision.decided_at = '2026-12-01T12:00:00.000124Z' }],
+    ['hold execution', (old: Row) => { old.metadata.operator_calendar_decision.external_execution_authorized = true }],
+    ['campaign drift', (_old: Row, queue: Row) => { queue.rag_context.stable_campaign_identity = 'other' }],
+    ['targets', (_old: Row, queue: Row) => { queue.target_platforms.push('facebook') }],
+    ['no target', (_old: Row, queue: Row) => { queue.target_platforms = null }],
+    ['wrong target', (_old: Row, queue: Row) => { queue.target_platforms = ['instagram'] }],
+    ['conflicting channel', (_old: Row, queue: Row) => { queue.rag_context.channel = 'instagram' }],
+    ['agent alias', (_old: Row, queue: Row) => { queue.rag_context.agent_work_item_id = randomUUID() }],
+    ['missing copy', (_old: Row, queue: Row) => { queue.post_text = null }],
+    ['queue change after hold', (_old: Row, queue: Row) => { queue.updated_at = '2026-12-01T12:00:00.000124Z' }],
+    ['execution authority', (_old: Row, queue: Row) => { queue.rag_context.external_execution_authorized = true }],
+    ['duplicate copy', (_old: Row, queue: Row) => { queue.post_text = q.post_text }],
+    ['duplicate URL', (_old: Row, queue: Row) => { queue.image_url = q.image_url }],
+    ['duplicate hash', (_old: Row, queue: Row) => { queue.rag_context.approved_visual_sha256 = reviews[0].binding.media_sha256s[0] }],
+    ['prefixed digest', (_old: Row, queue: Row) => { queue.rag_context.approved_visual_sha256 = 'sha256:' + reviews[0].binding.media_sha256s[0].toUpperCase() }],
+    ['shared campaign', (old: Row) => { topic.metadata.stable_campaign_identity = old.metadata.stable_campaign_identity }],
+    ['shared content version', (old: Row) => { c.metadata.content_version = old.metadata.content_version }],
+    ['prefixed topic', (_old: Row, queue: Row) => { queue.rag_context.source_lineage = ['work:' + topicId] }],
+    ['shared receipt', (_old: Row, queue: Row) => { queue.rag_context.source_lineage = [receipt.source_id] }],
+    ['shared research', (_old: Row, queue: Row) => { queue.rag_context.source_lineage = [r.source_url] }],
+    ['reverse link', (old: Row, queue: Row) => { queue.rag_context.calendar_item_id = old.id }],
+    ['scheduled', (_old: Row, queue: Row) => { queue.scheduled_for = slot }],
+    ['post-approval version', (_old: Row, queue: Row) => { queue.updated_at = now.toISOString() }],
+    ['reconciliation', (_old: Row, queue: Row) => { queue.rag_context.reconciliation_required = true }],
+    ['history read failure', () => { fail = 'social_linkedin_handoff_decisions' }],
+    ['handoff receipt', (old: Row) => { related.social_linkedin_handoff_decisions = [{ social_content_id: old.social_content_id }] }],
+    ['missing fifth review', () => { reviews.pop() }],
+    ['drift on recheck', () => { changeOnRecheck = true }],
+  ] as const)('keeps a held peer blocked on %s', async (_, change) => {
+    priorPair = historicalPair()
+    change(priorPair.calendar, priorPair.queue)
+    bindLegacy()
+    expect(await sweep()).toMatchObject({ preparation_count: 0, preparation_blocked_count: 1 })
+    expect(c.metadata.publish_preparation?.status).not.toBe('ready')
   })
 })
 
