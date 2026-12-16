@@ -1,3 +1,4 @@
+import { calendarReviewBlocker, calendarReviewConflict } from '@/lib/social-calendar-review-gate'
 import { NextRequest, NextResponse } from 'next/server'
 import { verifyAdmin, isAuthError } from '@/lib/auth-server'
 import { supabaseAdmin } from '@/lib/supabase'
@@ -57,6 +58,10 @@ export async function GET(request: NextRequest, { params }: { params: { id: stri
   if ('error' in state) return NextResponse.json({ error: state.error }, { status: 503 })
   const enabled = process.env.ACCELERATED_THREE_RECORD_ACTIVATION_ENABLED === 'true'
   const result = state.result!
+  if (result.ready && enabled) {
+    const blocker = await calendarReviewBlocker(supabaseAdmin, params.id, { expectedVersion: state.item?.updated_at })
+    if (blocker) return NextResponse.json({ ...result, ready: false, blockers: [blocker] })
+  }
   return NextResponse.json({
     ...result, ready: result.ready && enabled,
     blockers: enabled ? result.blockers : [...result.blockers, 'Campaign activation is disabled in this deployment.'],
@@ -106,6 +111,10 @@ export async function POST(request: NextRequest, { params }: { params: { id: str
       return NextResponse.json({ error: 'Instagram release changed during verification.' }, { status: 409 })
     }
   }
+  const conflict = await calendarReviewConflict(supabaseAdmin, params.id, {
+    expectedVersion: state.item.updated_at, calendarId: expected.calendarId, channel: expected.channel, candidate: approvedMediaBinding(expected.assetCount),
+  })
+  if (conflict) return conflict
   const now = new Date().toISOString()
   // A failed queue CAS leaves a pending receipt for reconciliation. Never upsert or rearm it.
   const insert = supabaseAdmin.from('social_content_publishes')

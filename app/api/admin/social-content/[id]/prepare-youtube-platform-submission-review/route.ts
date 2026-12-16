@@ -1,3 +1,4 @@
+import { calendarReviewConflict } from '@/lib/social-calendar-review-gate'
 import { NextRequest, NextResponse } from 'next/server'
 import { verifyAdmin, isAuthError } from '@/lib/auth-server'
 import { supabaseAdmin } from '@/lib/supabase'
@@ -30,6 +31,8 @@ export async function POST(request: NextRequest, { params }: { params: { id: str
   }
 
   const key = `youtube-platform-submission-review:${params.id}:${privacy}:${contentVersion}:${version}`
+  const conflict = await calendarReviewConflict(supabaseAdmin, params.id, { expectedVersion: version })
+  if (conflict) return conflict
   const { data, error } = await supabaseAdmin.rpc('prepare_youtube_platform_submission_review', {
     p_social_content_id: params.id,
     p_expected_content_updated_at: version,

@@ -71,6 +71,8 @@ import {
 import { historicalLinkedInFailureCandidate, isRetryableLinkedInFailure } from '@/lib/social-linkedin-failure-recovery'
 import { readVerifiedSocialContentDecisionReceipt } from '@/lib/social-content-recorded-decision'
 import { persistedChannelExperimentReviewForItem } from '@/lib/channel-experiment-review'
+import { isDeepStrictEqual } from 'node:util'
+import { calendarReviewBlocker, calendarReviewConflict } from '@/lib/social-calendar-review-gate'
 import { projectSocialCalendarPreparation } from '@/lib/social-calendar-preparation'
 import { isAcceleratedCampaignReviewItem } from '@/lib/social-accelerated-campaign-review'
 import { hasApprovedAcceleratedVisualLifecycleEvidence, isAcceleratedActivationId, isAcceleratedCampaignRecordId } from '@/lib/accelerated-campaign-activation'
@@ -448,6 +450,14 @@ export async function GET(
       console.error('Error loading Social Content calendar preparation projection:', linkedCalendarError)
     }
     const calendarPreparation = projectSocialCalendarPreparation(linkedCalendarItem, id)
+    if (calendarPreparation?.state === 'ready') {
+      const blocker = await calendarReviewBlocker(supabaseAdmin, id, { expectedVersion: data.updated_at, calendarId: calendarPreparation.calendar_item_id })
+      if (blocker) {
+        calendarPreparation.state = 'blocked'
+        calendarPreparation.reused_existing_approved_packet = false
+        calendarPreparation.campaign_review_metadata = { blocker }
+      }
+    }
 
     const recoveryRepository = createSupabaseSocialScheduleRecoveryRepository(supabaseAdmin)
     const recoveryItems = await recoveryRepository.readRecoveryItems(id)
@@ -706,6 +716,23 @@ export async function PUT(
       }
     }
 
+    const incomingContext = asRecord(sanitized.rag_context)
+    const existingContext = asRecord(currentForUpdate?.rag_context)
+    const promotesReview = ['pass_to_human', 'human_review_ready', 'mobile_decision_review', 'platform_submission_gate']
+      .some(key => incomingContext?.[key] != null && !isDeepStrictEqual(incomingContext[key], existingContext?.[key])
+        && (incomingContext[key] === true || key === 'mobile_decision_review' || asRecord(incomingContext[key])?.status === 'approved'))
+      || Object.values(asRecord(incomingContext?.section_gate_reviews) ?? {}).some(value => asRecord(value)?.status === 'approved')
+    if (lifecycleTarget || promotesReview || ['scheduled', 'publishing', 'published'].includes(String(sanitized.status))
+      || sanitized.scheduled_for != null || (updatesFinalCopy && isDurableCopyApprovedStatus(currentForUpdate?.status))) {
+      const conflict = await calendarReviewConflict(supabaseAdmin, id, { expectedVersion: currentForUpdate?.updated_at, candidate: sanitized })
+      if (conflict) return conflict
+    }
+
+    // A save with no changes must not consume a reviewed queue version.
+    if (currentForUpdate && isCalendarSocialCopy(currentForUpdate)
+      && Object.entries(sanitized).every(([key, value]) => key === 'updated_at' || isDeepStrictEqual(currentForUpdate?.[key], value))) {
+      return NextResponse.json({ item: withDeterministicVisualProjection(currentForUpdate) })
+    }
     let update = supabaseAdmin.from('social_content_queue').update(sanitized).eq('id', id)
     if (currentForUpdate) {
       update = update.eq('updated_at', currentForUpdate.updated_at)

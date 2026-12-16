@@ -20,6 +20,8 @@ const mocks = vi.hoisted(() => ({
   from: vi.fn(),
 }))
 
+// Isolate this unit from the independent calendar register lookup.
+vi.mock('@/lib/social-calendar-review-gate', () => ({ calendarReviewBlocker: async () => null }))
 vi.mock('@/lib/auth-server', () => ({
   verifyAdmin: mocks.verifyAdmin,
   isAuthError: mocks.isAuthError,

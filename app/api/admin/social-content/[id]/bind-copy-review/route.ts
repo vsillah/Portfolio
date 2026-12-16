@@ -1,3 +1,4 @@
+import { calendarReviewConflict } from '@/lib/social-calendar-review-gate'
 import { NextRequest, NextResponse } from 'next/server'
 import { verifyAdmin, isAuthError } from '@/lib/auth-server'
 import { supabaseAdmin } from '@/lib/supabase'
@@ -27,6 +28,8 @@ export async function POST(request: NextRequest, { params }: { params: { id: str
   const result = await inspect(request, params.id)
   if (result.response) return result.response
   if (!result.report?.ready) return NextResponse.json(result.report, { status: 409 })
+  const conflict = await calendarReviewConflict(supabaseAdmin, params.id, { expectedVersion: result.report.content_updated_at })
+  if (conflict) return conflict
   const { data: packet, error } = await supabaseAdmin.rpc('prepare_social_content_copy_review', {
     p_social_content_id: DARK_CASTLE_COPY_CONTENT_ID,
     p_expected_content_updated_at: result.report.content_updated_at,

@@ -1,3 +1,5 @@
+import { calendarReviewBlocker, workReviewAllowed } from '@/lib/social-calendar-review-gate'
+import { calendarQueueIds } from '@/lib/social-calendar-five-reviews'
 import { postToSlack } from './agent-slack-delivery'
 import { socialCommentReplyText } from '@/lib/social-comment-reply-safety'
 import { getSlackAgentSource, getSlackAgentDeliveryConfig } from '@/lib/slack-agent-environment'
@@ -432,6 +434,9 @@ async function buildSocialCalendarPreparationPayload(input: AgentSlackNotificati
   const jit = preparationText(metadata.jit_refresh_status).toLowerCase()
   let ready = projection?.state === 'ready' && preparation.review_path === readyPath
     && Boolean(jit) && !['stale', 'expired', 'blocked', 'failed'].includes(jit)
+  if (ready && socialContentId) {
+    ready = !await calendarReviewBlocker(supabaseAdmin, socialContentId, { calendarId: row.id })
+  }
   if (ready) {
     const campaignId = preparationText((row as SocialContentCalendarItem & { campaign_id?: string }).campaign_id)
     const current = campaignId ? await getCampaignReviewBacklog(campaignId).catch(() => null) : null
@@ -498,7 +503,13 @@ async function socialCalendarApprovalRows(calendarItemIds?: string[], limit = 50
 
   if (error) throw new Error(`Failed to read calendar approval gates: ${error.message}`)
   const seenIds = new Set<string>()
-  return ((data ?? []) as SocialContentCalendarItem[])
+  const allowed = await Promise.all(((data ?? []) as SocialContentCalendarItem[]).map(async row => {
+    if (row.authorization_status === 'pending') return row
+    const ids = calendarQueueIds(row)
+    return ids.length === 1 && typeof ids[0] === 'string'
+      && !await calendarReviewBlocker(supabaseAdmin, ids[0], { calendarId: row.id, now }) ? row : null
+  }))
+  return allowed.filter((row): row is SocialContentCalendarItem => row != null)
     .filter((row) => {
       if (seenIds.has(row.id)) return false
       seenIds.add(row.id)
@@ -560,7 +571,8 @@ async function scheduledSocialContentRows(limit = 10) {
     return true
   })
 
-  return uniqueRows.sort((left, right) => {
+  const blockers = await Promise.all(uniqueRows.map(row => calendarReviewBlocker(supabaseAdmin, row.id, { now })))
+  return uniqueRows.filter((_, index) => !blockers[index]).sort((left, right) => {
     const leftTime = new Date(left.scheduled_for ?? '').getTime()
     const rightTime = new Date(right.scheduled_for ?? '').getTime()
     const leftOverdue = Number.isFinite(leftTime) && leftTime < now.getTime()
@@ -1193,6 +1205,8 @@ async function buildWorkItemPayload(input: AgentSlackNotificationInput) {
     intro = 'Start here when work is stuck or waiting on an owner decision.'
   } else if (input.kind === 'review_ready') {
     items = allItems.filter((item) => item.status === 'ready_for_review' || item.status === 'ready_for_merge')
+    const verified = await Promise.all(items.map(item => workReviewAllowed(supabaseAdmin, item)))
+    items = items.filter((_, index) => verified[index])
     if (input.calendarItemIds?.length) {
       const calendarItemIds = new Set(input.calendarItemIds)
       items = items.filter((item) => (

@@ -23,6 +23,9 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json(result)
   } catch (error) {
+    if (error instanceof Error && error.message.startsWith('Calendar X drafts require')) {
+      return NextResponse.json({ error: error.message, external_execution: false }, { status: 409 })
+    }
     console.error('[agentified-x-approved-drafts] seed failed:', error)
     return NextResponse.json({
       error: error instanceof Error ? error.message : 'Failed to seed Agentified X approved drafts',

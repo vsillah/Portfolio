@@ -1,3 +1,4 @@
+import { calendarReviewConflict } from '@/lib/social-calendar-review-gate'
 import { NextRequest, NextResponse } from 'next/server'
 import { verifyAdmin, isAuthError } from '@/lib/auth-server'
 import { supabaseAdmin } from '@/lib/supabase'
@@ -122,6 +123,10 @@ export async function POST(
     decision: body.decision,
   })
 
+  if (body.decision === 'approve' && !readiness.stale) {
+    const conflict = await calendarReviewConflict(supabaseAdmin, params.id, { expectedVersion: packet.content_updated_at })
+    if (conflict) return conflict
+  }
   const { data: receipt, error: decisionError } = await supabaseAdmin.rpc(
     'record_social_content_stage_decision',
     {

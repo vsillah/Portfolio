@@ -1,3 +1,4 @@
+import { calendarReviewConflict } from '@/lib/social-calendar-review-gate'
 import { NextRequest, NextResponse } from 'next/server'
 import { verifyAdmin, isAuthError } from '@/lib/auth-server'
 import { supabaseAdmin } from '@/lib/supabase'
@@ -16,6 +17,8 @@ export async function POST(request: NextRequest, { params }: { params: { id: str
     .single()
   if (error || !item) return NextResponse.json({ error: 'Social Content item not found.' }, { status: 404 })
 
+  const conflict = await calendarReviewConflict(supabaseAdmin, params.id, { expectedVersion: item.updated_at })
+  if (conflict) return conflict
   const { data: packet, error: prepareError } = await supabaseAdmin.rpc(
     'prepare_social_content_copy_review',
     {

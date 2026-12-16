@@ -2,6 +2,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
 const mocks = vi.hoisted(() => ({ verifyAdmin: vi.fn(), isAuthError: vi.fn(), rpc: vi.fn() }))
+const calendarGuard = vi.hoisted(() => vi.fn(async (): Promise<Response | null> => null))
+vi.mock('@/lib/social-calendar-review-gate', () => ({
+  calendarReviewConflict: calendarGuard, calendarReviewBlocker: async () => null,
+}))
 vi.mock('@/lib/auth-server', () => ({ verifyAdmin: mocks.verifyAdmin, isAuthError: mocks.isAuthError }))
 vi.mock('@/lib/supabase', () => ({ supabaseAdmin: { rpc: mocks.rpc } }))
 
@@ -30,6 +34,13 @@ describe('POST prepare-instagram-platform-submission-review', () => {
     mocks.verifyAdmin.mockResolvedValue({ user: { id: '33333333-3333-4333-8333-333333333333' }, isAdmin: true })
     mocks.isAuthError.mockReturnValue(false)
     mocks.rpc.mockResolvedValue({ data: { work_item_id: '44444444-4444-4444-8444-444444444444', external_execution: false }, error: null })
+  })
+
+  it('stops before the first RPC without verified calendar reviews', async () => {
+    calendarGuard.mockResolvedValueOnce(new Response(null, { status: 409 }))
+    const response = await POST(request(body), { params: { id } })
+    expect(response.status).toBe(409)
+    expect(mocks.rpc).not.toHaveBeenCalled()
   })
 
   it('binds the exact Instagram identities and all six receipts to the protected RPC', async () => {

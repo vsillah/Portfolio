@@ -1,3 +1,5 @@
+import { supabaseAdmin } from '@/lib/supabase'
+import { calendarWork } from '@/lib/social-calendar-review-gate'
 import { NextRequest, NextResponse } from 'next/server'
 import { verifyAdmin, isAuthError } from '@/lib/auth-server'
 import { getAgentWorkItem, updateAgentWorkItemMetadata } from '@/lib/agent-work-items'
@@ -84,6 +86,22 @@ export async function PATCH(
     const workItem = await getAgentWorkItem(params.id)
     if (!workItem) {
       return NextResponse.json({ error: 'Work item not found' }, { status: 404 })
+    }
+
+    if ((nextStatus === 'approved' || nextStatus === 'in_review') && await calendarWork(supabaseAdmin, workItem)) {
+      const metadata = workItem.metadata ?? {}
+      const campaignId = asString(metadata.campaign_id)
+      const backlog = campaignId && !Object.keys(asRecord(body.patch)).length
+        ? await (await import('@/lib/campaign-review-backlog')).getCampaignReviewBacklog(campaignId) : null
+      const current = backlog?.rows.find(row => row.id === metadata.calendar_item_id && row.channel === params.channel
+        && row.work_item_id === workItem.id && row.social_content_id === metadata.social_content_id)
+      const saved = asRecord(asRecord(metadata.rolling_review)[params.channel])
+      if (current?.state !== 'ready' || !current.content_version || current.content_version !== saved.content_version) {
+        return NextResponse.json({
+          error: 'Use the exact calendar review packet for this channel. Complete the five independent reviews before Human QA.',
+          external_execution: false,
+        }, { status: 409 })
+      }
     }
 
     const lanes = normalizeSocialChannelLanes(workItem.metadata?.channel_lanes)

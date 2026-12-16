@@ -1,3 +1,4 @@
+import { calendarReviewConflict } from '@/lib/social-calendar-review-gate'
 import { NextRequest, NextResponse } from 'next/server'
 import { isAuthError, verifyAdmin } from '@/lib/auth-server'
 import { supabaseAdmin } from '@/lib/supabase'
@@ -89,6 +90,8 @@ export async function POST(request: NextRequest, { params }: { params: { id: str
     return conflict('The exact six AW-REEL-02 packet identities and current content version are required.')
   }
 
+  const reviewConflict = await calendarReviewConflict(supabaseAdmin, params.id, { expectedVersion: expectedUpdatedAt })
+  if (reviewConflict) return reviewConflict
   const { data: receiptResult, error: receiptError } = await supabaseAdmin.rpc('record_aw_reel_02_receipt_review', {
     p_social_content_id: AW_REEL_02_ID,
     p_source_content_updated_at: expectedUpdatedAt,

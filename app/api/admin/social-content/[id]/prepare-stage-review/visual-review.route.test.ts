@@ -5,6 +5,8 @@ const mocks = vi.hoisted(() => ({
   verifyAdmin: vi.fn(), isAuthError: vi.fn(), from: vi.fn(),
   select: vi.fn(), eq: vi.fn(), single: vi.fn(), rpc: vi.fn(),
 }))
+// Isolate the existing RPC and lifecycle assertions from calendar lookup.
+vi.mock('@/lib/social-calendar-review-gate', () => ({ calendarReviewConflict: async () => null, calendarReviewBlocker: async () => null }))
 vi.mock('@/lib/auth-server', () => ({ verifyAdmin: mocks.verifyAdmin, isAuthError: mocks.isAuthError }))
 vi.mock('@/lib/supabase', () => ({ supabaseAdmin: { from: mocks.from, rpc: mocks.rpc } }))
 

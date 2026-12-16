@@ -154,6 +154,8 @@ For Accelerated and other Portfolio course or workshop media, the presenter must
 
 ## Automatic Social Content Calendar Preparation Rule
 
+For every social calendar channel, including posts outside campaigns, require Shaka → Askia → Nefertiti → Amina → Nzinga before Human QA. Each verified result must bind the preceding result and the exact saved creative, including copy, alt text, ordered media, review MP4, source, commit and version. Early drafting remains available. See the [five-review rule and protected intake runbook](docs/social-content/calendar-five-reviews.md).
+
 Treat `scheduled_for` as the deadline by which an evidenced, version-bound Social Content candidate must already be ready for Human QA. It must never start source discovery or package preparation at the event time. The existing campaign review backlog and calendar due-gate cron own this preparation path; do not create a second inbox.
 
 - Derive `preparation_deadline` from the event time using a configurable lead of 4–30 days, defaulting to six days. An earlier explicit review trigger remains earlier. This leaves at least one full intended three-day scheduler interval for recovery before the event.

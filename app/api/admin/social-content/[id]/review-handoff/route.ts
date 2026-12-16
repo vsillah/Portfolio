@@ -1,3 +1,4 @@
+import { calendarReviewConflict } from '@/lib/social-calendar-review-gate'
 import { hasSocialCopyReleaseEvidence } from '@/lib/social-copy-revision'
 import { preview, assertCurrentCampaign } from '@/lib/campaign-video-source'
 import { campaignVideoContext, campaignVideoEligibility, prepareCampaignVideoEditorial } from '@/lib/campaign-video-eligibility'
@@ -61,6 +62,10 @@ export async function POST(request: NextRequest, { params }: { params: { id: str
   try {
     const body = await request.json(), item = await readItem(params.id)
     const now = new Date().toISOString()
+    if (['synchronize', 'approve_editorial', 'approve_media'].includes(body.action)) {
+      const conflict = await calendarReviewConflict(supabaseAdmin, params.id, { expectedVersion: item.updated_at })
+      if (conflict) return conflict
+    }
     let patch: Record<string, unknown> | null
     if (body.action === 'synchronize') {
       patch = prepareCampaignReviewHandoff(item, await preview(item), body.packet_version, body.expected_updated_at, auth.user.id, now)
