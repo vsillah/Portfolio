@@ -1,0 +1,354 @@
+// @vitest-environment node
+import { randomUUID } from 'node:crypto'
+import { createClient } from '@supabase/supabase-js'
+import { NextRequest } from 'next/server'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { baselineInputSha256, baselineReceiptSha256, policyApprovalSha256, rawResponseSha256, type Baseline } from '@/lib/attributable-performance-evidence'
+import { type AcquisitionFixture } from '@/lib/attributable-performance-acquisition'
+import { measuredImageBlocker, type OwnerDecision } from '@/lib/linkedin-image-evidence'
+import { linkedInImageScope } from '@/lib/linkedin-standalone-preparation'
+import { projectReleaseAutomation, type ReleaseAutomationRow } from '@/lib/release-calendar-automation'
+import { buildCalendarCreativeBinding, fingerprint, REVIEW_SEQUENCE, REVIEW_VERSION, sha256 } from '@/lib/social-calendar-five-reviews'
+import { IMAGE_POLICY } from '@/lib/social-calendar-preparation'
+import { CALENDAR_SIDE_EFFECTS, type SocialContentCalendarItem } from '@/lib/social-content-calendar'
+import { buildApprovedSourceProjection } from '@/lib/social-topic-source-receipts'
+import { practitionerContentQaFixture } from '@/lib/social-practitioner-content-qa-fixture'
+
+const mocks = vi.hoisted(() => ({ from: vi.fn(), slack: vi.fn(), create: vi.fn(), campaign: vi.fn() }))
+vi.mock('server-only', () => ({}))
+vi.mock('@/lib/supabase', () => ({ supabaseAdmin: { from: mocks.from } }))
+vi.mock('@/lib/auth-server', () => ({ verifyAdmin: async () => ({ user: { id: 'operator' } }), isAuthError: () => false }))
+vi.mock('@/lib/agent-slack-notification-sweep', () => ({ runAgentSlackNotificationSweep: mocks.slack }))
+vi.mock('@/lib/agent-work-items', () => ({ createAgentWorkItem: mocks.create }))
+vi.mock('@/lib/campaign-review-backlog', () => ({ prepareCampaignReviewBatch: mocks.campaign, getCampaignReviewBacklog: mocks.campaign }))
+import { GET } from './route'
+import { GET as list } from '@/app/api/admin/social-content/calendar/route'
+
+type Row = Record<string, any>
+// Public regression keys only. All content, analytics, authority and runs are invented.
+const id = '65013dbb-5fe0-49dc-9846-8e183a34a5fc', calendarId = '3707e55d-33cb-4212-9997-22e4d9a41d0b'
+const manifest = '0b8c46b0ca4f1ea2d0af134bb971334dc12a1aa42879455faeb690f108777a73'
+const owner = randomUUID(), approval = randomUUID(), workId = randomUUID(), topicId = randomUUID(), packet = randomUUID()
+const run = randomUUID(), artifactId = randomUUID()
+const now = new Date('2026-12-15T12:00:00Z'), version = '2026-12-15T09:00:00.000123Z'
+const observed = '2026-12-14T13:00:00Z', retrieved = '2026-12-15T07:00:00Z', researchAt = '2026-12-15T08:00:00Z'
+const slot = '2026-12-20T12:00:00Z', expires = '2026-12-21T12:00:00Z', decision = '2026-12-15T11:30:00Z'
+const account = 'urn:li:person:test-member'
+
+function observation(index: number, engagements: number): AcquisitionFixture {
+  const urn = 'urn:li:share:' + (100 + index)
+  const start = '2026-12-07T13:00:00Z', end = observed
+  const permalink = 'https://www.linkedin.com/feed/update/' + urn + '/'
+  const raw_response = { urn, authorUrn: account, publishedAt: start, permalink, mediaType: 'image',
+    analytics: { scope: 'first_seven_days', origin: 'linkedin_reported', start, end, engagements, impressions: 1000 } }
+  const o: AcquisitionFixture = {
+    channel: 'linkedin', format: 'image', account_id: account, account_url: 'https://www.linkedin.com/in/test-member/',
+    observed_at: observed, observation_window: { start, end }, observation_grade: 'decision', raw_response,
+    baseline_id: 'test-base', baseline_version: 'v1', evidence_version: researchAt, source_policy_version: 'v1',
+    cohort_id: 'test-image', collector_version: 'v1', audience: { observed_at: observed, subscribers_or_followers: 500 },
+    source_class: 'owned_first_party', source_url: permalink, provenance: { record_id: 'test-' + index, captured_at: observed, method: 'member_export' },
+    rights: { privacy_cleared: true, rights_cleared: true, rights_basis: 'test' },
+    rollback: { historical_record_id: 'test-hist-' + index, supersedes_record_id: null, procedure: 'discard' },
+    policy: { policy_id: 'test-policy', policy_version: 'v1', evidence_version: researchAt, platform: 'linkedin', format: 'image',
+      source_class: 'owned_first_party', object_id: urn, observation_id: 'test-' + index, raw_response_sha256: rawResponseSha256(raw_response),
+      approved: true, expiry_basis: 'approved_source_class_policy', issued_at: researchAt, expires_at: expires,
+      approval: { receipt_id: approval, authority_id: owner, authority_version: 'v1', policy_sha256: '' } },
+  }
+  o.policy.approval.policy_sha256 = policyApprovalSha256(o.policy)
+  return o
+}
+
+function snapshot() {
+  const sources = Array.from({ length: 5 }, (_, i) => observation(i + 10, 10))
+  const base: Baseline = {
+    baseline_id: 'test-base', baseline_version: 'v1', platform: 'linkedin', format: 'image', account_id: account,
+    metric_name: 'engagements', denominator_name: 'impressions', metric_value: 50, denominator: 5000, audience: 500,
+    observed_at: observed, source_record_id: 'test-base-id', computation_method: 'aggregate_rate', computation_version: 'v1',
+    computed_at: retrieved, input_sha256: '', receipt_sha256: '',
+    contributions: sources.map(o => ({ record_id: o.provenance.record_id, raw_response_sha256: o.policy.raw_response_sha256,
+      account_id: account, platform: 'linkedin', format: 'image', metric_name: 'engagements', denominator_name: 'impressions',
+      metric_value: 10, denominator: 1000 })),
+  }
+  base.input_sha256 = baselineInputSha256(base)
+  base.receipt_sha256 = baselineReceiptSha256(base)
+  return { candidate: observation(0, 50), comparables: [10, 20, 30, 40, 60].map((n, i) => observation(i + 1, n)),
+    baselines: [base], baseline_sources: sources }
+}
+
+let receipt: Row, c: Row, q: Row, work: Row, topic: Row, r: Row, a: Row, artifact: Row, reviews: Row[]
+let writes: Row[], extra: Record<string, Row[]>, race: boolean, fail: string
+const join = () => ({ ...c, social_content_queue: q })
+function seed() {
+  const data = snapshot()
+  receipt = buildApprovedSourceProjection({ sourceGroup: 'app_prototypes', sourceKind: 'app_prototype', sourceId: 'test-source',
+    productIdentity: 'test_product', label: 'Example', lifecycleStage: 'insight', approvedSummary: 'A synthetic account review.',
+    privacyClassification: 'public_safe', provenance: 'test', approvedBy: owner, approvedAt: retrieved })
+  const { receipt_id, source_id, summary_sha256, approval_status, raw_content_included, privacy_classification } = receipt
+  const source_receipts = [{ receipt_id, source_id, summary_sha256, approval_status, raw_content_included, privacy_classification }]
+  const proof = { source_manifest_sha256: manifest, source_commit: '1'.repeat(40), review_mp4_sha256: sha256('video'),
+    media_sha256s: [sha256('one image')], alt_texts: ['One reviewed queue and its decision owner.'] }
+  q = { ...practitionerContentQaFixture(), id, updated_at: version, image_url: 'https://example.test/image.png', voiceover_text: null }
+  const { practitioner_content_quality, content_calibration } = q.rag_context
+  q.rag_context = { source_receipts, publishing_authorized: false, provider_actions_enabled: false, practitioner_content_quality, content_calibration, source: 'social_topic_trigger', source_work_item_id: topicId,
+    external_execution_enabled: false, platform_submission_gate: { status: 'pending' } }
+  r = { id: packet, platform: 'linkedin', source_url: data.candidate.source_url, title: 'Test image reference',
+    status: 'approved', updated_at: researchAt, retrieved_at: retrieved, pattern_status: 'usable_framework',
+    pattern_packet: { hook: 'test pattern' }, privacy_notes: 'cleared', outlier_score: 80,
+    actor_metadata: { source_freshness_receipt: { status: 'passed', observed_at: retrieved, evidence_version: researchAt,
+      expires_at: expires, provenance_status: 'verified_primary_source', source_url: data.candidate.source_url, source_sha256: sha256('retained'),
+      privacy_clearance: { status: 'cleared' }, rights_clearance: { status: 'cleared' } } } }
+  topic = { id: topicId, status: 'proposed', updated_at: researchAt, source_type: 'social_topic_trigger',
+    metadata: { source_receipts, research_packet_ids: [packet], insight: { source_receipts, title: 'Test topic', approved_research_patterns: [{ ...structuredClone(r), packet_id: packet }] },
+      channel_lanes: { linkedin: { status: 'approved', selected_for_content_id: id, draft_packet: { channel: 'linkedin', approval_status: 'approved' } } } } }
+  work = { id: workId, status: 'queued', updated_at: version, source_type: 'social_content_calendar_authorization', source_id: calendarId,
+    metadata: { source: 'social_content_calendar_authorization', calendar_item_id: calendarId, social_content_id: id, campaign_id: null,
+      agent_work_item_id: topicId, scheduled_for: slot, channel: 'linkedin', campaign_phase: 'teach', authorized_at: version,
+      authorized_by: owner, draft_handoff_only: true, approval_boundary: 'internal_platform_draft_handoff_only', external_execution_enabled: false,
+      side_effects: { ...CALENDAR_SIDE_EFFECTS, social_content_draft_created: true } } }
+  const snapshot_sha256 = fingerprint(data)
+  c = { id: calendarId, title: 'Test topic', channel: 'linkedin', campaign_id: null, campaign_phase: 'teach', updated_at: version,
+    authorization_status: 'authorized', due_status: 'planned', autonomy_eligible: false, scheduled_for: slot,
+    agent_work_item_id: topicId, social_content_id: id, metadata: { source_work_item_id: topicId, publishing_authorized: false, provider_actions_enabled: false,
+      draft_handoff_only: true, external_execution_enabled: false, authorized_at: version, authorized_by: owner,
+      platform_draft_handoff: { work_item_id: workId, social_content_id: id, kind: 'linkedin_social_content_draft', status: 'queued', created_at: version },
+      review_checks: { privacy: 'pass', originality: 'pass', source: 'pass_with_jit_refresh' },
+      jit_refresh_status: 'passed_internal_review', jit_refresh_packet_sha256: sha256('refresh'), jit_refreshed_at: researchAt, jit_refresh_expires_at: expires,
+      visual_asset_binding: { kind: 'single_image', primary_asset: q.image_url, asset_sha256s: proof.media_sha256s, alt_texts: proof.alt_texts,
+        linkedin_image_evidence: { approval_id: approval, snapshot_sha256, work_sha256: fingerprint({ work, topic }), research_sha256: fingerprint(r) } } } }
+  const binding = buildCalendarCreativeBinding(c, q, proof)
+  reviews = REVIEW_SEQUENCE.map((agent_key, i) => ({ calendar_item_id: calendarId, social_content_id: id,
+    content_updated_at: version, position: i + 1, version: REVIEW_VERSION, binding,
+    review: { agent_key, decision: 'passed', completed_at: '2026-12-15T10:0' + i + ':00Z', run_id: randomUUID(),
+      creative_sha256: binding.creative_sha256, predecessor_sha256: i ? sha256(String(i - 1)) : null, result_sha256: sha256(String(i)) } }))
+  artifact = { id: artifactId, run_id: run, artifact_type: IMAGE_POLICY, ref_id: packet, created_at: version, metadata: data }
+  a = { id: approval, run_id: run, status: 'approved', approval_type: IMAGE_POLICY, decided_at: decision, decided_by_user_id: owner,
+    metadata: { calendar_item_id: calendarId, social_content_id: id, content_updated_at: version, work_item_id: workId, work_updated_at: version,
+      research_packet_id: packet, research_updated_at: researchAt, artifact_id: artifactId, snapshot_sha256,
+      scope_sha256: linkedInImageScope(c as SocialContentCalendarItem, q, work, r, binding, topic), policy_id: 'test-policy', policy_version: 'v1',
+      authority_version: 'v1', source_class: 'owned_first_party', source_route: 'member_export', evidence_kind: 'approved_historical',
+      purpose: IMAGE_POLICY, privacy_cleared: true, rights_cleared: true, retention_approved: true, external_execution: false, expires_at: expires } }
+}
+
+async function db(input: RequestInfo | URL, init?: RequestInit) {
+  const url = new URL(String(input)), params = url.searchParams, table = url.pathname.split('/').pop()!
+  const response = (value: unknown) => Response.json(value, { headers: { 'content-range': '0-0/1' } })
+  if (table === fail) return Response.json({ message: 'private database error' }, { status: 403 })
+  if (init?.method === 'PATCH') {
+    const patch = JSON.parse(String(init.body))
+    writes.push({ table, patch, filters: Object.fromEntries(params) })
+    if (race || params.get('updated_at') !== 'eq.' + c.updated_at) return response([])
+    c.metadata = patch.metadata
+    c.updated_at = now.toISOString()
+    return response([{ id: c.id }])
+  }
+  if (table === 'social_content_calendar_items' && !params.has('or')) return response([join()])
+  const tables: Record<string, Row[]> = {
+    social_content_calendar_items: [c], social_content_queue: params.has('image_url') ? [] : [q],
+    agent_work_items: params.has('source_type') ? [work] : [topic], social_content_research_packets: [r],
+    social_content_publishes: [], social_content_platform_submission_receipts: [],
+    social_calendar_review_results: params.has('binding') ? [] : reviews,
+    agent_approvals: [a], agent_run_artifacts: [artifact], social_topic_source_receipts: [receipt],
+  }
+  return response([...tables[table], ...(extra[table] ?? [])])
+}
+
+async function sweep(suffix = '') {
+  const req = new NextRequest('http://localhost/api/cron/social-content-calendar-due-gates' + suffix, { headers: { authorization: 'Bearer test' } })
+  const res = await GET(req)
+  expect(res.status).toBe(200)
+  return res.json()
+}
+async function projection() {
+  const res = await list(new NextRequest('http://localhost/api/admin/social-content/calendar'))
+  const body = await res.json()
+  expect(res.status).toBe(200)
+  return projectReleaseAutomation(body.items[0], now)
+}
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.setSystemTime(now)
+  vi.stubEnv('CRON_SECRET', 'test')
+  vi.stubEnv('SOCIAL_CALENDAR_PREPARATION_NOTIFICATIONS_ENABLED', 'true')
+  vi.stubGlobal('fetch', vi.fn(() => { throw Error('Unexpected external action') }))
+  const admin = createClient('https://db.example.test', 'test', { global: { fetch: db }, auth: { persistSession: false } })
+  mocks.from.mockImplementation((table: string) => admin.from(table))
+  writes = []; extra = {}; race = false; fail = ''
+  seed()
+})
+afterEach(() => {
+  expect(fetch).not.toHaveBeenCalled()
+  expect(mocks.slack).not.toHaveBeenCalled()
+  expect(mocks.create).not.toHaveBeenCalled()
+  for (const write of writes) {
+    expect(write.table).toBe('social_content_calendar_items')
+    expect(Object.keys(write.patch)).toEqual(['metadata'])
+    expect(write.patch.metadata.publish_preparation).toMatchObject({ external_execution_enabled: false, notifications_enabled: false })
+    expect(JSON.stringify(write.patch)).not.toMatch(/test-member|raw_response|impressions":|private database error/)
+  }
+  vi.useRealTimers()
+  vi.unstubAllEnvs()
+  vi.unstubAllGlobals()
+  vi.clearAllMocks()
+})
+
+describe('standalone LinkedIn preparation', () => {
+  it('prepares the exact saved version only once and verifies it again for the calendar', async () => {
+    const first = await sweep()
+    expect(first.preparation_blocked).toEqual([])
+    expect(first).toMatchObject({ preparation_count: 1, prepared: [{ calendar_item_id: calendarId, social_content_id: id,
+      work_item_id: workId, content_version: reviews[0].binding.creative_sha256, source_expires_at: expires }],
+      side_effects: { slack_notification_requested: false, publish: false, upload: false, external_schedule: false } })
+    expect(writes[0].filters).toMatchObject({ campaign_id: 'is.null', authorization_status: 'eq.authorized', updated_at: 'eq.' + version })
+    expect(await sweep()).toMatchObject({ preparation_count: 0, preparation_blocked_count: 0 })
+    expect(writes).toHaveLength(1)
+    expect(mocks.campaign).not.toHaveBeenCalled()
+    expect(await projection()).toMatchObject({ state: 'ready for human review', recoveryPath: '/admin/social-content/' + id + '?step=copy' })
+    a.status = 'cancelled'
+    expect((await projection()).state).toBe('blocked')
+    expect((await sweep()).preparation_blocked_count).toBe(1)
+    a.status = 'approved'
+    expect((await sweep()).preparation_count).toBe(0)
+    expect(writes).toHaveLength(2)
+  })
+})
+
+describe('holds and recovery', () => {
+  it('reports missing media and analytics together, dedupes a blocker, then rechecks changed evidence once', async () => {
+    const saved = q.image_url
+    q.image_url = null
+    const first = await sweep()
+    expect(first.preparation_blocked[0].blocker).toMatch(/HTTPS image.*first-seven-day/)
+    expect(first.preparation_blocked[0].blocker).not.toContain('active campaign')
+    await sweep()
+    expect(writes).toHaveLength(1)
+    q.image_url = saved
+    expect((await sweep()).preparation_count).toBe(1)
+    expect(c.metadata.publish_preparation.retry_count).toBe(1)
+    await sweep()
+    expect(writes).toHaveLength(2)
+  })
+
+  it('leaves pending and cancelled slots, dry runs, previous locks and unrelated campaigns outside preparation', async () => {
+    expect((await sweep('?dry_run=1')).dry_run).toBe(true)
+    c.authorization_status = 'pending'
+    c.scheduled_for = new Date(+now - 3600000).toISOString()
+    await sweep()
+    c.authorization_status = 'authorized'
+    c.due_status = 'cancelled'
+    await sweep()
+    c.due_status = 'planned'
+    c.metadata.publish_preparation = { status: 'cancelled' }
+    await sweep()
+    expect(writes).toHaveLength(0)
+    const { standaloneLinkedInImage } = await import('@/lib/linkedin-standalone-preparation')
+    expect(standaloneLinkedInImage({ ...join(), campaign_id: randomUUID() } as SocialContentCalendarItem)).toBe(false)
+    expect(standaloneLinkedInImage({ ...join(), social_content_queue: { ...q, content_format: 'carousel' } } as SocialContentCalendarItem)).toBe(false)
+  })
+
+  it.each([
+    ['missing five reviews despite prior approved lane', () => { reviews = [] }],
+    ['broken review chain', () => { reviews[4].review.predecessor_sha256 = null }],
+    ['different creative', () => { q.post_text += ' changed' }],
+    ['microsecond drift', () => { q.updated_at = '2026-12-15T09:00:00.000124Z' }],
+    ['alt text', () => { c.metadata.visual_asset_binding.alt_texts = ['wrong'] }],
+    ['missing image', () => { q.image_url = null }],
+    ['prior attempt', () => { extra.social_content_publishes = [{ status: 'failed' }] }],
+    ['submission receipt', () => { extra.social_content_platform_submission_receipts = [{ id }] }],
+    ['publish lock', () => { q.rag_context.platform_submission_gate.status = 'claimed' }],
+    ['cancellation', () => { c.metadata.schedule_cancelled_at = version }],
+    ['alias conflict', () => { c.metadata.social_content_id = randomUUID() }],
+    ['duplicate calendar', () => { extra.social_content_calendar_items = [c] }],
+    ['duplicate work', () => { extra.agent_work_items = [topic] }],
+    ['duplicate queue', () => { extra.social_content_queue = [q] }],
+    ['duplicate approval', () => { extra.agent_approvals = [a] }],
+    ['duplicate snapshot', () => { extra.agent_run_artifacts = [artifact] }],
+    ['topic owner drift', () => { topic.id = randomUUID() }],
+    ['topic drift', () => { topic.updated_at = observed }],
+    ['research link drift', () => { topic.metadata.insight.approved_research_patterns[0].source_url += 'other' }],
+    ['wrong handoff', () => { work.source_id = randomUUID() }],
+    ['no origin', () => { delete c.metadata.source_work_item_id }],
+    ['revoked original source', () => { receipt.approval_status = 'rejected' }],
+    ['private source', () => { receipt.raw_content_included = true }],
+    ['drifted summary', () => { receipt.approved_summary = 'other' }],
+    ['source identity drift', () => { receipt.source_id = 'other' }],
+    ['original privacy drift', () => { receipt.privacy_classification = 'client_safe_summary' }],
+    ['test fixture', () => { c.metadata.is_test_data = true }],
+    ['provider action enabled', () => { c.metadata.provider_actions_enabled = true }],
+    ['publish authorized', () => { q.rag_context.publishing_authorized = true }],
+    ['pending source', () => { r.status = 'review_ready' }],
+    ['rights missing', () => { delete r.actor_metadata.source_freshness_receipt.rights_clearance }],
+    ['stale source', () => { r.actor_metadata.source_freshness_receipt.expires_at = slot }],
+    ['undated research', () => { delete r.actor_metadata.source_freshness_receipt.observed_at }],
+    ['future observation', () => { r.actor_metadata.source_freshness_receipt.observed_at = slot }],
+    ['held privacy', () => { c.metadata.review_checks.privacy = 'hold' }],
+    ['failed JIT', () => { c.metadata.jit_refresh_status = 'failed' }],
+    ['expired JIT', () => { c.metadata.jit_refresh_expires_at = now.toISOString() }],
+    ['prior campaign', () => { topic.metadata.campaign_id = randomUUID() }],
+    ['execution enabled', () => { work.metadata.side_effects.upload = true }],
+    ['unverified artifact', () => { artifact.metadata.candidate.raw_response.analytics.impressions++ }],
+    ['owner drift', () => { a.decided_by_user_id = randomUUID() }],
+    ['stale approval', () => { a.metadata.expires_at = now.toISOString() }],
+    ['synthetic approval', () => { a.metadata.evidence_kind = 'synthetic' }],
+    ['scope drift', () => { a.metadata.scope_sha256 = sha256('other') }],
+    ['failed protected read', () => { fail = 'agent_run_artifacts' }],
+    ['calendar race', () => { race = true }],
+  ] as const)('blocks %s', async (_, change) => {
+    change()
+    const result = await sweep()
+    expect(result.preparation_count).toBe(0)
+    expect(result.preparation_blocked_count).toBe(1)
+    expect(c.metadata.publish_preparation?.status).not.toBe('ready')
+    expect(JSON.stringify(result)).not.toContain('private database error')
+  })
+
+  it('rejects metadata alone, an expired refresh and a changed queue even after a good sweep', async () => {
+    await sweep()
+    expect(projectReleaseAutomation(join() as ReleaseAutomationRow, now).state).toBe('blocked')
+    c.metadata.jit_refresh_expires_at = now.toISOString()
+    expect((await projection()).state).toBe('blocked')
+    c.metadata.jit_refresh_expires_at = expires
+    q.updated_at = now.toISOString()
+    expect((await projection()).state).toBe('blocked')
+  })
+})
+
+describe('recomputation even with a matching protected snapshot digest', () => {
+  function check(data: Row, score = 80) {
+    const policy = { ...a.metadata, snapshot_sha256: fingerprint(data), id: approval, decided_by_user_id: owner, decided_at: decision }
+    return measuredImageBlocker(data, policy as OwnerDecision, r.source_url, score)
+  }
+  it('passes at 75 and rejects lower scores even when a saved score is higher', () => {
+    const data = snapshot()
+    data.comparables.push(observation(6, 1), observation(7, 2), observation(8, 80))
+    expect(check(data, 75)).toBeNull()
+    data.comparables[0] = observation(1, 90)
+    expect(check(data, 100)).toContain('below 75')
+  })
+  it.each([
+    ['lifetime', (d: Row) => { d.candidate.raw_response.analytics.scope = 'lifetime' }],
+    ['public counts', (d: Row) => { d.candidate.raw_response.analytics.origin = 'public' }],
+    ['directional', (d: Row) => { d.comparables[0].observation_grade = 'directional' }],
+    ['wrong grade', (d: Row) => { d.baseline_sources[0].observation_grade = 'directional' }],
+    ['shifted window', (d: Row) => { d.candidate.observation_window.start = observed }],
+    ['zero impressions', (d: Row) => { d.candidate.raw_response.analytics.impressions = 0 }],
+    ['duplicate object', (d: Row) => { d.comparables[4] = d.candidate }],
+    ['four comparisons', (d: Row) => d.comparables.pop()],
+    ['wrong approval', (d: Row) => { d.candidate.policy.approval.receipt_id = randomUUID() }],
+    ['stale policy', (d: Row) => { d.candidate.policy.expires_at = version }],
+    ['missing baseline', (d: Row) => { d.baselines = [] }],
+    ['changed contributions', (d: Row) => { d.baselines[0].contributions[0].metric_value++ }],
+    ['unattributable contribution', (d: Row) => { d.baseline_sources.pop() }],
+    ['wrong audience', (d: Row) => { d.comparables[0].audience.subscribers_or_followers = 5e6 }],
+    ['different account', (d: Row) => { d.comparables[0].account_id = 'other' }],
+    ['wrong cohort', (d: Row) => { d.comparables[0].cohort_id = 'other' }],
+    ['test data', (d: Row) => { d.candidate.is_test_data = true }],
+    ['synthetic', (d: Row) => { d.candidate.provenance.method = 'synthetic' }],
+    ['API source', (d: Row) => { d.candidate.provenance.method = 'api_response' }],
+    ['failed privacy', (d: Row) => { d.candidate.rights.privacy_cleared = false }],
+    ['changed denominator', (d: Row) => { d.candidate.raw_response.analytics.impressions++ }],
+  ] as const)('leaves %s unscored', (_, change) => {
+    const data = snapshot()
+    change(data)
+    expect(check(data)).toContain('Unscored')
+  })
+})

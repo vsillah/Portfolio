@@ -24,7 +24,7 @@ async function linkedRows(admin: SupabaseClient, ids: string[]) {
 }
 
 type Assessment = { blocker: string | null; version: string }
-function assess(calendar: ReviewRow, queue: ReviewRow, rows: ReviewRow[], now: Date): Assessment {
+export function assessSavedCalendarReview(calendar: ReviewRow, queue: ReviewRow, rows: ReviewRow[], now: Date): Assessment {
   const chain = rows.filter(row => row.calendar_item_id === calendar.id && row.social_content_id === queue.id
     && row.content_updated_at === queue.updated_at).sort((a, b) => Number(a.position) - Number(b.position))
   const first = chain[0]
@@ -81,7 +81,7 @@ async function currentReview(admin: SupabaseClient, calendar: ReviewRow, queue: 
   const relevant = rows.filter(r => r.calendar_item_id === calendar.id && r.social_content_id === queue.id)
   const current = !relevant.length || relevant.some(row => row.content_updated_at === queue.updated_at)
     ? queue : await preparedVersion(admin, queue, relevant)
-  return assess(calendar, current, relevant, now)
+  return assessSavedCalendarReview(calendar, current, relevant, now)
 }
 
 async function publicationHistory(admin: SupabaseClient, ids: unknown[]) {

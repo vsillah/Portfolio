@@ -82,6 +82,9 @@ export type SocialContentCalendarItem = {
   } | null
   social_content_queue?: {
     id: string
+    updated_at?: string
+    image_url?: string | null
+    content_format?: string | null
     status: string
     platform?: SocialPlatform | null
     target_platforms?: SocialPlatform[] | null

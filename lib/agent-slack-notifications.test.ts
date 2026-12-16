@@ -1165,6 +1165,20 @@ describe('Agent Ops Slack notifications', () => {
     expect(payload.renderedCalendarItemIds).toEqual([])
   })
 
+  it('keeps internal-only preparation receipts silent for ready and blocked notifications', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-11-25T12:00:00.000Z'))
+    const row = preparationRow()
+    mocks.from.mockReturnValue({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: row, error: null }) }) }) })
+    const blockedAt = '2026-11-25T11:59:00.000Z'
+    for (const status of ['ready', 'blocked']) {
+      Object.assign(row.metadata.publish_preparation, { notifications_enabled: false, status, blocked_at: blockedAt, blocker: 'Needs work' })
+      const payload = await buildAgentSlackNotificationPayload({ kind: 'social_calendar_preparation', calendarItemIds: [row.id],
+        calendarBlockerReceipt: { blockedAt, evidenceVersion: 'evidence-v1' } })
+      expect(payload.itemCount).toBe(0)
+    }
+  })
+
   it('builds exact ready and blocker links from persisted preparation receipts only', async () => {
     vi.useFakeTimers(); vi.setSystemTime(new Date('2026-11-25T12:00:00.000Z'))
     const ready = preparationRow()

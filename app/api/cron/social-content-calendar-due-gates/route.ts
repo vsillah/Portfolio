@@ -13,6 +13,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getCampaignReviewBacklog, prepareCampaignReviewBatch } from '@/lib/campaign-review-backlog'
 import { preparationAttempt, preparationDeadline, PREPARATION_SCAN_LEAD_DAYS } from '@/lib/social-calendar-preparation-deadline'
+import { prepareStandaloneLinkedInImage, standaloneLinkedInImage } from '@/lib/linkedin-standalone-preparation'
 import { projectSocialCalendarPreparation } from '@/lib/social-calendar-preparation'
 import { getSlackAgentSource } from '@/lib/slack-agent-environment'
 import { createAgentWorkItem } from '@/lib/agent-work-items'
@@ -199,7 +200,7 @@ function needsPublishPreparation(item: SocialContentCalendarItem, now: Date) {
   if (!queue || !['draft', 'approved'].includes(queue.status)) return false
   // A prior calendar receipt alone cannot attest to current queue, source,
   // publication and immutable receipt versions. The backlog dedupes the write.
-  if (!isInstagramCarousel(item) && calendarMissedReleaseWindow(item.scheduled_for, now)
+  if (!isInstagramCarousel(item) && !standaloneLinkedInImage(item) && calendarMissedReleaseWindow(item.scheduled_for, now)
     && preparationAlreadyRecorded(item, now)) return false
   return !['completed', 'cancelled'].includes(item.due_status)
 }
@@ -229,7 +230,7 @@ async function collectDueGateCandidates(input: {
         attraction_campaigns (id, name, slug, status, starts_at, ends_at),
         agent_work_items (id, title, status, priority),
         social_content_queue (
-          id, status, platform, content_format, target_platforms, post_text, scheduled_for, rag_context,
+          id, updated_at, status, platform, content_format, image_url, target_platforms, post_text, scheduled_for, rag_context,
           social_content_publishes (id, platform, status)
         )
       `), 'calendar')
@@ -252,7 +253,7 @@ async function collectDueGateCandidates(input: {
 
       if (item.authorization_status === 'pending') {
         // A single-item intake is internal and bound to one reviewed slot.
-        if (parseMetadata(item.metadata).instagram_carousel != null) continue
+        if (parseMetadata(item.metadata).instagram_carousel != null || standaloneLinkedInImage(item)) continue
         const window = dueGateWindow(item.scheduled_for, input.now)
         if (window && !pingAlreadySent(item, window)) {
           candidates.push({ item, window })
@@ -429,7 +430,7 @@ async function runDueGateSweep(request: NextRequest) {
     }
 
     if (dryRun) {
-      const slackDryRun = candidates.length + recalibrationCandidates.length > 0 || preparationCandidates.some(item => !isInstagramCarousel(item))
+      const slackDryRun = candidates.length + recalibrationCandidates.length > 0 || preparationCandidates.some(item => !isInstagramCarousel(item) && !standaloneLinkedInImage(item))
         ? await runAgentSlackNotificationSweep({
             mode: 'immediate',
             kinds: ['social_calendar_approval_due'],
@@ -573,6 +574,16 @@ async function runDueGateSweep(request: NextRequest) {
       const metadata = parseMetadata(item.metadata)
       const previousPreparation = parseMetadata(metadata.publish_preparation)
       const socialContentId = item.social_content_queue?.id ?? item.social_content_id
+      if (standaloneLinkedInImage(item)) {
+        const result = await prepareStandaloneLinkedInImage(supabaseAdmin, item, now)
+        if (result?.state === 'blocked') {
+          preparationBlocked.push({ calendar_item_id: item.id, blocker: result.blocker, recovery_action: result.href })
+        } else if (result?.state === 'ready') {
+          prepared.push({ calendar_item_id: item.id, social_content_id: result.social_content_id, work_item_id: result.work_item_id,
+            review_path: result.href, content_version: result.content_version, source_expires_at: result.source_expires_at })
+        }
+        continue
+      }
       if (!item.campaign_id) {
         const evidenceVersion = `missing-campaign:${item.id}:${item.scheduled_for}`
         const attempt = preparationAttempt({ previous: previousPreparation, evidenceVersion, ready: false })
@@ -781,7 +792,7 @@ async function runDueGateSweep(request: NextRequest) {
     }
 
     const preparationNotificationResult = await notifyCalendarPreparation(preparationCandidates
-      .filter(item => !isInstagramCarousel(item) && (parseMetadata(parseMetadata(item.metadata).publish_preparation).status !== 'blocked'
+      .filter(item => !isInstagramCarousel(item) && !standaloneLinkedInImage(item) && (parseMetadata(parseMetadata(item.metadata).publish_preparation).status !== 'blocked'
         || blockerReceipts.has(item.id))).map(item => item.id), {
       dryRun: false, triggerSource: `${triggerSource}_preparation`, blockerReceipts,
     })

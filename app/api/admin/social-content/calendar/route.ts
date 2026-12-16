@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { verifyAdmin, isAuthError } from '@/lib/auth-server'
 import { supabaseAdmin } from '@/lib/supabase'
+import { verifiedImageLineage } from '@/lib/linkedin-standalone-preparation'
+import { IMAGE_POLICY } from '@/lib/social-calendar-preparation'
 import { agentifiedCalendarRows } from '@/lib/agentified-calendar-drafts'
 import { excludeEvidenceRepairCanaries } from '@/lib/evidence-repair-canary'
 import {
@@ -65,7 +67,7 @@ export async function GET(request: NextRequest) {
         *,
         attraction_campaigns (id, name, slug, status, starts_at, ends_at),
         agent_work_items (id, title, status, priority, metadata),
-        social_content_queue (id, status, post_text, scheduled_for)
+        social_content_queue (id, status, post_text, scheduled_for, updated_at, content_format)
       `, { count: 'exact' }), 'calendar')
       .order('scheduled_for', { ascending: true })
       .order('id', { ascending: true })
@@ -100,7 +102,12 @@ export async function GET(request: NextRequest) {
 
     if (typeof count !== 'number') throw new Error('Calendar count unavailable')
 
-    const existing = (data ?? []).map((row: Record<string, any>) => {
+    const now = new Date()
+    const existing = await Promise.all((data ?? []).map(async (item: Record<string, any>) => {
+      const preparation = item.metadata?.publish_preparation
+      const row = preparation?.kind === IMAGE_POLICY && preparation.status === 'ready'
+        ? { ...item, verified_image_lineage: await verifiedImageLineage(supabaseAdmin, item as Parameters<typeof verifiedImageLineage>[1], now) }
+        : item
       const work = row.agent_work_items
       if (!work) return row
       const claims = parseMetadata(parseMetadata(work.metadata).rolling_review_claims)
@@ -118,7 +125,7 @@ export async function GET(request: NextRequest) {
           },
         },
       }
-    })
+    }))
     const drafts = includeAgentifiedDrafts ? agentifiedCalendarRows() : []
     const persistedAgentifiedAssetIds = new Set(
       existing

@@ -2,6 +2,15 @@ import { preparationDeadline } from '@/lib/social-calendar-preparation-deadline'
 
 type RecordValue = Record<string, unknown>
 
+export const IMAGE_POLICY = 'linkedin_image_internal_preparation_v1'
+export function currentImageRefresh(metadata: RecordValue, now: Date) {
+  const refreshed = Date.parse(text(metadata.jit_refreshed_at))
+  const expires = Date.parse(text(metadata.jit_refresh_expires_at))
+  return metadata.jit_refresh_status === 'passed_internal_review'
+    && /^[a-f0-9]{64}$/.test(text(metadata.jit_refresh_packet_sha256))
+    && refreshed <= +now && +now < expires && expires > refreshed
+}
+
 export type SocialCalendarPreparationProjection = {
   calendar_item_id: string
   social_content_id: string
@@ -68,6 +77,8 @@ export function projectSocialCalendarPreparation(
     || dueStatus === 'cancelled'
   const ready = !blocked && authorizationStatus === 'authorized'
     && preparationStatus === 'ready'
+    && (preparation?.kind !== IMAGE_POLICY || (row.verified_image_lineage === preparation.evidence_version
+      && currentImageRefresh(record(row.metadata) ?? {}, now)))
     && preparationMatches
 
   return {
