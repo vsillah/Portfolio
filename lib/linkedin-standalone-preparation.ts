@@ -229,22 +229,28 @@ async function inspect(admin: SupabaseClient, c: Slot, now: Date) {
     return { state: 'blocked' as const, lineage: fingerprint({ inputs, blocker }), blocker, href }
   }
   const missing = c.social_content_queue?.image_url ? null : MEDIA
-  if (!uuid(id) || !uuid(wid) || isEvidenceRepairCanaryId(id, 'queue')) return blocked(HANDOFF, missing, ANALYTICS_REQUIRED)
+  if (!uuid(id) || !uuid(wid) || wid !== wid.toLowerCase() || isEvidenceRepairCanaryId(id, 'queue')) return blocked(HANDOFF, missing, ANALYTICS_REQUIRED)
+  // Only the explicit topic key selects topic evidence. Calendar-created drafts
+  // can still have an originating work item distinct from their authorization.
   const tid = m.source_work_item_id
-  if ((tid != null && !uuid(tid)) || !current(c.social_content_queue?.updated_at ?? '', now)) return blocked(HANDOFF, missing, ANALYTICS_REQUIRED)
+  const origins = [c.agent_work_item_id, tid, m.work_item_id].filter(ref => ref != null)
+  const origin = origins[0]
+  if (origins.some(ref => !uuid(ref) || ref !== ref.toLowerCase() || ref !== origin || ref === wid)
+    || !current(c.social_content_queue?.updated_at ?? '', now)) return blocked(HANDOFF, missing, ANALYTICS_REQUIRED)
   // Mirror workCalendarLinks. Independent drafts can share a Human QA deadline.
   const workRefs = ['agent_work_item_id', 'metadata->>source_work_item_id', 'metadata->>work_item_id',
     'metadata->platform_draft_handoff->>work_item_id']
   const [topics, queues, works, links, history, submissions, reviews] = await Promise.all([
     tid ? rows(admin.from('agent_work_items').select('*').eq('id', tid).limit(2)) : [],
     rows(admin.from('social_content_queue').select('*').or([`id.eq.${id}`, `rag_context->>calendar_item_id.eq.${c.id}`,
-      ...(tid ? [`and(platform.eq.linkedin,rag_context->>source_work_item_id.eq.${tid})`] : [])].join(',')).limit(2)),
+      ...(origin ? [`and(platform.eq.linkedin,rag_context->>source_work_item_id.eq.${origin})`,
+        `and(platform.eq.linkedin,rag_context->>linked_agent_work_item_id.eq.${origin})`] : [])].join(',')).limit(2)),
     rows(admin.from('agent_work_items').select('*').eq('source_type', 'social_content_calendar_authorization')
       .or(`id.eq.${wid},source_id.eq.${c.id},metadata->>social_content_id.eq.${id},metadata->>calendar_item_id.eq.${c.id}`).limit(2)),
     rows(admin.from('social_content_calendar_items').select('id,updated_at').or([
       `social_content_id.eq.${id}`, `metadata->>social_content_id.eq.${id}`, `metadata->platform_draft_handoff->>social_content_id.eq.${id}`,
       ...workRefs.map(key => `${key}.eq.${wid}`),
-      ...(tid ? workRefs.map(key => `and(channel.eq.linkedin,${key}.eq.${tid})`) : []),
+      ...(origin ? workRefs.map(key => `and(channel.eq.linkedin,${key}.eq.${origin})`) : []),
     ].join(',')).limit(2)),
     rows(admin.from('social_content_publishes').select('id').eq('content_id', id).limit(1)),
     rows(admin.from('social_content_platform_submission_receipts').select('id').or(`social_content_id.eq.${id},calendar_item_id.eq.${c.id}`).limit(1)),
