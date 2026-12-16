@@ -1,12 +1,13 @@
 import { createHash } from 'crypto'
 import {
   buildApprovedSourceProjection,
+  repositoryReceipt,
   sanitizeApprovedSourceSummary,
   stableProductIdentity,
   type SocialTopicSourceProjection,
 } from '@/lib/social-topic-source-receipts'
 import { collectDirectGitHubActivityProjections } from '@/lib/social-github-activity'
-import { approvedRepositoryEvidenceProjections } from '@/lib/social-repository-evidence'
+import { registeredRepositoryEvidence } from '@/lib/social-repository-evidence'
 import { validatePublicSignalMeasurement } from '@/lib/social-public-signal-measurement'
 
 export const PUBLIC_MOMENTUM_SOURCE_GROUP = 'public_momentum'
@@ -1049,11 +1050,12 @@ export async function collectApprovedTrendWorkRelevance(generatedAt = new Date()
     collectDirectGitHubActivityProjections({ generatedAt }),
   ])
   if (persistedResult.error) throw new Error(`trend_work_receipt_read_failed:${persistedResult.error.message}`)
+  const repository = await registeredRepositoryEvidence(supabaseAdmin, generatedAt)
   const sourceReceipts = [
-    ...((persistedResult.data ?? []) as SocialTopicSourceProjection[]),
+    ...((persistedResult.data ?? []) as SocialTopicSourceProjection[]).filter(row => !repositoryReceipt(row)),
     ...momentumResult.projections,
     ...githubResult.projections,
-    ...approvedRepositoryEvidenceProjections(generatedAt),
+    ...repository.rows,
   ]
   const report = buildTrendWorkRelevanceReport(sourceReceipts, generatedAt)
   return {

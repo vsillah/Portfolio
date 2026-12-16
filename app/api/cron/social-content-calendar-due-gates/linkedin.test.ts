@@ -1,4 +1,11 @@
 // @vitest-environment node
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join as pathJoin } from 'node:path'
+import { PGlite } from '@electric-sql/pglite'
+import { createDatabase, pinSource, protectedFiles } from '@/lib/linkedin-qualification-fixture.test-helper'
+import { byId, readStore } from '@/scripts/linkedin-qualification-store'
+import { qualify } from '@/scripts/linkedin-qualification-transaction'
 import { randomUUID } from 'node:crypto'
 import { createClient } from '@supabase/supabase-js'
 import { NextRequest } from 'next/server'
@@ -124,7 +131,7 @@ function seed({ id, calendarId, manifest, approval, workId, topicId, packet, run
   const source_receipts = [{ receipt_id, source_id, summary_sha256, approval_status, raw_content_included, privacy_classification }]
   const proof = { source_manifest_sha256: manifest, source_commit: '1'.repeat(40), review_mp4_sha256: sha256('video' + id),
     media_sha256s: [sha256('one image' + id)], alt_texts: ['One reviewed queue and its decision owner.'] }
-  const q: Row = { ...practitionerContentQaFixture(), id, updated_at: version, image_url: 'https://example.test/' + id + '.png', voiceover_text: null }
+  const q: Row = { ...practitionerContentQaFixture(), id, updated_at: version, image_url: 'https://amadutown.com/fixtures/' + id + '.png', voiceover_text: null }
   if (id !== regression.id) q.post_text = 'What makes a review useful? ' + q.post_text
   const { practitioner_content_quality, content_calibration } = q.rag_context
   q.rag_context = { source_receipts, publishing_authorized: false, provider_actions_enabled: false, practitioner_content_quality, content_calibration, source: 'social_topic_trigger', source_work_item_id: topicId,
@@ -250,7 +257,8 @@ async function db(input: RequestInfo | URL, init?: RequestInit) {
     social_calendar_review_results: drafts.flatMap(item => item.reviews),
     agent_approvals: drafts.map(item => item.a), agent_run_artifacts: drafts.map(item => item.artifact),
     social_topic_source_receipts: drafts.map(item => item.receipt),
-    social_linkedin_handoff_decisions: [],
+    social_linkedin_handoff_decisions: [], agent_runs: [], linkedin_calendar_work_dispositions: [],
+    agent_run_events: [], agent_run_steps: [], agent_handoffs: [], cost_events: [], social_content_decision_receipts: [],
   }
   if (priorPair) {
     tables.social_content_calendar_items.unshift(priorPair.calendar)
@@ -263,6 +271,7 @@ async function db(input: RequestInfo | URL, init?: RequestInit) {
     if (filter.startsWith('eq.')) return field === filter.slice(3)
     if (filter.startsWith('neq.')) return field !== filter.slice(4)
     if (filter.startsWith('in.(')) return filter.slice(4, -1).split(',').includes(field)
+    if (key === 'dependency_ids' && filter.startsWith('cs.')) return field?.includes(filter.slice(4, -1))
     if (filter.startsWith('cs.')) return filter === 'cs.' + JSON.stringify({ media_sha256s: field.media_sha256s })
     throw Error('Unexpected filter on ' + key)
   }))
@@ -732,3 +741,190 @@ describe('recomputation even with a matching protected snapshot digest', () => {
     expect(check(data)).toContain('Unscored')
   })
 })
+
+it.each(['https://other.test/a.png', 'https://amadutown.com/a%20b.png', 'https://amadutown.com/a.png?x',
+  'https://amadutown.com/../a.png', 'https://amadutown.com@other.test/a.png'])('rejects noncanonical media %s', async url => {
+  q.image_url = c.metadata.visual_asset_binding.primary_asset = url
+  bindLegacy()
+  expect(await sweep()).toMatchObject({ preparation_count: 0, preparation_blocked_count: 1 })
+})
+
+it('stages an independently signed replacement and retires only untouched reminders before five new reviews, approval and readback', async () => {
+  vi.useRealTimers()
+  const dir = mkdtempSync(pathJoin(realpathSync(tmpdir()), 'qualification-'))
+  const pg = new PGlite()
+  try {
+    legacyDraft()
+    const caption = q.post_text + '\n', image = q.image_url
+    q.post_text = topic.metadata.channel_lanes.linkedin.draft_packet.fields.post_text = 'Prior approved draft.'
+    q.image_url = null
+    receipt = pinSource(c, q, topic)
+    const priorPacket = randomUUID()
+    topic.metadata.research_packet_ids = [priorPacket]
+    topic.metadata.insight.approved_research_patterns = [
+      { packet_id: priorPacket, platform: 'linkedin', retrieved_at: '2026-10-10T01:00:00Z', pattern_status: 'usable_framework' },
+    ]
+    priorPair = historicalPair()
+    priorPair.calendar.campaign_phase = 'teach'
+    const { db: store, reminders } = await createDatabase(pg, owner, {
+      social_content_calendar_items: [c, priorPair.calendar], social_content_queue: [q, priorPair.queue],
+      agent_work_items: [topic, work], social_content_research_packets: [r], social_topic_source_receipts: [receipt],
+    }, priorPair.calendar)
+    const current = async () => ({
+      c: await byId(store, 'social_content_calendar_items', calendarId), q: await byId(store, 'social_content_queue', id),
+      topic: await byId(store, 'agent_work_items', topicId), work: await byId(store, 'agent_work_items', workId),
+    })
+    const original = await current()
+    const { intake, prepareReviews, save, spec, proposal, grant, dateReceipt } = protectedFiles(dir, original, r, a, artifact, caption, image)
+    expect(() => intake(undefined, {}, false)).toThrow()
+    expect(() => intake(undefined, { expires_at: '2026-12-15T11:59:00Z' })).toThrow()
+    expect(() => intake(undefined, { rights_cleared: false })).toThrow()
+    expect(() => intake(undefined, { history_sha256: sha256('different') })).toThrow()
+    expect(() => intake(undefined, { original_export_sha256: sha256('substituted') })).toThrow()
+    const altered = structuredClone(artifact.metadata)
+    altered.candidate.raw_response.extra = 'Unapproved field'
+    expect(() => intake(undefined, { history_sha256: save('measurements.json', altered) })).toThrow()
+    delete altered.candidate.raw_response.extra
+    altered.candidate.policy.expires_at = slot
+    expect(() => intake(undefined, { history_sha256: save('measurements.json', altered) })).toThrow()
+    save('measurements.json', artifact.metadata)
+    for (const change of [{ post_sha256: sha256(caption.trim()) }, { alt_text: spec.alt_text.trim() }, { image_sha256: sha256('x') }]) {
+      expect(() => intake(undefined, { request_sha256: save('request.json', { ...spec, ...change }) })).toThrow()
+    }
+    save('request.json', spec)
+    for (const change of [{ queue: randomUUID() }, { source_commit: proposal.commit }, { external_execution: true }]) {
+      expect(() => intake(undefined, { proposal_sha256: save('proposal.json', { ...proposal, ...change }) })).toThrow()
+    }
+    save('proposal.json', proposal)
+    const { w, run: oldRun } = reminders[0]
+    const check = async () => qualify(store, intake())
+    await expect(qualify(store, intake(undefined, { date_transition_sha256: null }))).rejects.toThrow(/date authorization/)
+    await expect(qualify(store, intake(undefined, { date_transition_sha256: dateReceipt({ prior_sha256: sha256('different') }) })))
+      .rejects.toThrow(/date authorization/)
+    expect(() => intake(undefined, { date_transition_sha256: dateReceipt({ handoff_id: randomUUID() }) })).toThrow()
+    dateReceipt({})
+    await expect(qualify(store, intake(undefined, { replacement_sha256: null }))).rejects.toThrow(/copy/)
+    for (const change of [{ rebind: false }, { retire_reminders: false }]) {
+      await expect(qualify(store, intake(undefined, { request_sha256: save('request.json', { ...spec, ...change }) }))).rejects.toThrow()
+    }
+    save('request.json', spec)
+    const dry = await check()
+    expect(dry).toMatchObject({ committed: false, external_execution: false })
+    expect(await current()).toEqual(original)
+    expect((await check()).plan_sha256).toBe(dry.plan_sha256)
+    expect((await byId(store, 'agent_work_items', w.id)).status).toBe('queued')
+    const admin = readStore(store)
+    const { reminderTrace } = await import('@/lib/linkedin-calendar-reminders')
+    const pending = await Promise.all(reminders.map(item => byId(store, 'agent_work_items', item.w.id)))
+    expect(await reminderTrace(admin, priorPair.calendar, pending, now, owner, 'terminal')).toBeNull()
+    expect(await reminderTrace(admin, priorPair.calendar, [pending[0], pending[0]], now, owner, 'before-closure')).toBeNull()
+    for (const [statement, params] of [
+      ['insert into agent_work_items(id,active_run_id) values($1,$2)', [randomUUID(), oldRun.id]],
+      ['insert into agent_approvals(id,run_id) values($1,$2)', [randomUUID(), oldRun.id]],
+      ['insert into agent_handoffs(id,work_item_id) values($1,$2)', [randomUUID(), w.id]],
+      ['insert into cost_events values($1,$2)', [randomUUID(), oldRun.id]],
+      ['insert into agent_work_items(id,dependency_ids) values($1,array[$2::uuid])', [randomUUID(), w.id]],
+      ["update agent_run_events set metadata='{}' where event_type='run_started'", []],
+      ["update agent_run_events set occurred_at='2030-01-01T12:00:00Z' where event_type='agent_work_item_created'", []],
+      ["delete from agent_run_events where event_type='agent_work_item_created'", []],
+    ] as const) {
+      await pg.exec('begin')
+      try {
+        await pg.query(statement, [...params])
+        expect(await reminderTrace(admin, priorPair.calendar, pending, now, owner, 'before-closure')).toBeNull()
+      } finally {
+        await pg.exec('rollback')
+      }
+    }
+    await pg.query('insert into agent_run_steps values ($1,$2)', [randomUUID(), oldRun.id])
+    await expect(check()).rejects.toThrow()
+    await pg.exec('delete from agent_run_steps')
+    await pg.query("update agent_work_items set status='assigned' where id=$1", [w.id])
+    await expect(check()).rejects.toThrow()
+    await pg.query("update agent_work_items set status='queued' where id=$1", [w.id])
+    await pg.query("update agent_runs set current_step='claimed' where id=$1", [oldRun.id])
+    await expect(check()).rejects.toThrow()
+    await pg.query("update agent_runs set current_step='stale' where id=$1", [oldRun.id])
+    await expect(qualify(store, intake(sha256('different-plan')))).rejects.toThrow()
+    const stage = intake(dry.plan_sha256)
+    // A late failure must roll back both dispositions and the changed draft.
+    await pg.exec('alter table agent_run_artifacts add constraint fail_insert check (false)')
+    await expect(qualify(store, stage)).rejects.toThrow()
+    expect(await current()).toEqual(original)
+    expect((await pg.query('select * from linkedin_calendar_work_dispositions')).rows).toHaveLength(0)
+    await pg.exec('alter table agent_run_artifacts drop constraint fail_insert')
+    expect(await qualify(store, stage)).toMatchObject({ committed: true })
+    await expect(qualify(store, stage)).rejects.toThrow()
+    await expect(pg.query("update agent_work_items set status='queued' where id=$1", [w.id])).rejects.toThrow(/Retired/)
+    await expect(pg.query("update agent_runs set status='queued' where id=$1", [oldRun.id])).rejects.toThrow(/Retired/)
+    await expect(pg.exec('delete from linkedin_calendar_work_dispositions')).rejects.toThrow(/Immutable/)
+    const saved = await current()
+    expect(saved.q.post_text).toBe(caption)
+    expect(saved.topic.metadata.prior_linkedin_lane).toEqual(original.topic.metadata.channel_lanes.linkedin)
+    expect(saved.topic.metadata.research_packet_ids).toEqual([r.id])
+    expect(saved.topic.metadata.prior_linkedin_research.research_packet_ids).toEqual([priorPacket])
+    expect(saved.topic.metadata.prior_linkedin_research.approved_research_patterns).toEqual(original.topic.metadata.insight.approved_research_patterns)
+    expect(saved.q.rag_context.source_receipts[0].approved_at).toBe(receipt.approved_at)
+    expect(saved.c.metadata.proposal_manifest_sha256).toBe(grant.proposal_sha256)
+    expect(saved.c.scheduled_for).toBe(slot)
+    expect(saved.q.scheduled_for).toBeNull()
+    expect(JSON.stringify(saved.c)).not.toContain(account)
+    expect((await pg.query('select * from agent_approvals')).rows).toHaveLength(0)
+    expect((await pg.query('select * from social_calendar_review_results')).rows).toHaveLength(0)
+    prepareReviews(saved.c, saved.q)
+    await pg.exec("set test.clock='2026-12-15T11:40:00Z'")
+    expect(() => intake(undefined, { issued_at: '2026-12-15T10:04:00Z' })).toThrow()
+    const registration = await check()
+    const apply = intake(registration.plan_sha256)
+    expect(apply.packet!.binding.source_manifest_sha256).not.toBe(grant.proposal_sha256)
+    await pg.query("update social_content_queue set post_text='drifted' where id=$1", [id])
+    await expect(qualify(store, apply)).rejects.toThrow()
+    await pg.query('update social_content_queue set post_text=$1 where id=$2', [caption, id])
+    await pg.query("update agent_run_artifacts set created_at='2026-12-15T11:39:00Z' where id=$1", [artifact.id])
+    await expect(qualify(store, apply)).rejects.toThrow()
+    await pg.query('update agent_run_artifacts set created_at=$1 where id=$2', [saved.q.updated_at, artifact.id])
+    expect(await qualify(store, apply)).toMatchObject({ committed: true, external_execution: false })
+    await expect(qualify(store, apply)).rejects.toThrow()
+    const records = async (table: string) => (await pg.query<{ value: Row }>('select to_jsonb(t) as value from ' + table + ' t')).rows.map(row => row.value)
+    ;({ c, q, topic, work } = saved)
+    ;[a] = await records('agent_approvals')
+    ;[artifact] = await records('agent_run_artifacts')
+    reviews = (await records('social_calendar_review_results')).sort((a, b) => a.position - b.position)
+    expect(reviews).toHaveLength(5)
+    expect(a.decided_at).toBe('2026-12-15T11:30:00+00:00')
+    priorPair = { calendar: await byId(store, 'social_content_calendar_items', priorPair.calendar.id),
+      queue: await byId(store, 'social_content_queue', priorPair.queue.id) }
+    related.agent_work_items = (await records('agent_work_items')).filter(item => item.source_id === priorPair!.calendar.id)
+    for (const table of ['agent_runs', 'agent_run_events', 'linkedin_calendar_work_dispositions']) related[table] = await records(table)
+    vi.useFakeTimers()
+    vi.setSystemTime(now)
+    expect(await sweep()).toMatchObject({ preparation_count: 1 })
+    expect((await projection()).state).toBe('ready for human review')
+    expect(await sweep()).toMatchObject({ preparation_count: 0, preparation_blocked_count: 0 })
+    expect(writes).toHaveLength(1)
+    const savedDisposition = structuredClone(related.linkedin_calendar_work_dispositions)
+    related.linkedin_calendar_work_dispositions[0].prior_sha256 = sha256('drift')
+    expect((await projection()).state).toBe('blocked')
+    related.linkedin_calendar_work_dispositions = savedDisposition
+    related.agent_run_steps = [{ id: randomUUID(), run_id: oldRun.id }]
+    expect((await projection()).state).toBe('blocked')
+    related.agent_run_steps = []
+    related.agent_work_items[0].status = 'queued'
+    expect((await projection()).state).toBe('blocked')
+    related.agent_work_items[0].status = 'cancelled'
+    receipt.observed_at = '2026-12-15T06:00:00Z'
+    expect((await projection()).state).toBe('blocked')
+    receipt.observed_at = receipt.approved_at
+    receipt.approved_at = '2026-12-15T08:00:00Z'
+    expect((await projection()).state).toBe('blocked')
+    receipt.approved_at = '2026-12-15T07:00:00Z'
+    expect((await projection()).state).toBe('ready for human review')
+    a.status = 'cancelled'
+    expect((await projection()).state).toBe('blocked')
+    expect(await sweep()).toMatchObject({ preparation_count: 0, preparation_blocked_count: 1 })
+  } finally {
+    vi.useRealTimers()
+    await pg.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 30_000)

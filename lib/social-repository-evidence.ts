@@ -1,3 +1,6 @@
+import { reviewTime, timestamp, fingerprint } from './social-calendar-five-reviews'
+import { isDeepStrictEqual } from 'node:util'
+import type { SupabaseClient } from '@supabase/supabase-js'
 import { buildApprovedSourceProjection, type SocialTopicSourceProjection } from '@/lib/social-topic-source-receipts'
 
 export function approvedRepositoryEvidenceProjections(approvedAt: string): SocialTopicSourceProjection[] {
@@ -101,4 +104,31 @@ export function approvedRepositoryEvidenceProjections(approvedAt: string): Socia
       },
     }),
   ]
+}
+
+// Build the expected bytes from the reviewed catalog. Never use its caller's
+// time as approval or observation evidence in a live collection.
+export function matchesRepositoryApproval(row: SocialTopicSourceProjection, now: string) {
+  const expected = approvedRepositoryEvidenceProjections(now).find(item => item.receipt_id === row.receipt_id)
+  if (!expected || ![row.observed_at, row.approved_at, now].every(t => timestamp.safeParse(t).success)
+    || !(reviewTime(row.observed_at) <= reviewTime(row.approved_at) && reviewTime(row.approved_at) <= reviewTime(now))) return false
+  const { recurring_priority: _priority, ...metadata } = row.metadata ?? {}
+  return Object.entries(expected).every(([key, value]) =>
+    key === 'approved_at' || key === 'observed_at'
+    || isDeepStrictEqual(key === 'metadata' ? metadata : row[key as keyof SocialTopicSourceProjection], value))
+}
+
+// The catalog check covers static fields. Pin the two remaining instants
+// without coupling approval to unrelated recurring priority decisions.
+export function repositoryTimes(rows: SocialTopicSourceProjection[]) {
+  return fingerprint(rows.map(({ receipt_id, approved_at, observed_at }) => ({ receipt_id, approved_at, observed_at }))
+    .sort((a, b) => a.receipt_id.localeCompare(b.receipt_id)))
+}
+
+export async function registeredRepositoryEvidence(admin: SupabaseClient, now: string) {
+  const ids = approvedRepositoryEvidenceProjections(now).map(row => row.receipt_id)
+  const { data, error } = await admin.from('social_topic_source_receipts').select('*').in('receipt_id', ids)
+  if (error || !Array.isArray(data)) throw Error('repository_approval_read_failed')
+  const rows = (data as SocialTopicSourceProjection[]).filter(row => matchesRepositoryApproval(row, now))
+  return { rows, missing: ids.length - rows.length }
 }

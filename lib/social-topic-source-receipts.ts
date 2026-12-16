@@ -134,7 +134,14 @@ export function buildApprovedSourceProjection(input: {
   }
 }
 
+// Repository approvals belong to the protected register. A scan can neither
+// mint a missing decision nor upsert over an operator edit or revocation.
+export function repositoryReceipt(row: SocialTopicSourceProjection) {
+  return row.source_group === 'repository_documents' || row.source_kind.startsWith('approved_repository_')
+}
+
 export async function persistApprovedSourceProjections(projections: SocialTopicSourceProjection[]) {
+  projections = projections.filter(row => !repositoryReceipt(row))
   if (projections.length === 0) return []
   const { supabaseAdmin } = await import('@/lib/supabase')
   const { data, error } = await supabaseAdmin
