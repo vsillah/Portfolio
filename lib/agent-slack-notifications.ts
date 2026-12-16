@@ -423,6 +423,7 @@ async function buildSocialCalendarPreparationPayload(input: AgentSlackNotificati
   const metadata = preparationMetadata(row.metadata)
   if (metadata.instagram_carousel != null) return empty
   const preparation = preparationMetadata(metadata.publish_preparation)
+  if (preparation.notifications_enabled === false) return empty
   if (['external_execution_enabled', 'provider_generation_enabled', 'upload_enabled', 'schedule_enabled', 'publish_enabled', 'outreach_send_enabled'].some(key => metadata[key] === true)) return empty
   if (preparation.scheduled_for !== row.scheduled_for || preparation.trigger_at !== preparationDeadline(row)
     || !Number.isFinite(Date.parse(preparationText(preparation.trigger_at)))

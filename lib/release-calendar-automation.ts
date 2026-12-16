@@ -1,5 +1,5 @@
 import { preparationDeadline } from '@/lib/social-calendar-preparation-deadline'
-import { projectSocialCalendarPreparation } from '@/lib/social-calendar-preparation'
+import { currentImageRefresh, IMAGE_POLICY, projectSocialCalendarPreparation } from '@/lib/social-calendar-preparation'
 import { isEvidenceRepairCanaryId } from '@/lib/evidence-repair-canary'
 
 type RecordValue = Record<string, unknown>
@@ -13,7 +13,8 @@ export type ReleaseAutomationRow = {
   due_status: string
   campaign_id: string | null
   social_content_id: string | null
-  social_content_queue?: { status: string } | null
+  verified_image_lineage?: string | null
+  social_content_queue?: { status: string; id?: string; updated_at?: string; content_format?: string | null } | null
   agent_work_items?: { preparation_claim?: unknown } | null
   metadata?: unknown
 }
@@ -63,6 +64,7 @@ export function projectReleaseAutomation(row: ReleaseAutomationRow, now: Date = 
   const preparationProjection = row.social_content_id
     ? projectSocialCalendarPreparation({
         id: row.id,
+        verified_image_lineage: row.verified_image_lineage,
         social_content_id: row.social_content_id,
         authorization_status: row.authorization_status,
         due_status: row.due_status,
@@ -74,7 +76,16 @@ export function projectReleaseAutomation(row: ReleaseAutomationRow, now: Date = 
   const freshness = `JIT ${jitValue ?? 'unknown'} · source ${sourceFreshness}`
   const jitRank = staleJit ? 0 : !jitValue ? 1 : 2
   const sourceRank = sourceFreshness === 'expired' || sourceFreshness === 'stale' ? 0 : sourceFreshness === 'unknown' ? 1 : 2
+  const standalone = row.campaign_id === null && row.channel === 'linkedin' && preparation.kind === IMAGE_POLICY
+  const verified = standalone && triggered && currentImageRefresh(metadata, now) && !externalEnabled
+    && row.social_content_queue?.status === 'draft' && row.social_content_queue.content_format === 'single_image'
+    && row.social_content_queue.id === row.social_content_id && !!row.social_content_queue.updated_at
+    && row.social_content_queue.updated_at === preparation.content_updated_at
+    && !!row.verified_image_lineage && row.verified_image_lineage === preparation.evidence_version
+    && preparation.notifications_enabled === false && preparation.external_execution_enabled === false
+    && Date.parse(row.scheduled_for) > +now && !['completed', 'cancelled'].includes(row.due_status)
   const ready = preparationProjection?.state === 'ready' && Boolean(jitValue) && !staleJit
+    && (preparation.kind !== IMAGE_POLICY || verified)
   const blocker = externalEnabled ? 'External execution flag is enabled. Stop and review the authorization boundary.'
     : string(preparation.blocker)
     ?? (row.authorization_status === 'rejected' || row.authorization_status === 'expired'
@@ -83,7 +94,7 @@ export function projectReleaseAutomation(row: ReleaseAutomationRow, now: Date = 
       : row.authorization_status === 'authorized' && preparation.status === 'ready' && !ready
         ? `Preparation receipt or JIT/source freshness is incomplete, expired, or linked to another draft (${freshness}). Verify the content ID, version, trigger, source expiry, and prepared time.`
       : staleJit ? `JIT/source evidence is ${freshness}. Refresh approved evidence before review.`
-      : triggered && row.authorization_status === 'authorized' && !row.campaign_id
+      : triggered && row.authorization_status === 'authorized' && !row.campaign_id && !verified
         ? 'Link this row to an active campaign before preparation.' : null)
   const eligible = triggered && row.authorization_status === 'authorized'
     && Boolean(row.campaign_id) && ['draft', 'approved'].includes(row.social_content_queue?.status ?? '')
