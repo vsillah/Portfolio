@@ -16,6 +16,8 @@ import { isSocialReleaseLocked } from './social-release-safety'
 
 type Row = Record<string, any>
 type Slot = SocialContentCalendarItem
+type HeldHistory = { calendar: Row; queue: Row }
+const LEGACY_SOURCE = 'approved_social_insight_linkedin_lane'
 const uuid = (value: unknown): value is string => z.guid().safeParse(value).success
 const text = (v: unknown): v is string => typeof v === 'string' && !!v.trim()
 const instant = (v: string) => timestamp.safeParse(v).success ? reviewTime(v) : NaN
@@ -25,7 +27,7 @@ const HISTORY = 'Reconcile duplicate ownership, reused media, prior attempts, ca
 const MEDIA = 'Save one verified HTTPS image with alt text, its SHA-256 and a review MP4 for this exact creative. Repeat all five reviews after saving.'
 const RESEARCH = 'Refresh one approved LinkedIn research packet with dated provenance, usable framework, privacy, rights and explicit expiry beyond the slot.'
 const UNAVAILABLE = 'Cannot verify the protected LinkedIn evidence or saved versions. Restore access and recheck before review.'
-const LOCKS = ['publishing_authorized', 'provider_actions_enabled', 'is_test_data', 'external_execution_enabled', 'external_execution', 'provider_generation_enabled', 'upload_enabled',
+const LOCKS = ['publishing_authorized', 'provider_actions_enabled', 'is_test_data', 'external_execution_enabled', 'external_execution_authorized', 'external_execution', 'provider_generation_enabled', 'upload_enabled',
   'schedule_enabled', 'publish_enabled', 'outreach_send_enabled', 'notifications_enabled', 'release_authorized']
 const PRIOR = ['attempted_at', 'claim_token', 'claimed_at', 'prior_gate', 'release_id', 'release_platforms', 'deterministic_failure', 'platform_submission_review',
   'platform_submission', 'platform_submission_reconciliation', 'schedule_recovery_resolution', 'publication_cancelled_at',
@@ -39,13 +41,14 @@ export function standaloneLinkedInImage(c: Slot) {
 
 // Exclude joins and bookkeeping. A preparation write changes updated_at, never
 // the approved slot, work, research version, queue bytes or five-review binding.
-export function linkedInImageScope(c: Slot, queue: Row, work: Row, research: Row, binding: Row, topic: Row | null) {
+export function linkedInImageScope(c: Slot, queue: Row, work: Row, research: Row, binding: Row, topic: Row | null, held?: HeldHistory) {
   const { publish_preparation: _prior, ...metadata } = c.metadata
   return fingerprint({
     id: c.id, campaign_id: c.campaign_id, channel: c.channel, campaign_phase: c.campaign_phase,
     title: c.title, planned_angle: c.planned_angle, scheduled_for: c.scheduled_for, authorization_status: c.authorization_status,
     social_content_id: c.social_content_id, agent_work_item_id: c.agent_work_item_id, metadata,
     queue, work, research, binding, topic,
+    ...(held && { held_history_sha256: fingerprint(held) }),
   })
 }
 
@@ -56,6 +59,36 @@ function unsafe(row: Row) {
     || PRIOR.some(k => row[k] != null) || LOCKS.some(k => row[k] != null && row[k] !== false)
     || (row.platform_submission_gate != null && !same(row.platform_submission_gate, { status: 'pending' }))
     || Object.values(row.platform_submission_orchestration?.sideEffectsUntilFinalGate ?? {}).some(v => v !== false)
+}
+
+function consistentLinks(row: Row, calendar: Row, queue: Row, origin: string | null) {
+  return typeof row === 'object' && !Array.isArray(row) && !unsafe(row)
+    && Object.values(row.side_effects ?? {}).every(flag => flag === false)
+    && [row.work_item_id, row.agent_work_item_id, row.linked_agent_work_item_id, row.source_work_item_id]
+      .every(ref => ref == null || ref === origin)
+    && (row.calendar_item_id == null || row.calendar_item_id === calendar.id)
+    && (row.social_content_id == null || row.social_content_id === queue.id)
+    && (row.channel == null || row.channel === 'linkedin') && (row.platform == null || row.platform === 'linkedin')
+    && (row.target_platforms == null || same(row.target_platforms, ['linkedin']))
+}
+
+function approvedLegacyLane(c: Slot, queue: Row, topic: Row) {
+  const m = c.metadata, ctx = queue.rag_context, t = topic.metadata
+  const lane = t.channel_lanes?.linkedin, packet = lane?.draft_packet, visual = ctx.reviewed_visual_packet
+  const asset = m.visual_asset_binding as Row
+  return ctx.source === LEGACY_SOURCE && ctx.source_type === 'agent_work_item' && ctx.calendar_item_id === c.id
+    && c.agent_work_item_id === topic.id && m.source_work_item_id === topic.id && ctx.source_work_item_id === topic.id
+    && m.purpose === 'internal_review' && m.human_gate_required === true
+    && t.insight?.sensitivity === 'public_safe' && (t.source_receipts != null || t.insight.source_receipts != null)
+    && lane?.status === 'approved' && packet?.approval_status === 'approved' && packet.channel === 'linkedin'
+    && text(queue.post_text) && packet.fields?.post_text === queue.post_text
+    && packet.editorial_revision_receipt?.status === 'passed' && packet.orchestration_evidence?.editorial_challenger?.status === 'passed'
+    && visual?.status === 'human_review_ready' && text(visual.packet_id) && visual.packet_id === m.reviewed_visual_packet_id
+    && same(packet.asset_review_packet, visual) && !!asset
+    && [visual.asset_sha256s, visual.media_sha256s].every(hashes => hashes == null || same(hashes, asset.asset_sha256s))
+    && (visual.alt_texts == null || same(visual.alt_texts, asset.alt_texts))
+    && [m, t, ctx, lane, packet, packet.fields, packet.shared_source ?? {}, visual].every(row =>
+      consistentLinks(row, c, queue, topic.id) && (row.source_receipts == null || same(row.source_receipts, ctx.source_receipts)))
 }
 
 function handoffBlocker(c: Slot, queue: Row, work: Row, topic: Row | null, now: Date) {
@@ -79,7 +112,9 @@ function handoffBlocker(c: Slot, queue: Row, work: Row, topic: Row | null, now: 
       || topic.source_type !== 'social_topic_trigger' || !current(topic.updated_at, now)
       || !['proposed', 'queued', 'assigned', 'in_progress', 'ready_for_review'].includes(topic.status)
       || (topic.status === 'proposed' && lane?.status !== 'approved')
-      || (ctx.source !== 'social_topic_trigger' && ctx.source_type !== 'social_topic_trigger')
+      || (ctx.source === LEGACY_SOURCE
+        ? !approvedLegacyLane(c, queue, topic)
+        : ctx.source !== 'social_topic_trigger' && ctx.source_type !== 'social_topic_trigger')
       || [m.work_item_id, c.agent_work_item_id, ctx.linked_agent_work_item_id].some(ref => ref != null && ref !== topic.id)
       || !lane || !['selected', 'draft_ready', 'in_review', 'approved'].includes(lane.status)
       || (lane.selected_for_content_id != null && lane.selected_for_content_id !== queue.id)
@@ -183,7 +218,67 @@ async function verifiedTopicSources(admin: SupabaseClient, q: Row, topic: Row, n
   })
 }
 
-async function analyticsBlocker(admin: SupabaseClient, c: Slot, q: Row, work: Row, r: Row, binding: Row, topic: Row | null, now: Date) {
+// A held row is still an owner until a new protected decision covers both
+// versions. Read the original rows without joins so the pin is reproducible.
+async function heldHistory(admin: SupabaseClient, old: Row, c: Slot, q: Row, topic: Row, binding: Row, now: Date): Promise<HeldHistory | null> {
+  const m = old.metadata, decision = m?.operator_calendar_decision, id = old.social_content_id
+  if (!uuid(old.id) || old.id !== old.id.toLowerCase() || old.id === c.id || isEvidenceRepairCanaryId(old.id, 'calendar')
+    || !uuid(id) || id !== id.toLowerCase() || id === q.id || isEvidenceRepairCanaryId(id, 'queue') || old.channel !== 'linkedin'
+    || old.agent_work_item_id !== topic.id || old.campaign_id !== null || old.autonomy_eligible !== false
+    || old.due_status !== 'cancelled' || old.authorization_status !== 'expired' || !(instant(old.scheduled_for) < +now * 1000)
+    || !current(old.updated_at, now) || m?.purpose !== 'internal_review' || m.review_only !== true
+    || m.social_content_id !== id || m.publishing_authorized !== false || m.provider_actions_enabled !== false
+    || decision?.decision !== 'held' || decision.external_execution_authorized !== false || !text(decision.reason)
+    || instant(decision.decided_at) !== instant(old.updated_at) || unsafe(old)
+    || m.platform_draft_handoff != null || m.publish_preparation != null) return null
+
+  const [queues, owners, attempts, submissions, work, handoffs] = await Promise.all([
+    rows(admin.from('social_content_queue').select('*').or(`id.eq.${id},rag_context->>calendar_item_id.eq.${old.id}`).limit(2)),
+    rows(admin.from('social_content_calendar_items').select('id,updated_at').or([
+      `social_content_id.eq.${id}`, `metadata->>social_content_id.eq.${id}`, `metadata->platform_draft_handoff->>social_content_id.eq.${id}`,
+    ].join(',')).limit(2)),
+    rows(admin.from('social_content_publishes').select('id').eq('content_id', id).limit(1)),
+    rows(admin.from('social_content_platform_submission_receipts').select('id').or(`social_content_id.eq.${id},calendar_item_id.eq.${old.id}`).limit(1)),
+    rows(admin.from('agent_work_items').select('id').or([
+      `source_id.eq.${old.id}`, `source_id.eq.${id}`, `metadata->>calendar_item_id.eq.${old.id}`, `metadata->>social_content_id.eq.${id}`,
+      `and(source_type.eq.social_content_linkedin_draft_handoff,source_id.eq.${q.id})`,
+    ].join(',')).limit(1)),
+    rows(admin.from('social_linkedin_handoff_decisions').select('id').in('social_content_id', [id, q.id]).limit(1)),
+  ])
+  const queue = queues[0], ctx = queue?.rag_context
+  if (owners.length !== 1 || owners[0].id !== old.id || owners[0].updated_at !== old.updated_at
+    || attempts.length || submissions.length || work.length || handoffs.length || queues.length !== 1
+    || queue.id !== id || queue.platform !== 'linkedin' || !same(queue.target_platforms, ['linkedin'])
+    || queue.status !== 'draft' || queue.scheduled_for !== null
+    || !text(queue.post_text) || !(instant(queue.updated_at) <= instant(decision.decided_at))
+    || ctx?.source !== 'human_qa_approved_jit_campaign_packet' || ctx.workflow_state !== 'human_review_required'
+    || ctx.review_only !== true || isSocialReleaseLocked(ctx) || ctx.calendar_item_id != null
+    || ctx.platform_draft_handoff != null || ctx.publish_preparation != null
+    || ![m, decision, queue, ctx].every(row => consistentLinks(row, old, queue, null))
+    || !['stable_campaign_identity', 'content_version', 'product_id'].every(key => text(m[key]) && m[key] === ctx[key])
+    || !Array.isArray(ctx.source_lineage) || !ctx.source_lineage.length || !ctx.source_lineage.every(text)) return null
+
+  // Compare only ownership, source, copy and creative fields. Free-form
+  // historical notes are bound to the decision but are not identity claims.
+  const normalize = (value: string) => value.trim().replace(/\s+/g, ' ').replace(/^(?:work|sha256):/i, '').toLowerCase()
+  const currentRefs = new Set([c.id, q.id, topic.id, (c.metadata.platform_draft_handoff as Row).work_item_id,
+    c.metadata.reviewed_visual_packet_id, q.image_url, q.post_text, binding.creative_sha256, binding.source_manifest_sha256,
+    ...[c.metadata, q.rag_context, topic.metadata].flatMap(row => [row.stable_campaign_identity, row.content_version]),
+    binding.review_mp4_sha256, ...binding.media_sha256s, ...topic.metadata.research_packet_ids,
+    ...topic.metadata.insight.approved_research_patterns.map((p: Row) => p.source_url),
+    ...q.rag_context.source_receipts.flatMap((pin: Row) => [pin.source_id, pin.receipt_id, pin.summary_sha256])].filter(text).map(normalize))
+  const priorRefs = [old.id, id, queue.post_text, ...ctx.source_lineage,
+    ...[m, queue, ctx, m.visual_asset_binding, ctx.reviewed_visual_packet].filter(Boolean).flatMap(row => [
+      row.stable_campaign_identity, row.content_version, row.packet_id, row.reviewed_visual_packet_id, row.source_packet_id,
+      row.image_url, row.primary_asset, row.approved_visual_sha256, row.asset_sha256, row.source_manifest_sha256,
+      row.review_mp4_sha256, ...(row.asset_sha256s ?? []), ...(row.media_sha256s ?? []),
+      ...(row.source_receipts ?? []).flatMap((pin: Row) => [pin.source_id, pin.receipt_id, pin.summary_sha256]),
+    ])]
+  if (priorRefs.some(ref => text(ref) && currentRefs.has(normalize(ref)))) return null
+  return { calendar: old, queue }
+}
+
+async function analyticsBlocker(admin: SupabaseClient, c: Slot, q: Row, work: Row, r: Row, binding: Row, topic: Row | null, now: Date, held?: HeldHistory) {
   // The reviewed calendar pins the snapshot under the immutable review chain. It can
   // never supply its own approval, observations, trusted path or computed score.
   const pin = (c.metadata.visual_asset_binding as Row).linkedin_image_evidence
@@ -203,9 +298,11 @@ async function analyticsBlocker(admin: SupabaseClient, c: Slot, q: Row, work: Ro
   if (p.calendar_item_id !== c.id || p.social_content_id !== q.id || p.content_updated_at !== q.updated_at
     || p.work_item_id !== work.id || p.work_updated_at !== work.updated_at || p.research_packet_id !== r.id
     || p.research_updated_at !== r.updated_at || p.snapshot_sha256 !== pin.snapshot_sha256
-    || p.scope_sha256 !== linkedInImageScope(c, q, work, r, binding, topic)
+    || (held && [held.calendar, held.queue].some(row => instant(row.updated_at) > instant(a.decided_at)))
+    || p.scope_sha256 !== linkedInImageScope(c, q, work, r, binding, topic, held)
     || p.expires_at !== r.actor_metadata.source_freshness_receipt.expires_at || !(instant(p.expires_at) > instant(c.scheduled_for))) {
-    return 'Unscored. Rebind the owner decision to the exact calendar, saved image, work, research and expiry.'
+    return held ? 'Unscored. Bind the owner decision to this candidate and the exact held calendar and draft versions.'
+      : 'Unscored. Rebind the owner decision to the exact calendar, saved image, work, research and expiry.'
   }
   const artifacts = await rows(admin.from('agent_run_artifacts').select('id,run_id,ref_id,artifact_type,created_at,metadata')
     .eq('run_id', a.run_id).eq('artifact_type', IMAGE_POLICY).eq('ref_id', r.id).limit(2))
@@ -247,19 +344,21 @@ async function inspect(admin: SupabaseClient, c: Slot, now: Date) {
         `and(platform.eq.linkedin,rag_context->>linked_agent_work_item_id.eq.${origin})`] : [])].join(',')).limit(2)),
     rows(admin.from('agent_work_items').select('*').eq('source_type', 'social_content_calendar_authorization')
       .or(`id.eq.${wid},source_id.eq.${c.id},metadata->>social_content_id.eq.${id},metadata->>calendar_item_id.eq.${c.id}`).limit(2)),
-    rows(admin.from('social_content_calendar_items').select('id,updated_at').or([
+    rows(admin.from('social_content_calendar_items').select('*').or([
       `social_content_id.eq.${id}`, `metadata->>social_content_id.eq.${id}`, `metadata->platform_draft_handoff->>social_content_id.eq.${id}`,
       ...workRefs.map(key => `${key}.eq.${wid}`),
       ...(origin ? workRefs.map(key => `and(channel.eq.linkedin,${key}.eq.${origin})`) : []),
-    ].join(',')).limit(2)),
+    ].join(',')).limit(3)),
     rows(admin.from('social_content_publishes').select('id').eq('content_id', id).limit(1)),
     rows(admin.from('social_content_platform_submission_receipts').select('id').or(`social_content_id.eq.${id},calendar_item_id.eq.${c.id}`).limit(1)),
     rows(admin.from('social_calendar_review_results').select('calendar_item_id,social_content_id,content_updated_at,position,version,binding,review')
       .eq('calendar_item_id', c.id).eq('social_content_id', id).eq('content_updated_at', c.social_content_queue?.updated_at).order('position').limit(6)),
   ])
   const q = queues[0], work = works[0], topic = topics[0] ?? null
-  if ((tid && topics.length !== 1) || queues.length !== 1 || works.length !== 1 || links.length !== 1 || links[0].id !== c.id
-    || links[0].updated_at !== c.updated_at || q.updated_at !== c.social_content_queue?.updated_at || history.length || submissions.length) {
+  const own = links.filter(row => row.id === c.id), peer = links.find(row => row.id !== c.id)
+  if ((tid && topics.length !== 1) || queues.length !== 1 || works.length !== 1 || links.length > 2 || own.length !== 1
+    || own[0].updated_at !== c.updated_at || q.updated_at !== c.social_content_queue?.updated_at || history.length || submissions.length
+    || (peer && (!topic || q.rag_context?.source !== LEGACY_SOURCE))) {
     return blocked(HISTORY, missing, ANALYTICS_REQUIRED)
   }
   const review = assessSavedCalendarReview(c, q, reviews, now)
@@ -280,13 +379,16 @@ async function inspect(admin: SupabaseClient, c: Slot, now: Date) {
   if (topic && !await verifiedTopicSources(admin, q, topic, now)) {
     return blocked('Verify each original topic receipt, approved summary hash, public-use clearance and current owner approval.')
   }
+  const held = peer ? await heldHistory(admin, peer, c, q, topic, binding, now) : undefined
+  if (held === null) return blocked(HISTORY)
+  if (held) inputs.held_history_sha256 = fingerprint(held)
   const [images, reused] = await Promise.all([
     rows(admin.from('social_content_queue').select('id').eq('image_url', q.image_url).neq('id', id).limit(1)),
     rows(admin.from('social_calendar_review_results').select('social_content_id').neq('social_content_id', id)
       .contains('binding', { media_sha256s: binding.media_sha256s }).limit(1)),
   ])
   if (images.length || reused.length) return blocked(HISTORY)
-  const reason = await analyticsBlocker(admin, c, q, work, r, binding, topic, now)
+  const reason = await analyticsBlocker(admin, c, q, work, r, binding, topic, now, held)
   if (reason) return blocked(reason)
   return { state: 'ready' as const, lineage: fingerprint(inputs), href, content_version: binding.creative_sha256 as string,
     work_item_id: wid, social_content_id: id, content_updated_at: q.updated_at as string,
