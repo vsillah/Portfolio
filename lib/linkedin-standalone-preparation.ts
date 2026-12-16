@@ -232,6 +232,9 @@ async function inspect(admin: SupabaseClient, c: Slot, now: Date) {
   if (!uuid(id) || !uuid(wid) || isEvidenceRepairCanaryId(id, 'queue')) return blocked(HANDOFF, missing, ANALYTICS_REQUIRED)
   const tid = m.source_work_item_id
   if ((tid != null && !uuid(tid)) || !current(c.social_content_queue?.updated_at ?? '', now)) return blocked(HANDOFF, missing, ANALYTICS_REQUIRED)
+  // Mirror workCalendarLinks. Independent drafts can share a Human QA deadline.
+  const workRefs = ['agent_work_item_id', 'metadata->>source_work_item_id', 'metadata->>work_item_id',
+    'metadata->platform_draft_handoff->>work_item_id']
   const [topics, queues, works, links, history, submissions, reviews] = await Promise.all([
     tid ? rows(admin.from('agent_work_items').select('*').eq('id', tid).limit(2)) : [],
     rows(admin.from('social_content_queue').select('*').or([`id.eq.${id}`, `rag_context->>calendar_item_id.eq.${c.id}`,
@@ -240,8 +243,8 @@ async function inspect(admin: SupabaseClient, c: Slot, now: Date) {
       .or(`id.eq.${wid},source_id.eq.${c.id},metadata->>social_content_id.eq.${id},metadata->>calendar_item_id.eq.${c.id}`).limit(2)),
     rows(admin.from('social_content_calendar_items').select('id,updated_at').or([
       `social_content_id.eq.${id}`, `metadata->>social_content_id.eq.${id}`, `metadata->platform_draft_handoff->>social_content_id.eq.${id}`,
-      ...(tid ? [`and(channel.eq.linkedin,metadata->>source_work_item_id.eq.${tid})`] : []),
-      `metadata->platform_draft_handoff->>work_item_id.eq.${wid}`, `and(channel.eq.linkedin,scheduled_for.eq.${c.scheduled_for})`,
+      ...workRefs.map(key => `${key}.eq.${wid}`),
+      ...(tid ? workRefs.map(key => `and(channel.eq.linkedin,${key}.eq.${tid})`) : []),
     ].join(',')).limit(2)),
     rows(admin.from('social_content_publishes').select('id').eq('content_id', id).limit(1)),
     rows(admin.from('social_content_platform_submission_receipts').select('id').or(`social_content_id.eq.${id},calendar_item_id.eq.${c.id}`).limit(1)),

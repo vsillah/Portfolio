@@ -77,7 +77,39 @@ function snapshot() {
 
 let receipt: Row, c: Row, q: Row, work: Row, topic: Row, r: Row, a: Row, artifact: Row, reviews: Row[]
 let writes: Row[], extra: Record<string, Row[]>, race: boolean, fail: string
+let peer: Row | undefined
 const join = () => ({ ...c, social_content_queue: q })
+
+// Keep this draft in the same scan, with its own preparation window still ahead.
+function otherDraft(scheduled_for = slot): Row {
+  const contentId = randomUUID(), sourceId = randomUUID()
+  return {
+    id: randomUUID(), social_content_id: contentId, agent_work_item_id: sourceId, updated_at: version,
+    channel: 'linkedin', campaign_id: null, authorization_status: 'authorized', due_status: 'planned', scheduled_for,
+    metadata: {
+      preparation_lead_days: 4, source_work_item_id: sourceId, research_packet_ids: [randomUUID()],
+      visual_asset_binding: { asset_sha256s: [sha256('other image')] },
+      platform_draft_handoff: { work_item_id: randomUUID(), social_content_id: contentId },
+    },
+    social_content_queue: {
+      id: contentId, status: 'draft', platform: 'linkedin', content_format: 'single_image', updated_at: version,
+      image_url: 'https://example.test/other.png', rag_context: { source_work_item_id: sourceId },
+    },
+  }
+}
+
+// Evaluate the Supabase client's actual OR expression, including JSON paths
+// and a single level of AND groups. Values here are UUIDs, timestamps or labels.
+function matchesOwnership(row: Row, filter: string) {
+  const equals = (term: string) => {
+    const [path, value] = term.split('.eq.')
+    const field = path.split(/->>?/).reduce<Row[string]>((item, key) => item?.[key], row)
+    return value != null && field === value
+  }
+  const terms = filter.slice(1, -1).match(/and\([^)]+\)|[^,]+/g) ?? []
+  return terms.some(term => term.startsWith('and(') ? term.slice(4, -1).split(',').every(equals) : equals(term))
+}
+
 function seed() {
   const data = snapshot()
   receipt = buildApprovedSourceProjection({ sourceGroup: 'app_prototypes', sourceKind: 'app_prototype', sourceId: 'test-source',
@@ -141,12 +173,19 @@ async function db(input: RequestInfo | URL, init?: RequestInit) {
     c.updated_at = now.toISOString()
     return response([{ id: c.id }])
   }
-  if (table === 'social_content_calendar_items' && !params.has('or')) return response([join()])
+  const or = params.get('or')
+  if (table === 'social_content_calendar_items' && !or) return response(peer ? [join(), peer] : [join()])
+  const calendars = peer ? [c, peer] : [c]
+  const queues = peer ? [q, peer.social_content_queue] : [q]
   const tables: Record<string, Row[]> = {
-    social_content_calendar_items: [c], social_content_queue: params.has('image_url') ? [] : [q],
+    social_content_calendar_items: or ? calendars.filter(row => matchesOwnership(row, or)) : [],
+    social_content_queue: or ? queues.filter(row => matchesOwnership(row, or))
+      : queues.filter(row => params.get('image_url') === 'eq.' + row.image_url && params.get('id') !== 'neq.' + row.id),
     agent_work_items: params.has('source_type') ? [work] : [topic], social_content_research_packets: [r],
     social_content_publishes: [], social_content_platform_submission_receipts: [],
-    social_calendar_review_results: params.has('binding') ? [] : reviews,
+    social_calendar_review_results: params.has('binding') ? calendars.filter(row =>
+      params.get('social_content_id') !== 'neq.' + row.social_content_id
+      && params.get('binding') === 'cs.' + JSON.stringify({ media_sha256s: row.metadata.visual_asset_binding.asset_sha256s })) : reviews,
     agent_approvals: [a], agent_run_artifacts: [artifact], social_topic_source_receipts: [receipt],
   }
   return response([...tables[table], ...(extra[table] ?? [])])
@@ -162,7 +201,7 @@ async function projection() {
   const res = await list(new NextRequest('http://localhost/api/admin/social-content/calendar'))
   const body = await res.json()
   expect(res.status).toBe(200)
-  return projectReleaseAutomation(body.items[0], now)
+  return projectReleaseAutomation(body.items.find((item: Row) => item.id === calendarId), now)
 }
 beforeEach(() => {
   vi.useFakeTimers()
@@ -173,6 +212,7 @@ beforeEach(() => {
   const admin = createClient('https://db.example.test', 'test', { global: { fetch: db }, auth: { persistSession: false } })
   mocks.from.mockImplementation((table: string) => admin.from(table))
   writes = []; extra = {}; race = false; fail = ''
+  peer = undefined
   seed()
 })
 afterEach(() => {
@@ -192,6 +232,62 @@ afterEach(() => {
 })
 
 describe('standalone LinkedIn preparation', () => {
+  it('prepares only the due draft when independent image drafts share a Human QA deadline', async () => {
+    peer = otherDraft()
+    const untouched = structuredClone(peer)
+    expect(await sweep()).toMatchObject({ scanned_count: 2, preparation_count: 1, preparation_blocked_count: 0,
+      side_effects: { slack_notification_requested: false, publish: false, upload: false, external_schedule: false },
+      prepared: [{ calendar_item_id: calendarId, social_content_id: id, content_version: reviews[0].binding.creative_sha256 }] })
+    expect((await projection()).state).toBe('ready for human review')
+    expect(await sweep()).toMatchObject({ preparation_count: 0, preparation_blocked_count: 0 })
+    expect(writes).toHaveLength(1)
+    expect(writes[0].filters).toMatchObject({ id: 'eq.' + calendarId, scheduled_for: 'eq.' + slot })
+    expect(peer).toEqual(untouched)
+  })
+
+  it('allows another channel to use the same topic with a separate queue and handoff', async () => {
+    peer = otherDraft()
+    peer.channel = 'instagram'
+    peer.social_content_queue.platform = 'instagram'
+    peer.agent_work_item_id = topicId
+    peer.metadata.source_work_item_id = topicId
+    peer.social_content_queue.rag_context.source_work_item_id = topicId
+    expect(await sweep()).toMatchObject({ preparation_count: 1, preparation_blocked_count: 0 })
+  })
+
+  describe.each([slot, '2026-12-21T12:00:00Z'])('peer deadline %s', deadline => {
+    it.each([
+      ['canonical queue', (row: Row) => { row.social_content_id = id }],
+      ['queue alias', (row: Row) => { row.metadata.social_content_id = id }],
+      ['handoff queue', (row: Row) => { row.metadata.platform_draft_handoff.social_content_id = id }],
+      ['handoff work', (row: Row) => { row.metadata.platform_draft_handoff.work_item_id = workId }],
+      ['handoff FK', (row: Row) => { row.agent_work_item_id = workId }],
+      ['handoff alias', (row: Row) => { row.metadata.work_item_id = workId }],
+      ['handoff as source', (row: Row) => { row.metadata.source_work_item_id = workId }],
+      ['topic work', (row: Row) => { row.metadata.source_work_item_id = topicId }],
+      ['topic FK', (row: Row) => { row.agent_work_item_id = topicId }],
+      ['topic alias', (row: Row) => { row.metadata.work_item_id = topicId }],
+      ['topic as handoff', (row: Row) => { row.metadata.platform_draft_handoff.work_item_id = topicId }],
+      ['second queue for calendar', (row: Row) => { row.social_content_queue.rag_context.calendar_item_id = calendarId }],
+      ['second queue for topic', (row: Row) => { row.social_content_queue.rag_context.source_work_item_id = topicId }],
+      ['image URL', (row: Row) => { row.social_content_queue.image_url = q.image_url }],
+      ['reviewed media hash', (row: Row) => { row.metadata.visual_asset_binding.asset_sha256s = reviews[0].binding.media_sha256s }],
+    ] as const)('blocks a shared %s', async (_, conflict) => {
+      peer = otherDraft(deadline)
+      conflict(peer)
+      expect(await sweep()).toMatchObject({ preparation_count: 0, preparation_blocked_count: 1,
+        preparation_blocked: [{ blocker: expect.stringContaining('duplicate ownership') }] })
+      expect(c.metadata.publish_preparation.status).toBe('blocked')
+    })
+  })
+
+  it('still requires current five-review evidence when the deadline is shared', async () => {
+    peer = otherDraft()
+    reviews.pop()
+    expect(await sweep()).toMatchObject({ preparation_count: 0, preparation_blocked_count: 1,
+      preparation_blocked: [{ blocker: expect.stringContaining('five independent calendar reviews') }] })
+  })
+
   it('prepares the exact saved version only once and verifies it again for the calendar', async () => {
     const first = await sweep()
     expect(first.preparation_blocked).toEqual([])
@@ -266,6 +362,7 @@ describe('holds and recovery', () => {
     ['topic drift', () => { topic.updated_at = observed }],
     ['research link drift', () => { topic.metadata.insight.approved_research_patterns[0].source_url += 'other' }],
     ['wrong handoff', () => { work.source_id = randomUUID() }],
+    ['handoff deadline drift', () => { work.metadata.scheduled_for = '2026-12-20T12:01:00Z' }],
     ['no origin', () => { delete c.metadata.source_work_item_id }],
     ['revoked original source', () => { receipt.approval_status = 'rejected' }],
     ['private source', () => { receipt.raw_content_included = true }],
