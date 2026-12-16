@@ -87,54 +87,82 @@ export function localSocialProjection(home: string, root: string, approver: stri
   return { rows, excluded }
 }
 
-export function checkProjectionTarget(connectionString: string, projectRef: string) {
-  const url = new URL(connectionString)
-  if (!/^[a-z0-9]{20}$/.test(projectRef) || !['postgres:', 'postgresql:'].includes(url.protocol)
-    || url.hostname !== 'db.' + projectRef + '.supabase.co' || (url.port && url.port !== '5432')
-    || url.pathname !== '/postgres' || url.search || url.hash || !url.username || !url.password) {
-    throw Error('Wrong owner target')
-  }
+// Never pass the URI through a second parser in pg. Match the raw
+// authority and path before decoding the password, with no normalization.
+export function ownerTarget(input: string, host: string, tenant?: string) {
+  const match = /^postgres(?:ql)?:\/\/([a-zA-Z0-9_.-]+):((?:[\w.!~*$&'()+,=-]|%[a-fA-F0-9]{2})+)@([^\s]+)$/.exec(input)
+  if (!match || (tenant && match[1] !== tenant)
+    || (match[3] !== host + ':5432/postgres' && (tenant || match[3] !== host + '/postgres'))) throw Error('Wrong owner target')
+  const password = decodeURIComponent(match[2])
+  if (/[\x00-\x1f\x7f]/.test(password)) throw Error('Invalid owner password encoding')
+  return { host, port: 5432, database: 'postgres', user: match[1], password }
 }
 
-type Database = { query: (sql: string, values?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }> }
+export function checkProjectionTarget(connectionString: string, projectRef: string) {
+  if (!/^[a-z0-9]{20}$/.test(projectRef)) throw Error('Wrong owner target')
+  return ownerTarget(connectionString, 'db.' + projectRef + '.supabase.co')
+}
+
+export class ProjectionCommitUnknown extends Error {}
+export type Database = { query: (sql: string, values?: unknown[]) => Promise<{ rows: Record<string, unknown>[]; command?: string }> }
 
 // Hold the lock across local verification so a delayed writer cannot replay
 // an older export. A rejected/changed input drops out of the current pin set.
 export async function syncSocialProjection(db: Database, home: string, root: string, approver: string,
-  now = () => new Date(), expectedSnapshot?: string) {
-  await db.query('begin')
+  now = () => new Date(), expectedSnapshot?: string,
+  staging?: { count: number; verify: () => Promise<(recheckSchema?: boolean) => Promise<void>> }) {
+  let committing = false
   try {
+    await db.query('begin')
+    const check = await staging?.verify()
+    const query = async (sql: string, values?: unknown[]) => {
+      await check?.()
+      return db.query(sql, values)
+    }
     // Same transaction lock as the staging copy writer. The service role
     // needs no UPDATE grant on the protected owner projection.
-    await db.query("select pg_advisory_xact_lock(hashtextextended('portfolio-public-social/v1',0))")
-    await db.query('lock table public.social_open_brain_projection in exclusive mode')
+    await query("select pg_advisory_xact_lock(hashtextextended('portfolio-public-social/v1',0))")
+    await query('lock table public.social_open_brain_projection in exclusive mode')
+    await check?.(true)
     const at = now()
     const { rows, excluded } = localSocialProjection(home, root, approver, at)
     if (expectedSnapshot && fingerprint({ rows, excluded }) !== expectedSnapshot) throw Error('Recheck changed snapshot')
+    // The session exception only authorizes a complete positive projection.
+    // Intentional invalidations remain exclusive to the direct owner path.
+    if (staging && (!expectedSnapshot || !rows.length || rows.length !== staging.count || excluded)) throw Error('Incomplete approval set')
     const pins: Record<string, string> = {}
     let conflicts = 0
     for (const row of rows) {
       const keys = Object.keys(row).join(',')
-      await db.query(`insert into public.social_topic_source_receipts (${keys})
+      await query(`insert into public.social_topic_source_receipts (${keys})
         select ${keys} from jsonb_populate_record(null::public.social_topic_source_receipts, $1::jsonb)
         on conflict (receipt_id) do nothing`, [JSON.stringify(row)])
-      const stored = await db.query(`select to_jsonb(r) - 'created_at' - 'updated_at' =
+      const stored = await query(`select to_jsonb(r) - 'created_at' - 'updated_at' =
         (to_jsonb(jsonb_populate_record(null::public.social_topic_source_receipts, $1::jsonb)) - 'created_at' - 'updated_at') as valid
         from public.social_topic_source_receipts r where receipt_id = $2 for share`, [JSON.stringify(row), row.receipt_id])
       if (stored.rows[0]?.valid === true) pins[row.receipt_id] = fingerprint(row)
       else conflicts++
     }
-    const result = await db.query(`insert into public.social_open_brain_projection as head (scope, checked_at, pins)
+    if (staging && (conflicts || Object.keys(pins).length !== rows.length)) throw Error('Incomplete receipt set')
+    const result = await query(`insert into public.social_open_brain_projection as head (scope, checked_at, pins)
       values ($1,$2,$3::jsonb) on conflict (scope) do update set checked_at = excluded.checked_at, pins = excluded.pins
       where head.checked_at < excluded.checked_at and
         (head.pins <> excluded.pins or head.checked_at <= excluded.checked_at - interval '1 hour') returning scope`,
     [SOCIAL_SCOPE, at.toISOString(), JSON.stringify(pins)])
-    const current = await db.query('select pins, checked_at from public.social_open_brain_projection where scope=$1', [SOCIAL_SCOPE])
-    if (fingerprint(current.rows[0]?.pins) !== fingerprint(pins)
-      || new Date(String(current.rows[0].checked_at)).getTime() > at.getTime()) throw Error('Projection clock conflict')
-    await db.query('commit')
+    const current = await query('select pins, checked_at from public.social_open_brain_projection where scope=$1', [SOCIAL_SCOPE])
+    const checkedAt = current.rows[0]?.checked_at
+    const checked = checkedAt instanceof Date ? checkedAt.getTime() : Date.parse(String(checkedAt))
+    if (current.rows.length !== 1 || fingerprint(current.rows[0].pins) !== fingerprint(pins)
+      || !Number.isFinite(checked) || checked > at.getTime()) throw Error('Projection clock conflict')
+    if (staging && fingerprint(localSocialProjection(home, root, approver, now())) !== expectedSnapshot)
+      throw Error('Approvals changed during sync')
+    await check?.(true)
+    committing = true
+    const ack = await db.query('commit')
+    if (ack.command !== 'COMMIT') throw new ProjectionCommitUnknown()
     return { pinned: Object.keys(pins).length, excluded, conflicts, changed: Boolean(result.rows.length) }
   } catch (error) {
+    if (committing) throw new ProjectionCommitUnknown()
     await db.query('rollback')
     throw error
   }

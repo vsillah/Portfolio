@@ -33,6 +33,19 @@ Sync rereads local evidence under a database lock. It inserts only new public su
 
 The hosted reader cannot see offline revocations until sync. After a local withdrawal, stop intake and refresh the protected head immediately. It expires after 36 hours without verification. Source evidence expires seven days after observation, regardless of rescans. These bounds follow the existing coverage freshness bands. The approved social summary, public label, product, actor, times and hashes travel to Portfolio. Raw memory bodies, paths and event text stay local.
 
+### Local staging owner sync over IPv4
+
+**Held while staging SSL enforcement is off.** Direct `sync` remains the default and never falls back. The separate `sync-staging-session` mode is for a separately authorized positive sync on a trusted local host only. It requires the exact approved snapshot and its positive eligible count (1–60). No live connection, settings change or sync is authorized by this procedure.
+
+```sh
+node_modules/.bin/tsx scripts/social-open-brain.ts sync-staging-session xxissfhcdjivuhxwjyhv SNAPSHOT_SHA256 ELIGIBLE_COUNT
+```
+
+- Require `NEXT_PUBLIC_APP_ENV=staging` and `NEXT_PUBLIC_SUPABASE_URL=https://xxissfhcdjivuhxwjyhv.supabase.co`. The protected owner URL must use login `postgres.xxissfhcdjivuhxwjyhv` and exactly `aws-0-us-west-2.pooler.supabase.com:5432/postgres`. Percent-encode reserved password characters. URL options, PG overrides, proxies, CI, Vercel and production runtimes are blocked.
+- An independent administrator must already have pinned the staging identity in `/etc/portfolio-open-brain-xxissfhcdjivuhxwjyhv.sha256`, a root-owned regular file without links or group/other write access. Use the lowercase SHA-256 of canonical JSON with sorted keys, no spaces and string values for `cluster` (decimal PostgreSQL system identifier), `db`, `login`, `project`, `role`. The database and both roles are `postgres`. Obtain these facts from separately authenticated staging evidence. Never enroll or replace the pin from this session.
+- The existing protected management token (`SUPABASE_ACCESS_TOKEN`) is used only for an authenticated HTTPS GET to the fixed project's SSL enforcement endpoint. A fresh, applied, enabled result is required before connecting. The pooler terminates client TLS. The command checks its certificate and DNS identity and separately requires backend TLS on the current PID. Both legs require TLS 1.2 or newer. Missing access to `pg_control_system()`, schema or privilege drift, or a session reset blocks the write. Keep grants unchanged.
+- Both locks, the approved snapshot, zero exclusions, exact count and every stored receipt must agree before commit. Failure rolls back the staging transaction. Use only the separately authorized direct path for deliberate invalidations. Exit 2 means commit outcome unknown. Freeze further attempts and have the owner independently reconcile the exact head, timestamp and receipts before seeking new authority. Never automatically retry.
+
 ## From topic to saved draft
 
 - Check `/api/cron/social-topic-backlog?dry_run=1` through the existing authorized read-only path. Require current Open Brain coverage and all recurring products. Check the existing source coverage report for exact receipt IDs. An empty group must be blocked. A successful scan alone grants no review rights.
