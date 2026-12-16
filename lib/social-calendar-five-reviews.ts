@@ -30,6 +30,7 @@ function canonical(value: unknown): unknown {
 export const fingerprint = (value: unknown) => sha256(JSON.stringify(canonical(value)))
 
 export const productionReference = z.strictObject({
+  coordination_id: z.uuid().optional(),
   receipt_id: z.string().regex(/^coverage:[a-f0-9]{32}$/),
   seed_updated_at: timestamp, seed_sha256: digest,
   run_ids: z.array(z.uuid()).length(REVIEW_SEQUENCE.length), chain_sha256: digest,

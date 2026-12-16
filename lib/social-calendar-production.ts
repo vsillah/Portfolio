@@ -2,7 +2,7 @@ import { createPublicKey, verify } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { z } from 'zod'
 import {
-  assertCalendarDraftIdentity, calendarCreative, digest, fingerprint, object, productionReference,
+  assertCalendarDraftIdentity, calendarCreative, calendarQueueIds, digest, fingerprint, object, productionReference,
   REVIEW_SEQUENCE, reviewTime, timestamp, type ReviewRow,
 } from './social-calendar-five-reviews'
 import { BRAIN_REQUIRED, brainCitation, currentBrainReceipts, publicText } from './social-open-brain'
@@ -31,7 +31,7 @@ export function stageOutput(index: number, result: unknown, source: Scope['sourc
 }
 
 export const workerRuntime = z.enum(['n8n','hermes','opencode','codex'])
-const reference = productionReference.extend({ run_ids: z.array(z.uuid()).max(5) })
+export const reference = productionReference.extend({ run_ids: z.array(z.uuid()).max(5) })
 export type ProductionReference = z.infer<typeof reference>
 export type Scope = Awaited<ReturnType<typeof productionScope>>
 export function draftPin(calendar: ReviewRow, queue: ReviewRow) {
@@ -133,7 +133,31 @@ export async function productionScope(admin: SupabaseClient, calendar: ReviewRow
     authorization_sha256: fingerprint([handoff, metadata.authorized_by, metadata.authorized_at, metadata.open_brain_receipt_id]),
     social_content_id: queue.id, source_sha256: fingerprint(source),
     external_execution: false }
-  return { base, agents, source, calendar, queue }
+  return { base, agents, source, calendar, queue, work, origin: origin ?? null }
+}
+
+export async function loadProductionScope(admin: SupabaseClient, calendarId: string, receiptId: string) {
+  z.uuid().parse(calendarId)
+  const slot = await admin.from('social_content_calendar_items').select('*').eq('id', calendarId).single()
+  if (slot.error || slot.data?.id !== calendarId) throw Error()
+  const ids = calendarQueueIds(slot.data)
+  const id = z.uuid().parse(ids[0])
+  if (ids.length !== 1) throw Error()
+  const [draft, links, history, submissions] = await Promise.all([
+    admin.from('social_content_queue').select('*').eq('id', id).single(),
+    admin.from('social_content_calendar_items').select('id').or(
+      ['social_content_id', 'metadata->>social_content_id', 'metadata->platform_draft_handoff->>social_content_id']
+        .map(key => key + '.eq.' + id).join(',')).limit(2),
+    admin.from('social_content_publishes').select('id').eq('content_id', id).limit(1),
+    admin.from('social_content_platform_submission_receipts').select('id')
+      .or('social_content_id.eq.' + id + ',calendar_item_id.eq.' + calendarId).limit(1),
+  ])
+  const q = draft.data
+  if (draft.error || q?.id !== id || q.status !== 'draft' || q.scheduled_for
+    || object(q.rag_context).mobile_decision_review != null
+    || links.error || links.data?.length !== 1 || links.data[0].id !== calendarId
+    || history.error || history.data?.length !== 0 || submissions.error || submissions.data?.length !== 0) throw Error()
+  return productionScope(admin, slot.data, q, receiptId, new Date())
 }
 
 export function productionKeys() {
@@ -161,16 +185,26 @@ export function stageInput(scope: Scope, ref: ProductionReference, results: Sign
   const i = results.length
   const { base, calendar, queue, agents } = scope
   return { ...base, stage: STAGES[i], runtime: agents[i].runtime, agent_key: REVIEW_SEQUENCE[i], agent_registry_id: agents[i].id,
+    ...(ref.coordination_id && { coordination_id: ref.coordination_id }),
     seed_updated_at: ref.seed_updated_at, seed_sha256: ref.seed_sha256,
     predecessor_sha256: i ? fingerprint(results[i - 1]) : null,
     saved_sha256: i >= 3 ? draftPin(calendar, queue) : null }
 }
 
 export const operationKey = (input: ReturnType<typeof stageInput>) => PRODUCTION + ':' + fingerprint(input)
+export function generatedProvenance(scope: Scope, ref: ProductionReference, generated: SignedResult) {
+  return { coordination_id: ref.coordination_id, run_id: generated.run_id, result_sha256: fingerprint(generated),
+    seed_sha256: ref.seed_sha256, receipt_id: ref.receipt_id, source_sha256: scope.base.source_sha256,
+    external_execution: false }
+}
+
 export function checkDraftTransition(scope: Scope, ref: ProductionReference, results: SignedResult[]) {
   const { calendar, queue } = scope
   if (results.length < 3) {
     if (ref.seed_updated_at !== queue.updated_at || ref.seed_sha256 !== draftPin(calendar, queue)) throw Error(WORK)
+  } else if (ref.coordination_id && fingerprint(object(queue.rag_context).generated_copy_provenance ?? null)
+    !== fingerprint(generatedProvenance(scope, ref, results[2]))) {
+    throw Error(WORK)
   } else if (queue.post_text !== object(results[2].output).post_text
     || reviewTime(timestamp.parse(queue.updated_at)) <= reviewTime(results[2].completed_at)) {
     throw Error('Save the exact Nefertiti output on the original Social Content draft before Amina checks it.')
@@ -247,10 +281,57 @@ export async function verifyCalendarProduction(admin: SupabaseClient, calendar: 
     const scope = await productionScope(admin, calendar, queue, ref.receipt_id, now)
     const first = reviewTime(timestamp.parse(reviews[0].completed_at))
     const results = await readProduction(admin, scope, ref, new Date(Math.floor((first - 1) / 1000)))
+    if (ref.coordination_id) {
+      await assertCoordinationTurn(admin, scope, ref, first, results)
+      if (reviews.some(r => String(r.run_id).toLowerCase() === ref.coordination_id)) return PRODUCTION_REQUIRED
+    }
     if (results.some(result => reviews.some(r => String(r.run_id).toLowerCase() === result.run_id.toLowerCase()
       || r.result_sha256 === fingerprint(result)))) return PRODUCTION_REQUIRED
     return null
   } catch (error) {
     return error instanceof Error && [BRAIN_REQUIRED, WORK, REGISTRY].includes(error.message) ? error.message : PRODUCTION_REQUIRED
   }
+}
+
+// This is the operator's one-shot authorization record. Its outcome is never
+// counted as a role's signed output, a review or a new approval.
+export const COORDINATION = 'social-calendar-coordination/staging-v1'
+export const coordinationKey = (id: unknown) => COORDINATION + ':' + id
+export function stagingTarget(calendarId: unknown, receiptId: string) {
+  return process.env.SOCIAL_CALENDAR_COORDINATION === 'staging'
+    && process.env.NEXT_PUBLIC_APP_ENV === 'staging'
+    && process.env.NEXT_PUBLIC_SUPABASE_URL === 'https://xxissfhcdjivuhxwjyhv.supabase.co'
+    && !process.env.VERCEL_ENV && !process.env.VERCEL && !process.env.VERCEL_URL && !process.env.VERCEL_TARGET_ENV
+    && process.env.SOCIAL_CALENDAR_TARGET_ID === calendarId && z.uuid().safeParse(calendarId).success
+    && process.env.SOCIAL_CALENDAR_RECEIPT_ID === receiptId && /^coverage:[a-f0-9]{32}$/.test(receiptId)
+}
+
+export function coordinationState(scope: Scope, ref: ProductionReference) {
+  return { production: ref, external_execution: false, draft_sha256: draftPin(scope.calendar, scope.queue),
+    content_updated_at: scope.queue.updated_at }
+}
+
+export async function assertCoordinationTurn(admin: SupabaseClient, scope: Scope, ref: ProductionReference, beforeReview?: number, signed?: SignedResult[]) {
+  if (!ref.coordination_id) {
+    if (object(scope.queue.rag_context).generated_copy_provenance != null
+        || process.env.SOCIAL_CALENDAR_COORDINATION === 'staging') throw Error(WORK)
+    return
+  }
+  const finished = beforeReview != null
+  if (!finished && !stagingTarget(scope.calendar.id, ref.receipt_id)) throw Error(WORK)
+  const { data: run, error } = await admin.from('agent_runs').select('*').eq('id', ref.coordination_id).single()
+  if (error || run?.id !== ref.coordination_id || run.kind !== COORDINATION || run.runtime !== 'manual'
+    || run.idempotency_key !== coordinationKey(scope.calendar.id) || run.subject_type !== 'agent_work_item'
+    || run.subject_id !== scope.base.work_id || run.triggered_by_user_id !== object(scope.calendar.metadata).authorized_by
+    || run.trigger_source !== 'social_calendar_authorization' || run.agent_key != null || run.error_message
+    || run.metadata?.external_execution !== false || run.metadata?.calendar_item_id !== scope.calendar.id
+    || run.metadata?.social_content_id !== scope.queue.id || run.metadata?.base_sha256 !== fingerprint(scope.base)
+    || run.status !== (finished ? 'completed' : 'running')
+    || run.current_step !== (finished ? 'completed' : STAGES[ref.run_ids.length])
+    || [run, object(run.metadata), object(run.outcome)].some(unsafe)
+    || fingerprint(run.outcome) !== fingerprint(coordinationState(scope, ref))
+    || (finished && (!signed || signed.length !== REVIEW_SEQUENCE.length
+      || !(reviewTime(timestamp.parse(run.started_at)) <= reviewTime(signed[0].started_at)
+        && reviewTime(signed[signed.length - 1].completed_at) <= reviewTime(timestamp.parse(run.completed_at))
+        && reviewTime(run.completed_at) < beforeReview)))) throw Error(WORK)
 }

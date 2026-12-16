@@ -1,3 +1,4 @@
+import { readRoleSigner } from './social-calendar-signer'
 import { closeSync, openSync, readFileSync, writeFileSync } from 'node:fs'
 
 async function run() {
@@ -6,7 +7,7 @@ async function run() {
   if (mode !== 'advance' || !key || !model || !output || extra.length) throw Error()
   const { advanceProduction } = await import('./social-calendar-production-worker')
   const previous = prior === '-' ? null : JSON.parse(readFileSync(prior, 'utf8'))
-  const signer = readFileSync(key, 'utf8')
+  const signer = readRoleSigner(key)
   // Reserve a private destination before any chargeable operation. An empty
   // file is an incomplete attempt and must never be used as a predecessor.
   const fd = openSync(output, 'wx', 0o600)

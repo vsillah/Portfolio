@@ -1,5 +1,6 @@
 // @vitest-environment node
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { PGlite } from '@electric-sql/pglite'
+import { readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createOpenBrainProposal, recordOpenBrainSource, reviewOpenBrainProposal } from './open-brain'
@@ -12,19 +13,22 @@ import { buildCalendarCreativeBinding, fingerprint, REVIEW_SEQUENCE, REVIEW_VERS
 import { brainCitation, brainProjection, SOCIAL_SCOPE } from './social-open-brain'
 import { assessSavedCalendarReview, calendarReviewBlocker, campaignCalendarReviews, workReviewAllowed } from './social-calendar-review-gate'
 import { advanceProduction } from '../scripts/social-calendar-production-worker'
-import type { ProductionReference } from './social-calendar-production'
+import { POST as authorize } from '@/app/api/admin/social-content/calendar/[id]/authorize/route'
+import { coordinateAuthorizedDraft } from './social-calendar-coordination'
+import { COORDINATION, type ProductionReference } from './social-calendar-production'
 import { prepareManualCopyUpdate, socialCopyVersion } from './social-copy-revision'
 import { supabaseAdmin } from './supabase'
 import { GET as topics, PATCH as selectTopic } from '@/app/api/admin/social-content/topic-backlog/route'
 import { GET as scan } from '@/app/api/cron/social-topic-backlog/route'
 
-const mocks = vi.hoisted(() => ({ from: vi.fn(), model: vi.fn(), create: vi.fn(), list: vi.fn(), get: vi.fn(), update: vi.fn() }))
-vi.mock('@/lib/supabase', () => ({ supabaseAdmin: { from: mocks.from } }))
-vi.mock('@/lib/llm-dispatch', () => ({ generateJsonCompletion: mocks.model }))
+const mocks = vi.hoisted(() => ({ auth: vi.fn(), dispatch: vi.fn(), rpc: vi.fn(), from: vi.fn(), model: vi.fn(), create: vi.fn(), list: vi.fn(), get: vi.fn(), update: vi.fn() }))
+vi.mock('@/lib/supabase', () => ({ supabaseAdmin: { from: mocks.from, rpc: mocks.rpc } }))
+vi.mock('../scripts/social-calendar-role-model', () => ({ completeRole: mocks.model }))
+vi.mock('./social-calendar-role-transport', () => ({ dispatchCalendarRole: mocks.dispatch }))
 vi.mock('@/lib/agent-work-items', () => ({
   createAgentWorkItem: mocks.create, listAgentWorkItems: mocks.list, getAgentWorkItem: mocks.get, updateAgentWorkItemMetadata: mocks.update,
 }))
-vi.mock('@/lib/auth-server', () => ({ verifyAdmin: async () => ({ user: { id: 'operator' } }), isAuthError: () => false }))
+vi.mock('@/lib/auth-server', () => ({ verifyAdmin: mocks.auth, isAuthError: () => false }))
 
 type Row = Record<string, any>
 let tables: Record<string, Row[]>
@@ -47,18 +51,23 @@ function query(table: string) {
     const records = tables[table] ?? []
     let data = records.filter(row => filters.every(test => test(row)))
     if (created) {
-      const record = { id: randomUUID(), started_at: now(), ...created }
+      const record = { id: randomUUID(), started_at: now(), updated_at: now(), ...created }
       records.push(record)
       data = [record]
     }
     if (patch) for (const r of data) Object.assign(r, structuredClone(patch))
-    return { data: single ? data[0] ?? null : data, error: null }
+    return { data: structuredClone(single ? data[0] ?? null : data), error: null }
   }
   const q = {
     select: () => q, limit: () => q, order: () => q, or: () => q,
+    contains: (k: string, subset: Row) => {
+      filters.push(row => Object.entries(subset).every(([key,value]) => row[k]?.[key] === value))
+      return q
+    },
     in: (k: string, values: string[]) => { filters.push(r => values.includes(r[k])); return q },
     eq: (k: string, value: unknown) => {
-      filters.push(r => k.split('->>').reduce((row, field) => row?.[field], r) === value)
+      filters.push(r => k === 'outcome' ? fingerprint(r.outcome) === fingerprint(JSON.parse(String(value)))
+        : k.split('->>').reduce((row, field) => row?.[field], r) === value)
       return q
     },
     insert: (row: Row) => { created = row; return q },
@@ -71,8 +80,9 @@ function query(table: string) {
 beforeEach(() => {
   vi.resetAllMocks()
   vi.useFakeTimers({ toFake: ['Date'] })
-  vi.setSystemTime(new Date('2026-12-15T12:00:00.000Z'))
+  vi.setSystemTime(new Date(vi.getRealSystemTime() - 120_000))
   mocks.from.mockImplementation(query)
+  mocks.auth.mockResolvedValue({ user: { id: 'operator' } })
   vi.stubEnv('SOCIAL_AGENT_PUBLIC_KEYS', JSON.stringify(Object.fromEntries(REVIEW_SEQUENCE.map((key, i) =>
     [key, keys[i].publicKey.export({ format: 'pem', type: 'spki' })]))))
   const proof = brainProjection({ label: 'Portfolio', scope: SOCIAL_SCOPE, approved: now(), observed: now(),
@@ -111,7 +121,7 @@ afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs() })
 
 function advance(ref: ProductionReference | null, i: number) {
   step()
-  vi.stubEnv('SOCIAL_AGENT_RUNTIME', i % 2 ? 'n8n' : 'codex')
+  vi.stubEnv('SOCIAL_AGENT_RUNTIME', ref?.coordination_id ? (i < 3 ? 'n8n' : 'codex') : (i % 2 ? 'n8n' : 'codex'))
   return advanceProduction(calendar.id, source().receipt_id, ref, REVIEW_SEQUENCE[i],
     String(keys[i].privateKey.export({ type: 'pkcs8', format: 'pem' })), 'synthetic')
 }
@@ -327,4 +337,261 @@ it('carries local public approval through calendar authorization, Agent Ops and 
     tables.social_open_brain_projection[0].pins = {}
     expect(await check()).toMatch(/Open Brain/)
   } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+function stage() {
+  const actor = calendar.metadata.authorized_by
+  for (const key of ['VERCEL', 'VERCEL_ENV', 'VERCEL_TARGET_ENV', 'VERCEL_URL', 'SOCIAL_AGENT_SIGNING_KEY_FILE']) vi.stubEnv(key, undefined)
+  vi.stubEnv('SOCIAL_CALENDAR_COORDINATION', 'staging')
+  vi.stubEnv('SOCIAL_CALENDAR_TEST_MODE', '1')
+  vi.stubEnv('NEXT_PUBLIC_APP_ENV', 'staging')
+  vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://xxissfhcdjivuhxwjyhv.supabase.co')
+  vi.stubEnv('SOCIAL_CALENDAR_TARGET_ID', calendar.id)
+  vi.stubEnv('SOCIAL_CALENDAR_RECEIPT_ID', source().receipt_id)
+  tables.agent_registry.forEach((r,i) => { r.runtime = i < 3 ? 'n8n' : 'codex' })
+  Object.assign(calendar, { updated_at: now(), title: 'Ownership', campaign_phase: 'teach', authorization_status: 'pending',
+    metadata: { open_brain_receipt_id: source().receipt_id } })
+  queue.rag_context.authorized_by = actor
+  queue.post_text = 'Calendar draft seed: Ownership\n\nCampaign phase: teach\n\nThis is an internal draft seed. Shaka/content agents should turn it into reviewed channel copy before any publish approval.'
+  mocks.auth.mockResolvedValue({ user: { id: actor } })
+  mocks.create.mockImplementation(async input => {
+    Object.assign(work, { metadata: input.metadata, source_id: input.source.id, source_type: input.source.type, status: input.status })
+    return work
+  })
+  mocks.dispatch.mockImplementation((role, ref) => advance(ref, REVIEW_SEQUENCE.indexOf(role)))
+  mocks.rpc.mockImplementation(async (name, params) => {
+    expect(name).toBe('staging_calendar_generated_copy')
+    queue = tables.social_content_queue[0]
+    if (!params.p_context) return { data: { id: queue.id, saved: false } }
+    step()
+    Object.assign(queue, { post_text: tables.agent_run_artifacts[2].metadata.output.post_text,
+      rag_context: params.p_context, updated_at: now() })
+    return { data: { id: queue.id, saved: true, updated_at: queue.updated_at } }
+  })
+  const input = { calendarId: calendar.id, workId: work.id, draftId: queue.id, actor, seed: queue.post_text }
+  return {
+    start: async () => (await authorize(new NextRequest('http://localhost/', { method: 'POST' }), { params: { id: calendar.id } })).json(),
+    replay: () => coordinateAuthorizedDraft(input),
+  }
+}
+it('uses the actual new calendar seed through automatic exact copy saving with no prior draft', async () => {
+  const { start } = stage()
+  calendar.social_content_id = null
+  tables.social_content_queue = []
+  const result = await start()
+  expect(result.production.status).toBe('awaiting_independent_reviews')
+  expect(tables.social_content_queue).toHaveLength(1)
+  expect(queue.post_text).toBe(outputs[2].post_text)
+  expect(queue.id).toBe(calendar.social_content_id)
+  expect(work.metadata.social_content_id).toBe(queue.id)
+  expect(await check()).toBeTruthy()
+})
+
+it('automatically saves only the verified generation on calendar authorization, with no replacement approval', async () => {
+  const { start, replay } = stage()
+  const response = await start()
+  const [control, ...runs] = tables.agent_runs
+  expect(response.production).toMatchObject({ status: 'awaiting_independent_reviews', run_id: control.id,
+    content_updated_at: queue.updated_at })
+  expect(control.kind).toBe(COORDINATION)
+  expect(runs.map(r => r.runtime)).toEqual(['n8n','n8n','n8n','codex','codex'])
+  expect(mocks.dispatch.mock.calls.map(c => c[0])).toEqual(REVIEW_SEQUENCE)
+  expect(mocks.rpc).toHaveBeenCalledTimes(2)
+  expect(queue.post_text).toBe(outputs[2].post_text)
+  expect(queue.rag_context.generated_copy_provenance).toMatchObject({ run_id: runs[2].id,
+    coordination_id: control.id, result_sha256: fingerprint(tables.agent_run_artifacts[2].metadata) })
+  expect(queue.status).toBe('draft')
+  expect(tables.agent_approvals).toBeUndefined()
+  expect((await start()).production).toBeUndefined()
+  expect((await replay()).status).toBe('blocked')
+  expect(mocks.model).toHaveBeenCalledTimes(5)
+  expect(await check()).toBeTruthy()
+  review(control.outcome.production)
+  const fifth = tables.social_calendar_review_results.pop()!
+  expect(await check()).toBeTruthy()
+  tables.social_calendar_review_results.push(fifth)
+  expect(await check()).toBeNull()
+  control.status = 'cancelled'
+  expect(await check()).toBeTruthy()
+  control.status = 'completed'
+  queue.rag_context.generated_copy_provenance.run_id = randomUUID()
+  expect(await check()).toBeTruthy()
+})
+it.each([
+  ['wrong project', () => vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL','https://example.invalid')],
+  ['preview', () => vi.stubEnv('VERCEL_ENV','preview')],
+  ['wrong environment', () => vi.stubEnv('NEXT_PUBLIC_APP_ENV','production')],
+  ['wrong receipt', () => { calendar.metadata.open_brain_receipt_id = 'coverage:' + 'a'.repeat(32) }],
+  ['missing selection', () => { delete calendar.metadata.open_brain_receipt_id }],
+  ['withdrawn selection', () => { tables.social_open_brain_projection[0].pins = {} }],
+  ['expired authorization', () => { calendar.authorization_status = 'expired' }],
+  ['cancelled slot', () => { calendar.due_status = 'cancelled' }],
+  ['stale handoff', () => { calendar.metadata.platform_draft_handoff = { status: 'cancelled' } }],
+] as const)('preflights %s before creating a draft or work item', async (_name, change) => {
+  const { start } = stage()
+  calendar.social_content_id = null
+  change()
+  const original = structuredClone(tables)
+  expect((await start()).production.status).toBe('blocked')
+  expect(mocks.create).not.toHaveBeenCalled()
+  expect(mocks.model).not.toHaveBeenCalled()
+  expect(mocks.rpc).not.toHaveBeenCalled()
+  expect(tables).toEqual(original)
+})
+it.each([
+  ['wrong actor', () => { queue.rag_context.authorized_by = randomUUID() }],
+  ['operator edit', () => { queue.post_text = 'Edited' }],
+  ['existing decision', () => { queue.rag_context.section_gate_reviews = { copy: { status: 'approved' } } }],
+  ['unresolved run', () => { tables.agent_runs.push({ kind: 'social-calendar-production/v1', subject_id: work.id, subject_type: 'agent_work_item', status: 'running' }) }],
+  ['missing RPC', () => { mocks.rpc.mockResolvedValue({ error: 'unavailable' }) }],
+] as const)('prevents staging dispatch for %s', async (_name, change) => {
+  const { start } = stage()
+  change()
+  expect((await start()).production.status).toBe('blocked')
+  expect(mocks.model).not.toHaveBeenCalled()
+})
+it.each(['disclosure','signature','source','cancel','drift','lost response','CAS mismatch','control drift','saved provenance','direction rejection'])(
+  'blocks %s without replay or another approval', async failure => {
+    const { start, replay } = stage()
+    const send = mocks.dispatch.getMockImplementation()!
+    const rpc = mocks.rpc.getMockImplementation()!
+    const generation = outputs[2].post_text
+    const direction = outputs[3].decision
+    try {
+      if (failure === 'disclosure') outputs[2].post_text = 'This example uses synthetic data.'
+      if (failure === 'direction rejection') outputs[3].decision = 'revise'
+      mocks.dispatch.mockImplementation(async (role, ref) => {
+        const result = await send(role, ref)
+        if (ref.run_ids.length === 2) {
+          if (failure === 'source') tables.social_open_brain_projection[0].pins = {}
+          if (failure === 'cancel') calendar.due_status = 'cancelled'
+          if (failure === 'drift') queue.post_text = 'Another edit'
+          if (failure === 'signature') tables.agent_run_artifacts[2].metadata.signature = tables.agent_run_artifacts[0].metadata.signature
+        }
+        return result
+      })
+      mocks.rpc.mockImplementation(async (name, params) => {
+        if (params.p_context && failure === 'CAS mismatch') return { error: 'conflict' }
+        const response = await rpc(name,params)
+        if (params.p_context && failure === 'control drift') tables.agent_runs[0].outcome.draft_sha256 = sha256('changed')
+        if (params.p_context && failure === 'saved provenance') queue.rag_context.generated_copy_provenance = {}
+        if (params.p_context && failure === 'lost response') throw Error('sensitive detail')
+        return response
+      })
+      const result = await start()
+      expect(result.production.status).toBe('blocked')
+      expect(JSON.stringify(result)).not.toContain('sensitive detail')
+      expect(mocks.model).toHaveBeenCalledTimes(failure === 'direction rejection' ? 4 : 3)
+      if (!['direction rejection','lost response','control drift','saved provenance'].includes(failure)) expect(queue.post_text).not.toBe(outputs[2].post_text)
+      expect((await replay()).status).toBe('blocked')
+      expect(tables.agent_runs[0].status).toBe('failed')
+      expect(tables.agent_approvals).toBeUndefined()
+      expect(await check()).toBeTruthy()
+    } finally { outputs[2].post_text = generation; outputs[3].decision = direction }
+  })
+
+// Exercise the actual staging invoker function against the same signed records
+// used by the authorization test. Only the transport around PostgREST is fake.
+it('locks the verified staging rows in PostgreSQL, rejects replay, and uses the trigger-returned version', async () => {
+  const db = new PGlite()
+  const { start } = stage()
+  try {
+    await db.exec(`
+      create role anon; create role authenticated; create role service_role bypassrls;
+      create table social_content_queue(id uuid, post_text text, updated_at timestamptz, rag_context jsonb, status text,
+        reviewed_by uuid, scheduled_for timestamptz, published_at timestamptz, platform_post_id text);
+      create function bump_queue_version() returns trigger language plpgsql as $$ begin new.updated_at=clock_timestamp(); return new; end $$;
+      create trigger version before update on social_content_queue for each row execute function bump_queue_version();
+      create table social_content_calendar_items(id uuid, social_content_id uuid, agent_work_item_id uuid, metadata jsonb, due_status text, authorization_status text);
+      create table agent_work_items(id uuid, metadata jsonb, source_id text, status text, active_run_id uuid, approval_id uuid, blocker_summary text);
+      create table agent_runs(id uuid, status text, kind text, subject_type text, subject_id text, triggered_by_user_id uuid,
+        current_step text, outcome jsonb, agent_key text, runtime text, metadata jsonb, idempotency_key text);
+      create table agent_run_artifacts(run_id uuid, artifact_type text, ref_id text, metadata jsonb, idempotency_key text);
+      create table agent_handoffs(run_id uuid, handoff_type text, work_item_id uuid, status text, to_agent_key text, metadata jsonb, idempotency_key text);
+      create table social_content_publishes(content_id uuid);
+      create table social_content_platform_submission_receipts(social_content_id uuid,calendar_item_id uuid);
+      create table social_calendar_review_results(social_content_id uuid,calendar_item_id uuid);
+      grant all on all tables in schema public to service_role;`)
+    for (const file of ['migrations/20261010153000_social_topic_source_coverage','migrations/20261216020000_social_open_brain_projection',
+      'staging/social_calendar_generated_copy']) await db.exec(readFileSync('supabase/' + file + '.sql', 'utf8'))
+    const rows = async (table: string) => {
+      const values = await db.query<{ row: Row }>(`insert into ${table} as a select * from jsonb_populate_recordset(null::${table},$1::jsonb) returning to_jsonb(a) as row`,
+        [JSON.stringify(tables[table].map(row => ({ created_at: now(), updated_at: now(), ...row })))])
+      return values.rows[0]?.row
+    }
+    let problem: unknown
+    mocks.rpc.mockImplementation(async (_name, args) => {
+      try {
+        await db.exec('reset role')
+        if (!args.p_context) {
+          await rows('social_open_brain_projection')
+          await rows('social_topic_source_receipts')
+          await rows('social_content_queue')
+          await rows('social_content_calendar_items')
+          await rows('agent_work_items')
+        } else {
+          await db.exec('delete from agent_runs')
+          await rows('agent_handoffs')
+          await rows('agent_run_artifacts')
+        }
+        await rows('agent_runs')
+        async function one(table: string) {
+          return (await db.query<{ row: Row }>(`select to_jsonb(a) as row from ${table} a`)).rows[0].row
+        }
+        const params = [args.p_control, await one('social_content_queue'), await one('social_content_calendar_items'),
+          await one('agent_work_items'), null, args.p_receipt, args.p_pin, args.p_signed, args.p_context]
+        const invoke = () => db.query<{ result: Row }>('select public.staging_calendar_generated_copy($1,$2,$3,$4,$5,$6,$7,$8,$9) as result',
+          params.map((x,i) => i && x && typeof x === 'object' ? JSON.stringify(x) : x))
+        await db.exec('set role authenticated')
+        await expect(invoke()).rejects.toThrow(/permission denied/)
+        await db.exec('set role service_role')
+        if (args.p_context) {
+          for (const changed of [
+            { external_execution_enabled: true }, { publish_enabled: true }, { source: 'other' },
+            { authorized_by: randomUUID() }, { section_gate_reviews: { copy: { status: 'approved' } } },
+            { platform_submission_gate: { status: 'approved' } }, { copy_revision: { completed_version: 'forged' } },
+            { generated_copy_provenance: { ...args.p_context.generated_copy_provenance, external_execution: true } },
+          ]) {
+            params[8] = { ...args.p_context, ...changed }
+            await expect(invoke()).rejects.toThrow(/context/)
+          }
+          params[8] = args.p_context
+          await db.exec('begin')
+          await expect(db.exec("update social_open_brain_projection set pins='{}'")).rejects.toThrow(/permission denied/)
+          await db.exec('rollback')
+          for (const mutation of [
+            "update agent_runs set status='cancelled' where current_step='generation' and runtime='manual'",
+            "update social_content_calendar_items set due_status='cancelled'",
+            "update social_content_queue set post_text='Operator edit'",
+            'insert into social_content_publishes select id from social_content_queue',
+            'insert into social_calendar_review_results select id,social_content_id from social_content_calendar_items',
+            "update agent_run_artifacts set metadata='{}'",
+            "update social_topic_source_receipts set approved_by='other'",
+            "insert into social_content_queue(post_text) values ('WHO TAKES OVER WHEN A DRAFT CHANGES?')",
+          ]) {
+            await db.exec('begin; ' + mutation)
+            await expect(invoke(), mutation).rejects.toThrow()
+            await db.exec('rollback')
+          }
+        }
+        step()
+        const data = (await invoke()).rows[0].result
+        if (args.p_context) {
+          await expect(invoke()).rejects.toThrow()
+          const saved = await one('social_content_queue')
+          expect(data.updated_at).toBe(saved.updated_at)
+          Object.assign(queue, saved)
+          vi.setSystemTime(Date.parse(saved.updated_at) + 1000)
+        }
+        return { data }
+      } catch (e) { problem = e; throw e }
+    })
+    const response = await start()
+    if (problem) throw problem
+    expect(response.production.status).toBe('awaiting_independent_reviews')
+    expect(queue.post_text).toBe(outputs[2].post_text)
+    expect(queue.rag_context.generated_copy_provenance.run_id).toBe(tables.agent_runs[3].id)
+    review(tables.agent_runs[0].outcome.production)
+    expect(await check()).toBeNull()
+  } finally { await db.close() }
 })

@@ -1,3 +1,6 @@
+import { z } from 'zod'
+import { stagingTarget } from './social-calendar-production'
+import { fingerprint, timestamp } from './social-calendar-five-reviews'
 import { brainCitation, BRAIN_REQUIRED, currentBrainReceipts } from './social-open-brain'
 import { createAgentWorkItem } from '@/lib/agent-work-items'
 import { supabaseAdmin } from '@/lib/supabase'
@@ -33,6 +36,7 @@ type HandoffResult = {
     | 'x_social_content_draft'
     | 'channel_planning_handoff'
   alreadyAuthorized?: boolean
+  production?: { status: string; blocker?: string; run_id?: string; content_updated_at?: unknown }
 }
 
 function calendarSelect() {
@@ -421,6 +425,11 @@ export async function authorizeCalendarDraftHandoff(
   id: string,
   auth: CalendarActionAuth,
 ): Promise<HandoffResult> {
+  const coordinated = process.env.SOCIAL_CALENDAR_COORDINATION === 'staging'
+    && process.env.SOCIAL_CALENDAR_TARGET_ID === id
+  const receiptId = process.env.SOCIAL_CALENDAR_RECEIPT_ID || ''
+  if (coordinated && (!stagingTarget(id, receiptId) || process.env.SOCIAL_AGENT_SIGNING_KEY_FILE
+    || !z.uuid().safeParse(auth.user.id).success)) throw Error('Check the isolated staging host, operator, project and receipt before authorization.')
   const item = await readCalendarItem(id)
   const metadata = parseMetadata(item.metadata)
   const existingPlatformDraftHandoff = parseMetadata(metadata.platform_draft_handoff)
@@ -443,12 +452,28 @@ export async function authorizeCalendarDraftHandoff(
 
   // A planning record can select a receipt id. Only a fresh protected
   // lookup may supply evidence to the actual authorization work item.
+  if (coordinated && (item.id !== id || item.authorization_status !== 'pending'
+    || !['planned','due_soon','due_now','past_due'].includes(item.due_status)
+    || !timestamp.safeParse(item.updated_at).success || !supportsSocialContentDraft(item)
+    || metadata.authorized_at || metadata.authorized_by || metadata.cancelled_at || metadata.superseded_at
+    || metadata.superseded_by || metadata.superseded_by_agentified_packet || metadata.platform_draft_handoff
+    || (metadata.open_brain_receipt_id != null && metadata.open_brain_receipt_id !== receiptId))) {
+    throw Error('Reconcile the pending staging calendar and its selected receipt before authorization.')
+  }
   let citation: ReturnType<typeof brainCitation> | undefined
-  if (metadata.open_brain_receipt_id != null) {
+  if (metadata.open_brain_receipt_id != null || coordinated) {
     const current = await currentBrainReceipts(supabaseAdmin, new Date()).catch(() => [])
-    const receipt = current.find(row => row.receipt_id === metadata.open_brain_receipt_id)
+    const receipt = current.find(row => row.receipt_id === (metadata.open_brain_receipt_id ?? receiptId))
     if (!receipt) throw Error(BRAIN_REQUIRED)
     citation = brainCitation(receipt)
+    if (coordinated && metadata.open_brain_receipt_id == null) {
+      const origin = item.agent_work_item_id ?? metadata.source_work_item_id
+      if (!z.uuid().safeParse(origin).success) throw Error(BRAIN_REQUIRED)
+      const { data, error } = await supabaseAdmin.from('agent_work_items').select('*').eq('id', origin).single()
+      const refs = data?.metadata?.source_receipts
+      if (error || data?.id !== origin || data.source_type !== 'social_topic_trigger' || data.metadata?.coverage_report?.status !== 'ready'
+        || !Array.isArray(refs) || !refs.some(row => fingerprint(row) === fingerprint(citation))) throw Error(BRAIN_REQUIRED)
+    }
   }
   let research: Record<string, any> | undefined
   let review = {}
@@ -506,6 +531,8 @@ export async function authorizeCalendarDraftHandoff(
       metadata: nextMetadata,
     })
     .eq('id', id)
+  if (coordinated) authorization = authorization.eq('authorization_status', 'pending')
+    .eq('updated_at', item.updated_at).eq('due_status', item.due_status)
   if (metadata.instagram_carousel != null) authorization = authorization.eq('authorization_status', 'pending')
     .eq('due_status', 'planned').eq('updated_at', item.updated_at).is('social_content_id', null)
   const { data, error } = await authorization.select(calendarSelect()).single()
@@ -514,7 +541,12 @@ export async function authorizeCalendarDraftHandoff(
     throw new Error(error?.message ?? 'Failed to authorize calendar draft handoff')
   }
 
+  const production = coordinated
+    ? await (await import('./social-calendar-coordination')).coordinateAuthorizedDraft({
+      calendarId: id, actor: auth.user.id, workId: handoffWorkItem.id, draftId: socialContentId, seed: buildDraftSeed(item),
+    }) : null
   return {
+    ...(production && { production }),
     calendarItem: data as SocialContentCalendarItem,
     socialContentId,
     handoffWorkItemId: handoffWorkItem.id,

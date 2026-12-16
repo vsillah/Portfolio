@@ -104,6 +104,9 @@ export async function syncSocialProjection(db: Database, home: string, root: str
   now = () => new Date(), expectedSnapshot?: string) {
   await db.query('begin')
   try {
+    // Same transaction lock as the staging copy writer. The service role
+    // needs no UPDATE grant on the protected owner projection.
+    await db.query("select pg_advisory_xact_lock(hashtextextended('portfolio-public-social/v1',0))")
     await db.query('lock table public.social_open_brain_projection in exclusive mode')
     const at = now()
     const { rows, excluded } = localSocialProjection(home, root, approver, at)

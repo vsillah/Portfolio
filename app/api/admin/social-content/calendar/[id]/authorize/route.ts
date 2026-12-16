@@ -23,6 +23,7 @@ export async function POST(
     return NextResponse.json({
       ok: true,
       item: result.calendarItem,
+      ...(result.production && { production: result.production }),
       handoff: {
         kind: result.handoffKind,
         work_item_id: result.handoffWorkItemId,
@@ -35,6 +36,10 @@ export async function POST(
       },
     })
   } catch (error) {
+    if (process.env.SOCIAL_CALENDAR_COORDINATION === 'staging' && process.env.SOCIAL_CALENDAR_TARGET_ID === params.id) {
+      return NextResponse.json({ error: 'Check staging host, pending authorization, current receipt and Agent Ops history before continuing.',
+        production: { status: 'blocked' }, external_execution: false }, { status: 409 })
+    }
     console.error('[social-content-calendar] authorize handoff failed:', error)
     return NextResponse.json(
       { error: error instanceof Error ? error.message : 'Failed to authorize calendar draft handoff' },
