@@ -9,7 +9,7 @@ export const REVIEW_SEQUENCE = [
   'strategic-narrative', 'decision-journal',
 ] as const
 export const REVIEW_VERSION = 'social-calendar-five-reviews/v1'
-export const REVIEW_REQUIRED = 'Complete the five independent calendar reviews for this saved version, then recheck Human QA.'
+export const REVIEW_REQUIRED = 'Bind the approved Open Brain source and Agent Ops production chain, then complete five independent calendar reviews of the saved version.'
 export const digest = z.string().regex(/^[0-9a-f]{64}$/)
 export const timestamp = z.iso.datetime({ offset: true })
 export const sha256 = (value: string | Buffer) => createHash('sha256').update(value).digest('hex')
@@ -29,7 +29,13 @@ function canonical(value: unknown): unknown {
 }
 export const fingerprint = (value: unknown) => sha256(JSON.stringify(canonical(value)))
 
+export const productionReference = z.strictObject({
+  receipt_id: z.string().regex(/^coverage:[a-f0-9]{32}$/),
+  seed_updated_at: timestamp, seed_sha256: digest,
+  run_ids: z.array(z.uuid()).length(REVIEW_SEQUENCE.length), chain_sha256: digest,
+})
 const assets = z.object({
+  production: productionReference.optional(),
   media_sha256s: z.array(digest),
   alt_texts: z.array(z.string().refine(s => Boolean(s.trim()))),
   review_mp4_sha256: digest,
@@ -87,8 +93,7 @@ export function calendarCreative(calendar: ReviewRow, queue: ReviewRow) {
   }
 }
 
-export function buildCalendarCreativeBinding(calendar: ReviewRow, queue: ReviewRow, proof: unknown) {
-  const pins = assets.parse(proof)
+export function assertCalendarDraftIdentity(calendar: ReviewRow, queue: ReviewRow) {
   const context = object(queue.rag_context)
   const metadata = object(calendar.metadata)
   const channel = z.enum(SOCIAL_CONTENT_CALENDAR_CHANNELS).parse(calendar.channel)
@@ -113,6 +118,12 @@ export function buildCalendarCreativeBinding(calendar: ReviewRow, queue: ReviewR
     || (context.campaign_id != null && context.campaign_id !== calendar.campaign_id)
     || (context.channel != null && context.channel !== channel)
     || (context.scheduled_for != null && context.scheduled_for !== calendar.scheduled_for)) throw Error('Calendar binding mismatch')
+  return { context, metadata, channel }
+}
+
+export function buildCalendarCreativeBinding(calendar: ReviewRow, queue: ReviewRow, proof: unknown) {
+  const pins = assets.parse(proof)
+  const { context, metadata, channel } = assertCalendarDraftIdentity(calendar, queue)
   const media = orderedMedia(queue)
   const hashes = pins.media_sha256s
   if (media.length !== hashes.length || media.length !== pins.alt_texts.length || new Set(hashes).size !== hashes.length)

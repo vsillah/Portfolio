@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import { buildCalendarCreativeBinding, REVIEW_SEQUENCE, REVIEW_VERSION, sha256 } from './social-calendar-five-reviews'
 const db = vi.hoisted(() => ({ tables: {} as Record<string, any[]>, writes: [] as any[], fail: false, race: false }))
+vi.mock('@/lib/social-calendar-production', () => ({ verifyCalendarProduction: async () => null }))
 const reviews = vi.hoisted(() => ({ blocker: null as string | null }))
 vi.mock('@/lib/social-calendar-review-gate', async importOriginal => {
   const real = await importOriginal<typeof import('./social-calendar-review-gate')>()

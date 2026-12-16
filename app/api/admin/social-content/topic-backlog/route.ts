@@ -10,7 +10,8 @@ import {
   socialTopicBacklogItemFromWorkItem,
   SOCIAL_TOPIC_TRIGGER_SOURCE_TYPE,
 } from '@/lib/social-content-intelligence'
-import { runSocialTopicBacklogDiscovery, SocialTopicCoverageError } from '@/lib/social-topic-backlog'
+import { BRAIN_REQUIRED, currentBrainReceipts } from '@/lib/social-open-brain'
+import { hasCurrentBrainSource, runSocialTopicBacklogDiscovery, SocialTopicCoverageError } from '@/lib/social-topic-backlog'
 import { supabaseAdmin } from '@/lib/supabase'
 
 export const dynamic = 'force-dynamic'
@@ -30,18 +31,22 @@ function isMissingBacklogTable(error: unknown) {
   )
 }
 
-function coverageReportFromItems(items: Array<Record<string, unknown>>) {
-  for (const item of items) {
-    const metadata = item.metadata && typeof item.metadata === 'object' && !Array.isArray(item.metadata)
-      ? item.metadata as Record<string, unknown>
-      : null
-    const report = metadata?.coverage_report
-    if (report && typeof report === 'object' && !Array.isArray(report)) return report
-  }
-  return null
+async function assessedItems(items: Array<Record<string, unknown>>) {
+  const current = await currentBrainReceipts(supabaseAdmin, new Date()).catch(() => [])
+  const checked = items.map(item => {
+    const metadata = item.metadata as Record<string, unknown> | null
+    const gate = receiptGateFromMetadata(metadata, current)
+    const report = gate.ready ? metadata?.coverage_report : { status: 'blocked', blockers: gate.blockers }
+    return { ...item, source_receipts: gate.ready ? metadata?.source_receipts : [],
+      metadata: { ...metadata, coverage_report: report }, selectable: gate.ready, blockers: gate.blockers }
+  })
+  const ready = checked.find(item => item.selectable)
+  const blockers = [...new Set(checked.flatMap(item => item.blockers))]
+  return { items: checked, coverage_report: ready?.metadata.coverage_report ?? { status: 'blocked',
+    blockers: blockers.length ? blockers : [current.length ? 'Refresh the topic scan to find an eligible topic.' : BRAIN_REQUIRED] } }
 }
 
-function receiptGateFromMetadata(metadata: unknown) {
+function receiptGateFromMetadata(metadata: unknown, current: Awaited<ReturnType<typeof currentBrainReceipts>>) {
   const record = metadata && typeof metadata === 'object' && !Array.isArray(metadata)
     ? metadata as Record<string, unknown>
     : null
@@ -49,9 +54,12 @@ function receiptGateFromMetadata(metadata: unknown) {
   const coverageReport = record?.coverage_report && typeof record.coverage_report === 'object' && !Array.isArray(record.coverage_report)
     ? record.coverage_report as Record<string, unknown>
     : null
+  if (coverageReport?.status === 'ready' && !hasCurrentBrainSource(receipts, current)) {
+    return { ready: false, blockers: [BRAIN_REQUIRED] }
+  }
   return {
     ready: receipts.length > 0 && coverageReport?.status === 'ready',
-    blockers: Array.isArray(coverageReport?.blockers)
+    blockers: Array.isArray(coverageReport?.blockers) && (coverageReport?.status === 'ready' || coverageReport.blockers.length)
       ? coverageReport.blockers
       : ['Approved source receipts are missing.'],
   }
@@ -86,9 +94,8 @@ export async function GET(request: NextRequest) {
 
     if (mappedItems.length > 0) {
       return NextResponse.json({
-        items: mappedItems,
+        ...await assessedItems(mappedItems),
         source: 'agent_work_items',
-        coverage_report: coverageReportFromItems(mappedItems),
       })
     }
 
@@ -102,7 +109,7 @@ export async function GET(request: NextRequest) {
     if (error) {
       if (isMissingBacklogTable(error)) {
         return NextResponse.json({
-          items: [],
+          items: [], coverage_report: { status: 'blocked', blockers: ['Restore the Social Content backlog and refresh source coverage.'] },
           unavailable: true,
           error: 'Social topic backlog migration has not been applied yet',
         })
@@ -110,11 +117,7 @@ export async function GET(request: NextRequest) {
       throw new Error(error.message)
     }
 
-    const items = data ?? []
-    return NextResponse.json({
-      items,
-      coverage_report: coverageReportFromItems(items),
-    })
+    return NextResponse.json(await assessedItems(data ?? []))
   } catch (error) {
     console.error('[social-topic-backlog] list failed:', error)
     return NextResponse.json(
@@ -195,9 +198,10 @@ export async function PATCH(request: NextRequest) {
       update.selected_at = new Date().toISOString()
     }
 
+    const current = await currentBrainReceipts(supabaseAdmin, new Date()).catch(() => [])
     const workItem = await getAgentWorkItem(body.id)
     if (workItem?.source_type === SOCIAL_TOPIC_TRIGGER_SOURCE_TYPE || workItem?.metadata?.social_topic_trigger === true) {
-      const receiptGate = receiptGateFromMetadata(workItem.metadata)
+      const receiptGate = receiptGateFromMetadata(workItem.metadata, current)
       if (!receiptGate.ready) {
         return receiptGateResponse(receiptGate.blockers)
       }
@@ -235,7 +239,7 @@ export async function PATCH(request: NextRequest) {
       throw new Error(projectionError.message)
     }
 
-    const projectionGate = receiptGateFromMetadata(projectionItem?.metadata)
+    const projectionGate = receiptGateFromMetadata(projectionItem?.metadata, current)
     if (!projectionGate.ready) {
       return receiptGateResponse(projectionGate.blockers)
     }

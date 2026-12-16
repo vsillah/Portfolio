@@ -1,3 +1,4 @@
+import { brainCitation, BRAIN_REQUIRED, currentBrainReceipts } from './social-open-brain'
 import { createAgentWorkItem } from '@/lib/agent-work-items'
 import { supabaseAdmin } from '@/lib/supabase'
 import {
@@ -350,6 +351,7 @@ async function createDraftHandoffWorkItem(input: {
   socialContentId: string | null
   auth: CalendarActionAuth
   research?: Record<string, any>
+  citation?: ReturnType<typeof brainCitation>
 }) {
   const { item, socialContentId, auth, research } = input
   const channelLabel = CALENDAR_CHANNEL_LABELS[item.channel]
@@ -391,6 +393,7 @@ async function createDraftHandoffWorkItem(input: {
           }],
         },
       }),
+      ...(input.citation && { source_receipts: [input.citation] }),
       calendar_item_id: item.id,
       campaign_id: item.campaign_id,
       campaign_name: campaignName(item),
@@ -438,6 +441,15 @@ export async function authorizeCalendarDraftHandoff(
     }
   }
 
+  // A planning record can select a receipt id. Only a fresh protected
+  // lookup may supply evidence to the actual authorization work item.
+  let citation: ReturnType<typeof brainCitation> | undefined
+  if (metadata.open_brain_receipt_id != null) {
+    const current = await currentBrainReceipts(supabaseAdmin, new Date()).catch(() => [])
+    const receipt = current.find(row => row.receipt_id === metadata.open_brain_receipt_id)
+    if (!receipt) throw Error(BRAIN_REQUIRED)
+    citation = brainCitation(receipt)
+  }
   let research: Record<string, any> | undefined
   let review = {}
   if (metadata.instagram_carousel != null) {
@@ -463,6 +475,7 @@ export async function authorizeCalendarDraftHandoff(
     socialContentId,
     auth,
     research,
+    citation,
   })
 
   const nextMetadata = {

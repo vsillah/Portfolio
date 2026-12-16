@@ -1,4 +1,6 @@
-import { createHash, randomUUID } from 'crypto'
+import { fingerprintOpenBrainRecord } from './open-brain-fingerprint'
+export { fingerprintOpenBrainRecord } from './open-brain-fingerprint'
+import { randomUUID } from 'crypto'
 import { existsSync } from 'fs'
 import { mkdir, readFile, writeFile } from 'fs/promises'
 import { homedir } from 'os'
@@ -674,6 +676,7 @@ export async function reviewOpenBrainProposal(
     sourceIds: reviewed.sourceIds,
     metadata: {
       proposalId: reviewed.id,
+      proposalFingerprint: fingerprintOpenBrainRecord([JSON.stringify(reviewed)]),
       reviewedBy: reviewed.reviewedBy,
       memoryKind: reviewed.proposedMemory.kind,
       relationship: reviewed.metadata?.relationship,
@@ -1461,10 +1464,6 @@ function isRelationshipInsightKind(value: string | null): value is OpenBrainRela
 
 function stringFromMetadata(value: unknown) {
   return typeof value === 'string' && value.trim() ? value : null
-}
-
-export function fingerprintOpenBrainRecord(parts: unknown[]) {
-  return createHash('sha256').update(parts.map((part) => String(part)).join('\u001f')).digest('hex')
 }
 
 export function sanitizeOpenBrainText(value: string, maxLength = 700) {

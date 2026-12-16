@@ -100,15 +100,15 @@ describe('social topic source coverage', () => {
     ]))
   })
 
-  it('reports ready only when all recurring product receipts are present', () => {
+  it('does not substitute recurring product receipts for Open Brain', () => {
     const report = buildSocialTopicCoverageReport([
       signal('prototype:dark-castle-chess', 'dark_castle_chess'),
       signal('service:accelerated', 'accelerated'),
       signal('publication:agentified', 'agentified'),
     ], '2026-10-09T12:00:00.000Z')
 
-    expect(report.status).toBe('ready')
-    expect(report.blockers).toEqual([])
+    expect(report.status).toBe('blocked')
+    expect(report.blockers).toEqual([expect.stringContaining('Open Brain')])
     expect(report.source_receipt_count).toBe(3)
   })
 

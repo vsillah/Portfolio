@@ -12,7 +12,6 @@ import { collectLiveSocialTopicCoverage } from '@/lib/social-topic-source-covera
 const SOURCE_TYPES = new Set([
   'meeting_summary',
   'owned_media_summary',
-  'open_brain_approved_projection',
   'convex_approved_product_record',
   'supabase_approved_product_record',
 ])
@@ -34,6 +33,9 @@ export async function POST(request: NextRequest) {
   if (isAuthError(auth)) return NextResponse.json({ error: auth.error }, { status: auth.status })
   const body = asRecord(await request.json().catch(() => null))
   const sourceKind = text(body.source_kind)
+  if (/^open[_-]brain/i.test(sourceKind) || body.source_group === 'codex_insights' || /^open[_-]brain/i.test(text(body.source_id))) {
+    return NextResponse.json({ error: 'Use the protected local Open Brain projection. Client approvals cannot issue a social receipt.' }, { status: 409 })
+  }
   const sourceId = text(body.source_id)
   const summary = text(body.approved_summary)
   const title = text(body.title)
@@ -80,9 +82,7 @@ export async function POST(request: NextRequest) {
     ? 'meeting_summaries'
     : sourceKind === 'owned_media_summary'
       ? 'owned_media_summaries'
-      : sourceKind === 'open_brain_approved_projection'
-        ? 'codex_insights'
-        : 'operational_records'
+      : 'operational_records'
 
   try {
     if (sourceKind === 'meeting_summary') {

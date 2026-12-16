@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import {
   buildCalendarCreativeBinding, calendarCreative, digest, fingerprint, object, orderedMedia,
-  REVIEW_SEQUENCE, REVIEW_VERSION, reviewTime, sha256, timestamp, validateCalendarReviews,
+  productionReference, REVIEW_SEQUENCE, REVIEW_VERSION, reviewTime, sha256, timestamp, validateCalendarReviews,
   type CalendarReviewPacket, type ReviewRow,
 } from './social-calendar-five-reviews'
 
@@ -81,13 +81,14 @@ export function verifyReviewFiles(directory: string, independentPins: unknown, n
 
   const calendar = object(parse(read(root, 'calendar.json'))), queue = object(parse(read(root, 'queue.json')))
   const source = z.object({
-    source_commit: z.string(), snapshot_sha256: digest, verified_file_hashes: files,
+    production: productionReference, source_commit: z.string(), snapshot_sha256: digest, verified_file_hashes: files,
     media: z.array(z.strictObject({ path: required, url: required, alt_path: required })),
   }).parse(parse(manifest))
   if (!isDeepStrictEqual(hashes, source.verified_file_hashes) || source.snapshot_sha256 !== reviewedSnapshot(calendar, queue)
     || !isDeepStrictEqual(orderedMedia(queue), source.media.map(entry => entry.url))
     || read(root, 'review/caption.txt').toString() !== queue.post_text) throw Error('Saved creative mismatch')
   const binding = buildCalendarCreativeBinding(calendar, queue, {
+    production: source.production,
     media_sha256s: source.media.map(entry => hashes[entry.path]),
     alt_texts: source.media.map(entry => {
       if (!hashes[entry.alt_path]) throw Error('Missing alt evidence')
@@ -96,6 +97,10 @@ export function verifyReviewFiles(directory: string, independentPins: unknown, n
     source_commit: source.source_commit, source_manifest_sha256: pins.manifest_sha256,
     review_mp4_sha256: hashes['review/walkthrough.mp4'],
   })
+  const productionIds = new Set(source.production.run_ids.map(id => id.toLowerCase()))
+  if (productionIds.size !== REVIEW_SEQUENCE.length || reviews.some(r => productionIds.has(r.run_id.toLowerCase()))) {
+    throw Error('Generation and review turns must be independent')
+  }
   const packet: CalendarReviewPacket = { binding, version: REVIEW_VERSION,
     reviews: reviews.map(review => ({ ...review, creative_sha256: binding.creative_sha256 })) }
   if (validateCalendarReviews(calendar, queue, packet, now)) throw Error('Invalid review binding')

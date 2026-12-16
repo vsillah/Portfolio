@@ -25,7 +25,9 @@ vi.mock('@/lib/supabase', () => ({
   },
 }))
 
+vi.mock('@/lib/social-open-brain', () => ({ currentBrainReceipts: async () => [] }))
 vi.mock('@/lib/social-topic-backlog', () => ({
+  hasCurrentBrainSource: () => true,
   runSocialTopicBacklogDiscovery: mocks.runSocialTopicBacklogDiscovery,
 }))
 

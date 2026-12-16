@@ -1,5 +1,7 @@
 # Social calendar rule for Human QA
 
+First complete [Open Brain source verification and Agent Ops production](open-brain-social-production.md). Save the final signed chain reference under `production` in the creative manifest. These five production runs must be separate from the five reviews below.
+
 Every Portfolio calendar post must pass the following five independent reviews of the same saved creative before it can enter Human QA. This applies across channels, with or without a campaign. Planning, initial calendar authorization, collecting evidence, drafting, revision requests, holds and cancellation can happen earlier.
 
 | Order | Reviewer | Stable agent key | Review focus |

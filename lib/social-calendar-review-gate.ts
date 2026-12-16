@@ -1,3 +1,4 @@
+import { verifyCalendarProduction } from './social-calendar-production'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { NextResponse } from 'next/server'
 import {
@@ -24,7 +25,7 @@ async function linkedRows(admin: SupabaseClient, ids: string[]) {
 }
 
 type Assessment = { blocker: string | null; version: string }
-export function assessSavedCalendarReview(calendar: ReviewRow, queue: ReviewRow, rows: ReviewRow[], now: Date): Assessment {
+export async function assessSavedCalendarReview(admin: SupabaseClient, calendar: ReviewRow, queue: ReviewRow, rows: ReviewRow[], now: Date): Promise<Assessment> {
   const chain = rows.filter(row => row.calendar_item_id === calendar.id && row.social_content_id === queue.id
     && row.content_updated_at === queue.updated_at).sort((a, b) => Number(a.position) - Number(b.position))
   const first = chain[0]
@@ -36,7 +37,10 @@ export function assessSavedCalendarReview(calendar: ReviewRow, queue: ReviewRow,
   const blocker = validateCalendarReviews(calendar, queue, {
     version: first.version, binding: first.binding, reviews: chain.map(row => row.review),
   }, now)
-  return { version, blocker }
+  if (blocker) return { version, blocker }
+  const missing = await verifyCalendarProduction(admin, calendar, queue, object(first.binding),
+    chain.map(row => object(row.review)), now)
+  return { version: fingerprint([version, missing]), blocker: missing }
 }
 
 // Only canonical internal prepare RPCs bind an otherwise unchanged creative
@@ -81,7 +85,7 @@ async function currentReview(admin: SupabaseClient, calendar: ReviewRow, queue: 
   const relevant = rows.filter(r => r.calendar_item_id === calendar.id && r.social_content_id === queue.id)
   const current = !relevant.length || relevant.some(row => row.content_updated_at === queue.updated_at)
     ? queue : await preparedVersion(admin, queue, relevant)
-  return assessSavedCalendarReview(calendar, current, relevant, now)
+  return assessSavedCalendarReview(admin, calendar, current, relevant, now)
 }
 
 async function publicationHistory(admin: SupabaseClient, ids: unknown[]) {

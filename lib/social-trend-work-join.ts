@@ -389,7 +389,7 @@ export function socialCandidateReceiptClass(receipt: SocialTopicSourceProjection
 function isOwnedCapabilityReceipt(receipt: SocialTopicSourceProjection) {
   return (
     receipt.source_group === 'codex_insights'
-    && receipt.source_kind === 'open_brain_conversation_proposal'
+    && ['open_brain_conversation_proposal', 'open_brain_approved_projection'].includes(receipt.source_kind)
   ) || (
     receipt.source_group === 'owned_media_summaries'
     && receipt.source_kind === 'owned_media_summary'
@@ -1037,7 +1037,8 @@ export function sourceReceiptsForTrendWorkCandidates(
 
 export async function collectApprovedTrendWorkRelevance(generatedAt = new Date().toISOString()) {
   const { supabaseAdmin } = await import('@/lib/supabase')
-  const [persistedResult, momentumResult, githubResult] = await Promise.all([
+  const { brainLike, currentBrainReceipts } = await import('./social-open-brain')
+  const [persisted, momentumResult, githubResult, brain] = await Promise.all([
     supabaseAdmin
       .from('social_topic_source_receipts')
       .select('*')
@@ -1047,7 +1048,9 @@ export async function collectApprovedTrendWorkRelevance(generatedAt = new Date()
       .limit(500),
     collectApprovedPublicMomentumProjections(),
     collectDirectGitHubActivityProjections({ generatedAt }),
+    currentBrainReceipts(supabaseAdmin, new Date(generatedAt)),
   ])
+  const persistedResult = { ...persisted, data: [...(persisted.data ?? []).filter((row: SocialTopicSourceProjection) => !brainLike(row)), ...brain] }
   if (persistedResult.error) throw new Error(`trend_work_receipt_read_failed:${persistedResult.error.message}`)
   const sourceReceipts = [
     ...((persistedResult.data ?? []) as SocialTopicSourceProjection[]),

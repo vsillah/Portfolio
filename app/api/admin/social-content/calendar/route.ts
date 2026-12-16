@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { verifyAdmin, isAuthError } from '@/lib/auth-server'
 import { supabaseAdmin } from '@/lib/supabase'
+import { calendarReviewBlocker } from '@/lib/social-calendar-review-gate'
 import { verifiedImageLineage } from '@/lib/linkedin-standalone-preparation'
 import { IMAGE_POLICY } from '@/lib/social-calendar-preparation'
 import { agentifiedCalendarRows } from '@/lib/agentified-calendar-drafts'
@@ -108,6 +109,11 @@ export async function GET(request: NextRequest) {
       const row = preparation?.kind === IMAGE_POLICY && preparation.status === 'ready'
         ? { ...item, verified_image_lineage: await verifiedImageLineage(supabaseAdmin, item as Parameters<typeof verifiedImageLineage>[1], now) }
         : item
+      if (preparation?.status === 'ready' && preparation.kind !== IMAGE_POLICY) {
+        const blocker = await calendarReviewBlocker(supabaseAdmin, item.social_content_id,
+          { calendarId: item.id, channel: item.channel, expectedVersion: item.social_content_queue?.updated_at, now })
+        if (blocker) row.metadata = { ...row.metadata, publish_preparation: { ...preparation, status: 'blocked', blocker } }
+      }
       const work = row.agent_work_items
       if (!work) return row
       const claims = parseMetadata(parseMetadata(work.metadata).rolling_review_claims)
