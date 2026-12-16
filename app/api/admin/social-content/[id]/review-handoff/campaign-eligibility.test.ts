@@ -1,5 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
+// Isolate this unit from the independent calendar register lookup.
+vi.mock('@/lib/social-calendar-review-gate', () => ({ calendarReviewConflict: async () => null }))
 vi.mock('@/lib/supabase', async () => import('@/scripts/qa/campaign-video-fixture'))
 vi.mock('@/lib/auth-server', async () => import('@/scripts/qa/campaign-video-fixture'))
 import { GET, POST } from './route'

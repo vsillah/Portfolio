@@ -1,3 +1,5 @@
+import { supabaseAdmin } from '@/lib/supabase'
+import { calendarWork } from '@/lib/social-calendar-review-gate'
 import { NextRequest, NextResponse } from 'next/server'
 import { verifyAdmin, isAuthError } from '@/lib/auth-server'
 import {
@@ -58,6 +60,10 @@ export async function PATCH(
   try {
     const current = await getAgentWorkItem(params.id)
     if (!current) return NextResponse.json({ error: 'Work item not found' }, { status: 404 })
+    if (['ready_for_review', 'ready_for_merge', 'merged', 'deployed'].includes(body.status)
+      && await calendarWork(supabaseAdmin, current)) {
+      return NextResponse.json({ error: 'Use the calendar review packet and its five-review gate.' }, { status: 409 })
+    }
     if (current.source_type === 'social_content_linkedin_draft_handoff'
       && current.metadata?.draft_packet
       && (current.metadata.draft_packet as Record<string, unknown>).version === 'linkedin_draft_handoff_v2') {

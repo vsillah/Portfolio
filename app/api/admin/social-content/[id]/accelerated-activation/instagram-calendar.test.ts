@@ -13,6 +13,10 @@ import { publishSocialContentItem } from '@/lib/social-content-publisher'
 import { GET, POST } from './route'
 
 const mocks = vi.hoisted(() => ({ from: vi.fn(), provider: vi.fn() }))
+const calendarGuard = vi.hoisted(() => vi.fn(async (): Promise<Response | null> => null))
+vi.mock('@/lib/social-calendar-review-gate', () => ({
+  calendarReviewConflict: calendarGuard, calendarReviewBlocker: async () => null,
+}))
 vi.mock('@/lib/auth-server', () => ({ verifyAdmin: async () => ({ user: { id: 'test-admin' } }), isAuthError: () => false }))
 vi.mock('@/lib/supabase', () => ({ supabaseAdmin: { from: mocks.from } }))
 vi.mock('@/lib/publishing/instagram', () => ({ publishToInstagram: mocks.provider }))

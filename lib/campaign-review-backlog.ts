@@ -1,3 +1,5 @@
+import { campaignCalendarReviews, calendarReviewBlocker } from '@/lib/social-calendar-review-gate'
+import { REVIEW_REQUIRED } from '@/lib/social-calendar-five-reviews'
 import { createHash } from 'node:crypto'
 import type { AgentSlackNotificationInput } from '@/lib/agent-slack-notifications'
 import { supabaseAdmin } from '@/lib/supabase'
@@ -532,7 +534,7 @@ async function byIds(table: string, ids: string[]): Promise<Row[]> {
   if (ids.length > 500) throw new Error('Too many linked records. Narrow the campaign before preparing a batch.')
   return checked(await supabaseAdmin.from(table).select('*').in('id', [...new Set(ids)])) || []
 }
-async function load(campaignId: string) {
+async function load(campaignId: string, now = new Date()) {
   const campaign: Row = checked(await supabaseAdmin.from('attraction_campaigns').select('*').eq('id', campaignId).single())
   const calendar: Row[] = (checked<Row[]>(await supabaseAdmin.from('social_content_calendar_items').select('*').eq('campaign_id', campaignId).order('created_at').order('id').limit(503)) || [])
     .filter(row => !isEvidenceRepairCanaryId(text(row.id), 'calendar'))
@@ -561,10 +563,11 @@ async function load(campaignId: string) {
   const calibrationRows = checked(calibrationResult) as SocialContentCalibrationHistoryRow[]
   const calibrationReferences = selectSocialContentHistoryReferences(calibrationRows, 3)
   const youtubeDescriptionResearchPackets = checked(youtubeDescriptionResult) as Row[]
-  const [carousels, candidateInputs] = await Promise.all([
+  const [reviews, carousels, candidateInputs] = await Promise.all([
+    campaignCalendarReviews(supabaseAdmin, drafts, now),
     loadCarouselEvidence(calendar, drafts, supabaseAdmin), loadCarouselCandidateInputs(calendar, drafts, works, evidence),
   ])
-  return { campaign, calendar, works, evidence, drafts, calibrationReferences, youtubeDescriptionResearchPackets, carousels, candidateInputs }
+  return { campaign, calendar, works, evidence, drafts, calibrationReferences, youtubeDescriptionResearchPackets, carousels, candidateInputs, reviews }
 }
 type Snapshot = Awaited<ReturnType<typeof load>>
 type CarouselPacket = NonNullable<ReturnType<typeof buildCarouselCandidate>['packet']>
@@ -594,6 +597,7 @@ function project(s: Snapshot, now: Date, pending?: Map<string, CarouselPacket>):
     const carousel = c.channel === 'instagram' && draft?.content_format === 'carousel'
     const carouselEvidence = carousel ? s.carousels.get(c.social_content_id) : undefined
     const seed = carousel && isCarouselSeed(draft)
+    const review = s.reviews.get(c.id)
     const history = seed ? s.candidateInputs.get(c.id) : undefined
     const { publish_preparation, ...calendarInputs } = cm
     const previous = record(publish_preparation)
@@ -601,6 +605,7 @@ function project(s: Snapshot, now: Date, pending?: Map<string, CarouselPacket>):
     const lineage = hash({
       campaign: s.campaign.id,
       calendar: c.id,
+      ...(!seed && { five_reviews: review?.version ?? 'unverified' }),
       phase: c.campaign_phase,
       channel: c.channel,
       work: wid,
@@ -703,7 +708,7 @@ function project(s: Snapshot, now: Date, pending?: Map<string, CarouselPacket>):
       } else if (carousel && (packet.channel !== 'instagram' || source.content_updated_at !== draft?.updated_at
         || saved.content_version !== hash({ packet, lineage }) || Date.parse(text(saved.prepared_at)) > now.getTime())) {
         reason = 'Recheck the Instagram carousel. Its packet, evidence version or scheduled time has changed.'
-      } else if (existingMatches && saved.lineage === lineage && text(saved.content_version) && Number.isFinite(Date.parse(text(saved.prepared_at))) && saved.trigger_at === due && saved.source_expires_at === sourceExpiresAt && Number.isFinite(Date.parse(text(saved.source_expires_at))) && Date.parse(text(saved.source_expires_at)) > now.getTime() && saved.review_path === `/admin/social-content/${encodeURIComponent(c.social_content_id)}?step=copy`) state = 'ready'
+      } else if (existingMatches && saved.lineage === lineage && saved.content_version === hash({ packet, lineage }) && Number.isFinite(Date.parse(text(saved.prepared_at))) && saved.trigger_at === due && saved.source_expires_at === sourceExpiresAt && Number.isFinite(Date.parse(text(saved.source_expires_at))) && Date.parse(text(saved.source_expires_at)) > now.getTime() && saved.review_path === `/admin/social-content/${encodeURIComponent(c.social_content_id)}?step=copy`) state = 'ready'
       else { reason = 'The prepared packet lacks a current version, trigger, or exact calendar binding. Recheck the source and revise it in the existing review panel.'; state = 'blocked' }
     }
     if (reason.startsWith('The prepared packet is missing its passed practitioner-quality receipt.') && c.social_content_id) {
@@ -711,6 +716,15 @@ function project(s: Snapshot, now: Date, pending?: Map<string, CarouselPacket>):
     }
     if (!reason && state === 'eligible' && claimIsActive(claim, lineage, now)) {
       reason = 'Preparation is already in progress. Retry after the five-minute claim lease expires.'
+    }
+    // A seed may still produce internal copy. A new or reused review packet
+    // must bind to independent results for the saved, final creative.
+    if (!reason && !seed && state !== 'reviewed' && draft && (!review || review.blocker)
+      && !(state === 'eligible' && !carousel && isUntouchedPractitionerScaffold({
+        socialContent: draft as PractitionerQualityInput & Row, insight, channel: c.channel,
+      }))) {
+      reason = review?.blocker || REVIEW_REQUIRED
+      href = `/admin/social-content/${encodeURIComponent(draft.id)}?step=copy`
     }
     // One work/draft/channel lineage can never inflate coverage through duplicate calendar rows.
     const dedupe = [`work:${wid}:${c.channel}`, `draft:${c.social_content_id}:${c.channel}`]
@@ -743,7 +757,7 @@ function project(s: Snapshot, now: Date, pending?: Map<string, CarouselPacket>):
   const ready = rows.filter(r => r.state === 'ready').length
   return { campaign: { id: s.campaign.id, name: s.campaign.name, status: s.campaign.status }, config, anchor_id: anchor?.id || null, batch_remaining: Math.max(0, nextReviewWindow(now, config).limit - rows.filter(r => r.prepared_window === nextReviewWindow(now, config).key).length), rows, ready, eligible: rows.filter(r => r.state === 'eligible').length, blocked: rows.filter(r => r.state === 'blocked').length, gap: Math.max(0, config.target_ready - ready), coverage_days: new Set(rows.filter(r => r.state === 'ready').map(r => new Intl.DateTimeFormat('en-CA', { timeZone: config.timezone }).format(new Date(r.scheduled_for)))).size, horizon_end: end, next_batch: nextReviewWindow(now, config), next_refresh: reviewWindows(now, config).find(w => w.kind === 'refresh' && Date.parse(w.at) >= now.getTime())!, side_effects: REVIEW_SIDE_EFFECTS }
 }
-export async function getCampaignReviewBacklog(id: string, now = new Date()) { return project(await load(id), now) }
+export async function getCampaignReviewBacklog(id: string, now = new Date()) { return project(await load(id, now), now) }
 
 async function syncDueCalendarPreparation(
   snapshot: Snapshot,
@@ -834,7 +848,7 @@ export async function prepareCampaignReviewBatch(id: string, options: {
   preserveSocialContent?: boolean
   syncCalendarPreparation?: boolean
 } = {}) {
-  const now = options.now ?? new Date(), s = await load(id), before = project(s, now)
+  const now = options.now ?? new Date(), s = await load(id, now), before = project(s, now)
   const selectedIds = new Set(options.calendarItemIds ?? [])
   const windows = reviewWindows(now, before.config)
   // Scheduled execution only runs today's elapsed review/refresh window. Manual preparation uses the next review window.
@@ -877,7 +891,6 @@ export async function prepareCampaignReviewBatch(id: string, options: {
       window.limit - used,
       selectedIds.size ? selectedIds.size : before.gap,
     )))
-  let prepared = 0
   const preparedItems: Array<{ calendar_item_id: string; work_item_id: string; social_content_id: string | null; review_path: string; content_version: string; lineage: string; source_expires_at: string | null }> = []
   const blockedItems: Array<{ calendar_item_id: string; reason: string; recovery_action: string }> = []
   const draftRequests = new Map<string, string>()
@@ -888,7 +901,7 @@ export async function prepareCampaignReviewBatch(id: string, options: {
       continue
     }
     // Re-read all linked evidence and authorization immediately before writing.
-    let current = await load(id), live = project(current, now).rows.find(r => r.id === candidate.id)
+    let current = await load(id, now), live = project(current, now).rows.find(r => r.id === candidate.id)
     if (!live || live.state !== 'eligible' || live.lineage !== candidate.lineage) {
       if (live?.reason) blockedItems.push({ calendar_item_id: candidate.id, reason: live.reason, recovery_action: live.href })
       continue
@@ -947,7 +960,7 @@ export async function prepareCampaignReviewBatch(id: string, options: {
         .select('*'))
       // Compare-and-swap loses safely to a concurrent editor or preparation run.
       if (!persisted?.length) continue
-      current = await load(id)
+      current = await load(id, now)
       live = project(current, now).rows.find(row => row.id === candidate.id)
       if (!live || live.state !== 'eligible') {
         if (live?.reason) blockedItems.push({ calendar_item_id: candidate.id, reason: live.reason, recovery_action: live.href })
@@ -958,6 +971,11 @@ export async function prepareCampaignReviewBatch(id: string, options: {
     }
     if (live.channel !== 'instagram' && !isSocialContentIntelligenceChannel(live.channel)) continue
     const channel = live.channel
+    const review = current.reviews.get(live.id)
+    if (!review || review.blocker) {
+      blockedItems.push({ calendar_item_id: live.id, reason: review?.blocker || REVIEW_REQUIRED, recovery_action: live.href })
+      continue
+    }
     const claimToken = hash({ calendar_item_id: live.id, lineage: live.lineage, trigger_at: live.trigger_at })
     const claimedMetadata = {
       ...wm,
@@ -1026,6 +1044,13 @@ export async function prepareCampaignReviewBatch(id: string, options: {
       external_execution_enabled: false,
       side_effects: REVIEW_SIDE_EFFECTS,
     }
+    const reviewBlocker = await calendarReviewBlocker(supabaseAdmin, text(socialContent.id), {
+      calendarId: live.id, channel, expectedVersion: socialContent.updated_at, now,
+    })
+    if (reviewBlocker) {
+      blockedItems.push({ calendar_item_id: live.id, reason: reviewBlocker, recovery_action: live.href })
+      continue
+    }
     const updated = checked<Row[]>(await supabaseAdmin
       .from('agent_work_items')
       .update({
@@ -1040,7 +1065,6 @@ export async function prepareCampaignReviewBatch(id: string, options: {
       .select('id'))
     // Final compare-and-swap loses safely to a concurrent review or revision.
     if (updated?.length) {
-      prepared++
       preparedItems.push({
         calendar_item_id: live.id,
         work_item_id: w.id,
@@ -1059,7 +1083,7 @@ export async function prepareCampaignReviewBatch(id: string, options: {
     triggerSource: options.scheduled ? 'scheduled_campaign_review_preparation' : 'campaign_review_preparation',
     now,
   })
-  const afterSnapshot = options.dryRun ? s : await load(id)
+  const afterSnapshot = options.dryRun ? s : await load(id, now)
   const pending = new Map<string, CarouselPacket>()
   const after = options.dryRun ? before : project(afterSnapshot, now, pending)
   const draftReviewItems: Array<{ calendar_item_id: string; content_version: string }> = []
@@ -1097,15 +1121,17 @@ export async function prepareCampaignReviewBatch(id: string, options: {
   }
   const calendarReceipts = options.syncCalendarPreparation && !options.dryRun
     ? await syncDueCalendarPreparation(afterSnapshot, after, now, blockedItems, selectedIds) : []
+  const confirmed = preparedItems.filter(item => after.rows.some(row => row.id === item.calendar_item_id
+    && row.state === 'ready' && row.lineage === item.lineage && row.content_version === item.content_version))
   return {
     ...after,
-    prepared_count: prepared,
-    prepared_items: preparedItems,
+    prepared_count: confirmed.length,
+    prepared_items: confirmed,
     draft_review_items: draftReviewItems,
     blocked_items: blockedItems,
     would_prepare_count: candidates.length,
     window,
-    notification: reviewNotification(id, window, preparedItems.map(row => row.calendar_item_id)),
+    notification: confirmed.length ? reviewNotification(id, window, confirmed.map(row => row.calendar_item_id)) : null,
     campaign_candidates: campaignCandidates,
     calendar_receipts: calendarReceipts,
     side_effects: REVIEW_SIDE_EFFECTS,

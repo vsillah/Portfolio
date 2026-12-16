@@ -12,6 +12,8 @@ const mocks = vi.hoisted(() => ({
   getCampaignReviewBacklog: vi.fn(),
 }))
 
+// Isolate this unit from the independent calendar register lookup.
+vi.mock('@/lib/social-calendar-review-gate', () => ({ calendarReviewBlocker: async () => null, workReviewAllowed: async () => true }))
 vi.mock('@/lib/supabase', () => ({
   supabaseAdmin: { from: mocks.from },
 }))

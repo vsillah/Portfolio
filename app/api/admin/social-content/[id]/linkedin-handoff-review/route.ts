@@ -1,3 +1,4 @@
+import { calendarReviewConflict } from '@/lib/social-calendar-review-gate'
 import { NextRequest, NextResponse } from 'next/server'
 import { isAuthError, verifyAdmin } from '@/lib/auth-server'
 import { supabaseAdmin } from '@/lib/supabase'
@@ -26,6 +27,10 @@ export async function POST(request: NextRequest, { params }: { params: { id: str
   }
 
   const key = `linkedin-handoff-review:${workItemId}:${privacyReceiptId}:${decision}`
+  if (decision === 'approve') {
+    const conflict = await calendarReviewConflict(supabaseAdmin, params.id)
+    if (conflict) return conflict
+  }
   const { data, error } = await supabaseAdmin.rpc('record_social_linkedin_handoff_decision', {
     p_social_content_id: params.id,
     p_work_item_id: workItemId,

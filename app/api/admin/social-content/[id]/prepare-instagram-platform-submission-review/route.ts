@@ -1,3 +1,4 @@
+import { calendarReviewConflict } from '@/lib/social-calendar-review-gate'
 import { NextRequest, NextResponse } from 'next/server'
 import { verifyAdmin, isAuthError } from '@/lib/auth-server'
 import { supabaseAdmin } from '@/lib/supabase'
@@ -74,6 +75,8 @@ export async function POST(request: NextRequest, { params }: { params: { id: str
       return NextResponse.json({ error: 'Refresh the approved carousel, source or practitioner packet for this exact calendar item.' }, { status: 409 })
     }
   }
+  const conflict = await calendarReviewConflict(supabaseAdmin, params.id, { expectedVersion, calendarId: calendarItemId, channel: 'instagram' })
+  if (conflict) return conflict
   const { data, error } = await supabaseAdmin.rpc(fresh ? 'prepare_fresh_instagram_carousel_review' : 'prepare_instagram_platform_submission_review', {
     p_social_content_id: params.id,
     p_calendar_item_id: calendarItemId,

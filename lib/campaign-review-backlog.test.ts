@@ -1,9 +1,24 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { randomUUID } from 'node:crypto'
+import { buildCalendarCreativeBinding, REVIEW_SEQUENCE, REVIEW_VERSION, sha256 } from './social-calendar-five-reviews'
 const db = vi.hoisted(() => ({ tables: {} as Record<string, any[]>, writes: [] as any[], fail: false, race: false }))
+const reviews = vi.hoisted(() => ({ blocker: null as string | null }))
+vi.mock('@/lib/social-calendar-review-gate', async importOriginal => {
+  const real = await importOriginal<typeof import('./social-calendar-review-gate')>()
+  return {
+    campaignCalendarReviews: (...args: Parameters<typeof real.campaignCalendarReviews>) => db.tables.social_calendar_review_results
+      ? real.campaignCalendarReviews(...args)
+      : new Map(db.tables.social_content_calendar_items.map(row => [
+          row.id, { version: reviews.blocker || 'reviewed', blocker: reviews.blocker },
+        ])),
+    calendarReviewBlocker: (...args: Parameters<typeof real.calendarReviewBlocker>) => db.tables.social_calendar_review_results
+      ? real.calendarReviewBlocker(...args) : reviews.blocker,
+  }
+})
 vi.mock('@/lib/supabase', () => ({ supabaseAdmin: { from(table: string) {
   let filters: Array<(r: any) => boolean> = [], update: any, one = false
   const q: any = {
-    select: () => q, eq: (k: string, v: unknown) => { filters.push(r => r[k] === v); return q },
+    or: () => q, select: () => q, eq: (k: string, v: unknown) => { filters.push(r => r[k] === v); return q },
     in: (k: string, v: unknown[]) => { filters.push(r => v.includes(r[k])); return q }, order: () => q, limit: () => q,
     not: () => q, gte: () => q, lte: () => q,
     range: async () => ({ data: db.tables[table].map(row => ({
@@ -50,6 +65,7 @@ function approvedPractitionerPattern() {
   }
 }
 function seed(count = 12) {
+  reviews.blocker = null
   db.writes = []; db.fail = false; db.race = false
   db.tables = { attraction_campaigns: [{ id: 'campaign', name: 'Synthetic campaign', status: 'active' }], social_content_calendar_items: [], agent_work_items: [], social_content_queue: [], social_content_research_packets: [{ id: 'evidence', title: 'Approved synthetic practitioner source', updated_at: '2026-10-04T12:00:00Z', actor_metadata: { source_freshness_receipt: { status: 'passed', evidence_version: '2026-10-04T12:00:00Z', expires_at: '2026-10-31T00:00:00Z' } }, status: 'approved', pattern_status: 'usable_framework', outlier_score: 80, source_url: 'https://example.test/research', privacy_notes: 'Synthetic anonymized operator evidence approved for public-use testing.', pattern_packet: approvedPractitionerPattern() }] }
   for (let i = 0; i < count; i++) {
@@ -95,6 +111,53 @@ function seed(count = 12) {
 }
 describe('campaign rolling review persistence', () => {
   beforeEach(() => seed())
+  it('uses the actual protected register on initial preparation, replay and creative drift', async () => {
+    seed(1)
+    const calendar = db.tables.social_content_calendar_items[0], queue = db.tables.social_content_queue[0]
+    calendar.id = randomUUID()
+    calendar.social_content_id = randomUUID()
+    Object.assign(db.tables.agent_work_items[0].metadata, { calendar_item_id: calendar.id, social_content_id: calendar.social_content_id })
+    Object.assign(queue, { id: calendar.social_content_id, updated_at: '2026-10-05T09:00:00.010002Z', image_url: 'https://example.test/proof' })
+    db.tables.social_content_publishes = []
+    queue.rag_context.campaign_id = calendar.campaign_id
+    db.tables.social_calendar_review_results = []
+    expect((await prepareCampaignReviewBatch('campaign', { now })).blocked).toBe(1)
+    expect(db.writes).toEqual([])
+    const binding = buildCalendarCreativeBinding(calendar, queue, {
+      media_sha256s: [sha256('asset')], alt_texts: ['Synthetic diagram'], source_commit: '1'.repeat(40),
+      review_mp4_sha256: sha256('video'), source_manifest_sha256: sha256('manifest'),
+    })
+    db.tables.social_calendar_review_results = REVIEW_SEQUENCE.map((agent_key, i) => ({
+      calendar_item_id: calendar.id, social_content_id: queue.id, content_updated_at: queue.updated_at,
+      version: REVIEW_VERSION, binding, position: i + 1, review: {
+        agent_key, run_id: randomUUID(), completed_at: '2026-10-05T10:0' + i + ':00Z', decision: 'passed',
+        creative_sha256: binding.creative_sha256, result_sha256: sha256(String(i)),
+        predecessor_sha256: i ? sha256(String(i - 1)) : null,
+      },
+    }))
+    const first = await prepareCampaignReviewBatch('campaign', { now, syncCalendarPreparation: true })
+    expect(first.rows[0]).toMatchObject({ state: 'ready', reason: '' })
+    expect(first.prepared_count).toBe(1)
+    const writes = db.writes.length
+    expect(await prepareCampaignReviewBatch('campaign', { now, syncCalendarPreparation: true })).toMatchObject({ ready: 1, prepared_count: 0 })
+    expect(db.writes.length).toBe(writes)
+    queue.image_url += '-changed'
+    expect(await prepareCampaignReviewBatch('campaign', { now })).toMatchObject({ ready: 0, notification: null, blocked: 1 })
+  })
+  it('requires independent reviews for new and reused packets, even with legacy challenger flags', async () => {
+    seed(1)
+    reviews.blocker = 'Five independent reviews required'
+    const blocked = await prepareCampaignReviewBatch('campaign', { now })
+    expect(blocked.rows[0]).toMatchObject({ state: 'blocked', reason: reviews.blocker })
+    expect(blocked.notification).toBeNull()
+    expect(db.writes).toEqual([])
+    reviews.blocker = null
+    expect((await prepareCampaignReviewBatch('campaign', { now })).prepared_count).toBe(1)
+    reviews.blocker = 'Five independent reviews required'
+    const replay = await prepareCampaignReviewBatch('campaign', { now })
+    expect(replay.ready).toBe(0)
+    expect(replay.notification).toBeNull()
+  })
   it('does not prepare a YouTube calendar packet without a ready description cohort', async () => {
     db.tables.social_content_calendar_items[0].channel = 'youtube'
     db.tables.agent_work_items[0].metadata.channel = 'youtube'

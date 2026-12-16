@@ -22,6 +22,12 @@ import { instagramCarouselReviews } from './agentified-instagram-review'
 
 type Row = Record<string, any>
 const mocks = vi.hoisted(() => ({ from: vi.fn(), rpc: vi.fn(), create: vi.fn(), auth: vi.fn() }))
+const calendarGuard = vi.hoisted(() => vi.fn(async (): Promise<Response | null> => null))
+vi.mock('@/lib/social-calendar-review-gate', () => ({
+  calendarReviewConflict: calendarGuard, calendarReviewBlocker: async () => null,
+  campaignCalendarReviews: async (_admin: unknown, drafts: Array<{ rag_context: { calendar_item_id: string } }>) =>
+    new Map(drafts.map(draft => [draft.rag_context.calendar_item_id, { version: 'reviewed', blocker: null }])),
+}))
 vi.mock('@/lib/supabase', () => ({ supabaseAdmin: mocks }))
 vi.mock('@/lib/agent-work-items', () => ({ createAgentWorkItem: mocks.create }))
 vi.mock('@/lib/auth-server', () => ({ verifyAdmin: mocks.auth, isAuthError: () => false }))

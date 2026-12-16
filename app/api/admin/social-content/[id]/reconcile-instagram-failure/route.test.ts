@@ -8,6 +8,8 @@ import { POST as approve } from '../platform-submission/route'
 import { POST as reconcile } from './route'
 
 const mocks = vi.hoisted(() => ({ from: vi.fn(), auth: vi.fn(), fetch: vi.fn(), sync: vi.fn() }))
+// Isolate this unit from the independent calendar register lookup.
+vi.mock('@/lib/social-calendar-review-gate', () => ({ calendarReviewConflict: async () => null }))
 vi.mock('@/lib/auth-server', () => ({ verifyAdmin: mocks.auth, isAuthError: (result: any) => !!result.error }))
 vi.mock('@/lib/supabase', () => ({ supabaseAdmin: { from: mocks.from } }))
 vi.mock('@/lib/social-content-calendar-linkage', () => ({ syncCampaignCalendarForSocialContent: mocks.sync }))

@@ -3,6 +3,10 @@ import { NextRequest } from 'next/server'
 import { awReel02ApprovedPacketIds, AW_REEL_02_ID } from '@/lib/aw-reel-02-receipt-review'
 
 const mocks = vi.hoisted(() => ({ verifyAdmin: vi.fn(), isAuthError: vi.fn(), rpc: vi.fn() }))
+const calendarGuard = vi.hoisted(() => vi.fn(async (): Promise<Response | null> => null))
+vi.mock('@/lib/social-calendar-review-gate', () => ({
+  calendarReviewConflict: calendarGuard, calendarReviewBlocker: async () => null,
+}))
 vi.mock('@/lib/auth-server', () => ({ verifyAdmin: mocks.verifyAdmin, isAuthError: mocks.isAuthError }))
 vi.mock('@/lib/supabase', () => ({ supabaseAdmin: { rpc: mocks.rpc } }))
 
@@ -33,6 +37,13 @@ describe('AW-REEL-02 receipt-review route', () => {
         run_id: '66666666-6666-4666-8666-666666666666',
         external_execution: false,
       }, error: null })
+  })
+
+  it('stops before the first RPC without verified calendar reviews', async () => {
+    calendarGuard.mockResolvedValueOnce(new Response(null, { status: 409 }))
+    const response = await POST(request({ expected_content_updated_at: version, approved_packet_ids: awReel02ApprovedPacketIds() }), { params: { id: AW_REEL_02_ID } })
+    expect(response.status).toBe(409)
+    expect(mocks.rpc).not.toHaveBeenCalled()
   })
 
   it('records the exact six packets and prepares only the internal platform gate', async () => {

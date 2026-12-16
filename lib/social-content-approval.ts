@@ -1,3 +1,4 @@
+import { calendarReviewBlocker } from '@/lib/social-calendar-review-gate'
 import { assertSocialQueueWritable, assertSocialQueuePublicationClear, updateSocialQueueWithVersion, SocialQueueWriteConflict } from './social-queue-write'
 import { isSocialReleaseLocked } from './social-release-safety'
 import { isCalendarSocialCopy, socialCopyVersion } from './social-copy-revision'
@@ -193,6 +194,11 @@ export async function approveSocialContentItem({
       current_gate: typeof ragContext.current_gate === 'string' ? ragContext.current_gate : null,
       challenger_status: typeof ragContext.challenger_status === 'string' ? ragContext.challenger_status : null,
     })
+  }
+
+  const reviewBlocker = await calendarReviewBlocker(admin, id, { expectedVersion: item.updated_at })
+  if (reviewBlocker) {
+    throw new SocialContentApprovalError(409, { error: reviewBlocker, code: 'CALENDAR_REVIEWS_REQUIRED' })
   }
 
   let updated: Record<string, any>

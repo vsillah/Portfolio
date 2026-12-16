@@ -1,3 +1,4 @@
+import { calendarReviewConflict } from '@/lib/social-calendar-review-gate'
 import { NextRequest, NextResponse } from 'next/server'
 import { verifyAdmin, isAuthError } from '@/lib/auth-server'
 import { supabaseAdmin } from '@/lib/supabase'
@@ -216,6 +217,12 @@ export async function POST(
       ? await historicalResolution(admin, itemRecord, existingPublishes, account.id, resolved) : null
     if (resolved?.status === 'TERMINAL_NON_DELIVERY' && !historical) {
       return NextResponse.json({ error: 'Reverify Instagram non-delivery and the duplicate audit before approval.' }, { status: 409 })
+    }
+    // Historical reconciliation and partial continuations retain their own
+    // receipt-bound controls. They cannot authorize a fresh first submission.
+    if (!continuation && !reapproveImage) {
+      const conflict = await calendarReviewConflict(admin, id, { expectedVersion: itemRecord.updated_at })
+      if (conflict) return conflict
     }
     const approvedAt = nextSocialReleaseVersion(itemRecord.updated_at)
     const updatedRagContext = {

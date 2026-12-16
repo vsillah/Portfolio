@@ -1,3 +1,5 @@
+import { supabaseAdmin } from '@/lib/supabase'
+import { calendarWork } from '@/lib/social-calendar-review-gate'
 import { NextRequest, NextResponse } from 'next/server'
 import { verifyAdmin, isAuthError } from '@/lib/auth-server'
 import { getAgentWorkItem, updateAgentWorkItemMetadata } from '@/lib/agent-work-items'
@@ -41,6 +43,13 @@ export async function PATCH(
     const workItem = await getAgentWorkItem(params.id)
     if (!workItem) {
       return NextResponse.json({ error: 'Work item not found' }, { status: 404 })
+    }
+
+    if (await calendarWork(supabaseAdmin, workItem)) {
+      return NextResponse.json({
+        error: 'Use the linked calendar review packet for this channel. Complete the five independent reviews before Human QA.',
+        external_execution: false,
+      }, { status: 409 })
     }
 
     const lanes = normalizeSocialChannelLanes(workItem.metadata?.channel_lanes)

@@ -272,6 +272,13 @@ export async function seedAgentifiedXApprovedDrafts(params: {
     if (typeof assetId === 'string') existingByAssetId.set(assetId, row)
   }
 
+  // This static batch replaces copy, schedules the queue and seeds publishes
+  // in one pass. No reviewed, persisted version can authorize that rewrite.
+  const planned = new Set(agentifiedLaunchImportPlan().calendar_items.map(item => item.asset_id))
+  if (AGENTIFIED_X_APPROVED_DRAFTS.some(draft => planned.has(draft.assetId) || calendarByAssetId.has(draft.assetId)
+    || asRecord(existingByAssetId.get(draft.assetId)?.rag_context).calendar_item_id != null)) {
+    throw new Error('Calendar X drafts require five independent reviews. Use each saved calendar draft instead of the static batch.')
+  }
   const seeded: Array<{
     assetId: string
     id: string

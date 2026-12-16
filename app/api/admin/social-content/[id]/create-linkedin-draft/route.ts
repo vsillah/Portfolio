@@ -1,3 +1,4 @@
+import { calendarReviewConflict } from '@/lib/social-calendar-review-gate'
 import { assertSocialQueueWritable, assertSocialQueuePublicationClear, updateSocialQueueWithVersion, SocialQueueWriteConflict } from '@/lib/social-queue-write'
 import { NextRequest, NextResponse } from 'next/server'
 import { verifyAdmin, isAuthError } from '@/lib/auth-server'
@@ -86,6 +87,8 @@ export async function POST(
     assertSocialQueueWritable(item)
     await assertSocialQueuePublicationClear(admin, item.id)
 
+    const conflict = await calendarReviewConflict(supabaseAdmin, params.id, { expectedVersion: item.updated_at })
+    if (conflict) return conflict
     const itemRecord = asRecord(item)
     const ragContext = asRecord(itemRecord.rag_context)
     const isDraftOnlyAgentOps = ragContext.source === 'agent_ops_social_outreach_goal' &&

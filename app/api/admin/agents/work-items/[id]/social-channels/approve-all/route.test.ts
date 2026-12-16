@@ -8,6 +8,9 @@ const mocks = vi.hoisted(() => ({
   updateAgentWorkItemMetadata: vi.fn(),
 }))
 
+vi.mock('@/lib/supabase', () => ({ supabaseAdmin: {} }))
+// Isolate this unit from the independent calendar register lookup.
+vi.mock('@/lib/social-calendar-review-gate', () => ({ calendarWork: async () => false }))
 vi.mock('@/lib/auth-server', () => ({
   verifyAdmin: mocks.verifyAdmin,
   isAuthError: mocks.isAuthError,

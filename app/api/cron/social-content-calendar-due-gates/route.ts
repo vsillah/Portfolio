@@ -199,8 +199,9 @@ function needsPublishPreparation(item: SocialContentCalendarItem, now: Date) {
   if (!queue || !['draft', 'approved'].includes(queue.status)) return false
   // A prior calendar receipt alone cannot attest to current queue, source,
   // publication and immutable receipt versions. The backlog dedupes the write.
-  if (isInstagramCarousel(item)) return !['completed', 'cancelled'].includes(item.due_status)
-  return !preparationAlreadyRecorded(item, now)
+  if (!isInstagramCarousel(item) && calendarMissedReleaseWindow(item.scheduled_for, now)
+    && preparationAlreadyRecorded(item, now)) return false
+  return !['completed', 'cancelled'].includes(item.due_status)
 }
 
 function calendarNeedsRecalibration(item: SocialContentCalendarItem, now: Date) {
@@ -628,6 +629,8 @@ async function runDueGateSweep(request: NextRequest) {
       }
       const before = await getCampaignReviewBacklog(item.campaign_id, now)
       const current = before.rows.find(row => row.id === item.id)
+      if (current?.state === 'ready' && preparationAlreadyRecorded(item, now)
+        && current.lineage === previousPreparation.source_lineage && current.content_version === previousPreparation.content_version) continue
       const evidenceVersion = current?.lineage ?? `missing:${item.id}`
       const attempt = preparationAttempt({ previous: previousPreparation, evidenceVersion, ready: current?.state === 'ready' })
       if (!attempt.shouldCheck && previousPreparation.status === 'blocked' && current?.state !== 'ready') continue

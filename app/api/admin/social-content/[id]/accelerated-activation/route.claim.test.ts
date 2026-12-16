@@ -3,6 +3,10 @@ import { NextRequest } from 'next/server'
 import { ACCELERATED_ACTIVATION_ITEMS, ACCELERATED_ACTIVATION_SCOPE, ACCELERATED_CAMPAIGN_ID, approvedMediaBinding, approvedRasterUrls } from '@/lib/accelerated-campaign-activation'
 
 const mocks = vi.hoisted(() => ({ patches: [] as Record<string, unknown>[], inserts: [] as Record<string, unknown>[], id: '' }))
+const calendarGuard = vi.hoisted(() => vi.fn(async (): Promise<Response | null> => null))
+vi.mock('@/lib/social-calendar-review-gate', () => ({
+  calendarReviewConflict: calendarGuard, calendarReviewBlocker: async () => null,
+}))
 vi.mock('@/lib/auth-server', () => ({ verifyAdmin: vi.fn(async () => ({ user: { id: 'admin-test' } })), isAuthError: () => false }))
 vi.mock('@/lib/accelerated-campaign-activation', async importOriginal => {
   const actual = await importOriginal<typeof import('@/lib/accelerated-campaign-activation')>()
