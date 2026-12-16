@@ -6,7 +6,7 @@ This map records the Portfolio machine-secret source-of-truth layout. It is valu
 
 | Scope | Value |
 | --- | --- |
-| Infisical project slug | `portfolio` |
+| Infisical project slug | `portfolio-wv8u` |
 | Infisical project id | `b2634763-ea1d-448c-bf80-fccf6bb8e4a7` |
 | Secret path | `/portfolio` |
 | Environments | `dev`, `staging`, `prod` |

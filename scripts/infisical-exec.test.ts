@@ -7,7 +7,7 @@ import { buildInfisicalCliEnv, planInfisicalExec } from './infisical-exec'
 
 const inventory = {
   providers: { infisical: {
-    projectId: 'b2634763-ea1d-448c-bf80-fccf6bb8e4a7', projectSlug: 'portfolio', secretPath: '/portfolio',
+    projectId: 'b2634763-ea1d-448c-bf80-fccf6bb8e4a7', projectSlug: 'portfolio-wv8u', secretPath: '/portfolio',
     envMap: { dev: 'dev', staging: 'staging', prod: 'prod' },
   } },
   secrets: [
@@ -44,6 +44,7 @@ describe('Infisical command plan', () => {
     expect(() => planInfisicalExec(argv, inventory as never, { INFISICAL_SECRET_PATH: '/other' })).toThrow()
     expect(() => planInfisicalExec(argv, { ...inventory, providers: { infisical: { ...inventory.providers.infisical, secretPath: '/other' } } } as never, {})).toThrow()
     expect(() => planInfisicalExec(argv, { ...inventory, providers: { infisical: { ...inventory.providers.infisical, projectId: 'other' } } } as never, {})).toThrow()
+    expect(() => planInfisicalExec(argv, { ...inventory, providers: { infisical: { ...inventory.providers.infisical, projectSlug: 'portfolio' } } } as never, {})).toThrow()
     expect(() => planInfisicalExec(argv, { ...inventory, secrets: [{ ...inventory.secrets[0], sourceOfTruth: '1password' }] } as never, {})).toThrow()
   })
 

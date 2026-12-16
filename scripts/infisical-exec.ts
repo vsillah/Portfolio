@@ -39,7 +39,7 @@ export function planInfisicalExec(argv: string[], inventory: Inventory, inherite
   if (!['dev', 'staging', 'prod'].includes(env)) throw new Error('Invalid Infisical environment.')
   const provider = inventory.providers.infisical
   const projectId = provider.projectId
-  if (projectId !== EXPECTED_PROJECT_ID || provider.projectSlug !== 'portfolio' ||
+  if (projectId !== EXPECTED_PROJECT_ID || provider.projectSlug !== 'portfolio-wv8u' ||
       provider.secretPath !== '/portfolio' || provider.envMap[env] !== env) {
     throw new Error('Infisical project, path, or environment binding is missing or ambiguous.')
   }
