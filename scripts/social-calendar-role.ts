@@ -1,3 +1,4 @@
+import { assertCalendarBudget, CalendarSpendBlocked } from './social-calendar-budget'
 import { createServer } from 'node:net'
 import { z } from 'zod'
 import { REVIEW_SEQUENCE } from '../lib/social-calendar-five-reviews'
@@ -8,6 +9,7 @@ import { readRoleSigner } from './social-calendar-signer'
 // One isolated runtime, one role, one request. Never load a key in the
 // calendar process. The worker verifies the active persisted turn itself.
 async function serve() {
+  assertCalendarBudget()
   const [name, ...extra] = process.argv.slice(2)
   const role = z.enum(REVIEW_SEQUENCE).parse(name)
   const { SOCIAL_AGENT_SIGNING_KEY_FILE: key, SOCIAL_PRODUCTION_MODEL: model,
@@ -38,4 +40,7 @@ async function serve() {
   server.on('error', () => { clearTimeout(idle); process.exitCode = 1 })
   server.listen(path)
 }
-serve().catch(() => { process.exitCode = 1 })
+serve().catch(error => {
+  if (error instanceof CalendarSpendBlocked) console.error(error.message)
+  process.exitCode = 1
+})

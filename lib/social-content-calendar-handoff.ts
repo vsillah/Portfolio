@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { assertCalendarBudget } from '../scripts/social-calendar-budget'
 import { stagingTarget } from './social-calendar-production'
 import { fingerprint, timestamp } from './social-calendar-five-reviews'
 import { brainCitation, BRAIN_REQUIRED, currentBrainReceipts } from './social-open-brain'
@@ -459,6 +460,9 @@ export async function authorizeCalendarDraftHandoff(
       alreadyAuthorized: true,
     }
   }
+
+  // Preserve the one-shot authorization when automatic production cannot run.
+  if (coordinated) assertCalendarBudget()
 
   // A planning record can select a receipt id. Only a fresh protected
   // lookup may supply evidence to the actual authorization work item.

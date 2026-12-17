@@ -29,13 +29,17 @@ import { supabaseAdmin } from './supabase'
 import { GET as topics, PATCH as selectTopic } from '@/app/api/admin/social-content/topic-backlog/route'
 import { GET as scan } from '@/app/api/cron/social-topic-backlog/route'
 
-const mocks = vi.hoisted(() => ({ loadEvidence: vi.fn(), evidence: vi.fn(), download: vi.fn(), auth: vi.fn(), dispatch: vi.fn(), rpc: vi.fn(), from: vi.fn(), model: vi.fn(), create: vi.fn(), list: vi.fn(), get: vi.fn(), update: vi.fn() }))
+const mocks = vi.hoisted(() => ({ budget: vi.fn(), loadEvidence: vi.fn(), evidence: vi.fn(), download: vi.fn(), auth: vi.fn(), dispatch: vi.fn(), rpc: vi.fn(), from: vi.fn(), model: vi.fn(), create: vi.fn(), list: vi.fn(), get: vi.fn(), update: vi.fn() }))
 vi.mock('server-only', () => ({}))
 vi.mock('@/lib/supabase', () => ({ supabaseAdmin: { from: mocks.from, rpc: mocks.rpc,
   storage: { from: (bucket: string) => { expect(bucket).toBe('social-content'); return { download: mocks.download } } } } }))
 vi.mock('./social-facebook-evidence', () => ({
   verifyFacebookEvidence: mocks.evidence,
   loadFacebookResearchEvidence: mocks.loadEvidence,
+}))
+vi.mock('../scripts/social-calendar-budget', async importOriginal => ({
+  ...await importOriginal<typeof import('../scripts/social-calendar-budget')>(),
+  assertCalendarBudget: mocks.budget,
 }))
 vi.mock('../scripts/social-calendar-role-model', () => ({ completeRole: mocks.model }))
 vi.mock('./social-calendar-role-transport', () => ({ dispatchCalendarRole: mocks.dispatch }))
@@ -394,6 +398,73 @@ function stage() {
     replay: () => coordinateAuthorizedDraft(input),
   }
 }
+async function enforceRealBudget() {
+  const actual = await vi.importActual<typeof import('../scripts/social-calendar-budget')>('../scripts/social-calendar-budget')
+  mocks.budget.mockImplementation(actual.assertCalendarBudget)
+}
+
+it('preserves pending authorization and rejects direct coordination under the real zero cap', async () => {
+  const { replay } = stage()
+  calendar.social_content_id = null
+  tables.social_content_queue = []
+  await enforceRealBudget()
+  const original = structuredClone(tables)
+  const response = await authorize(new NextRequest('http://localhost/', { method: 'POST' }), { params: { id: calendar.id } })
+  expect(response.status).toBe(409)
+  expect(await response.json()).toEqual({
+    error: expect.stringContaining('$0'), production: { status: 'blocked' }, external_execution: false,
+  })
+  expect((await replay()).blocker).toContain('$0')
+  expect(mocks.budget).toHaveBeenCalledTimes(2)
+  expect(mocks.create).not.toHaveBeenCalled()
+  expect(mocks.dispatch).not.toHaveBeenCalled()
+  expect(mocks.model).not.toHaveBeenCalled()
+  expect(mocks.rpc).not.toHaveBeenCalled()
+  expect(tables).toEqual(original)
+})
+
+it('retains generic staging redaction for an unrelated budget lookup failure', async () => {
+  const { start } = stage()
+  mocks.budget.mockImplementationOnce(() => { throw Error('private detail') })
+  expect(await start()).toEqual({
+    error: 'Check staging host, pending authorization, current receipt and Agent Ops history before continuing.',
+    production: { status: 'blocked' }, external_execution: false,
+  })
+  expect(calendar.authorization_status).toBe('pending')
+  expect(mocks.create).not.toHaveBeenCalled()
+})
+
+it('blocks repeated individual worker attempts before accessing the draft or starting a run', async () => {
+  facebook()
+  await enforceRealBudget()
+  const original = structuredClone(tables)
+  mocks.from.mockClear()
+  await expect(advance(null, 0)).rejects.toThrow(/\$0/)
+  await expect(advance(null, 0)).rejects.toThrow(/\$0/)
+  expect(mocks.from).not.toHaveBeenCalled()
+  expect(mocks.model).not.toHaveBeenCalled()
+  expect(mocks.create).not.toHaveBeenCalled()
+  expect(tables).toEqual(original)
+})
+
+it('keeps a finalized Facebook media checkpoint untouched on competing zero-budget resumes', async () => {
+  const { resume, ref } = await pauseFacebook()
+  await attachFacebookImage(ref)
+  await enforceRealBudget()
+  const original = structuredClone(tables)
+  mocks.from.mockClear()
+  for (const result of await Promise.all([resume(), resume()])) {
+    expect(result.status).toBe('blocked')
+    expect(result.blocker).toContain('$0')
+  }
+  await expect(advance(ref, 3)).rejects.toThrow(/\$0/)
+  expect(mocks.from).not.toHaveBeenCalled()
+  expect(mocks.dispatch).toHaveBeenCalledTimes(3)
+  expect(mocks.model).toHaveBeenCalledTimes(3)
+  expect(mocks.rpc).toHaveBeenCalledTimes(2)
+  expect(tables).toEqual(original)
+})
+
 it('uses the actual new calendar seed through automatic exact copy saving with no prior draft', async () => {
   const { start } = stage()
   calendar.social_content_id = null

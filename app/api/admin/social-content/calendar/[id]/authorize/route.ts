@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { verifyAdmin, isAuthError } from '@/lib/auth-server'
 import { authorizeCalendarDraftHandoff } from '@/lib/social-content-calendar-handoff'
+import { CALENDAR_SPEND_BLOCKER, CalendarSpendBlocked } from '@/scripts/social-calendar-budget'
 import { CALENDAR_SIDE_EFFECTS } from '@/lib/social-content-calendar'
 
 export const dynamic = 'force-dynamic'
@@ -37,8 +38,9 @@ export async function POST(
     })
   } catch (error) {
     if (process.env.SOCIAL_CALENDAR_COORDINATION === 'staging' && process.env.SOCIAL_CALENDAR_TARGET_ID === params.id) {
-      return NextResponse.json({ error: 'Check staging host, pending authorization, current receipt and Agent Ops history before continuing.',
-        production: { status: 'blocked' }, external_execution: false }, { status: 409 })
+      const message = error instanceof CalendarSpendBlocked ? CALENDAR_SPEND_BLOCKER
+        : 'Check staging host, pending authorization, current receipt and Agent Ops history before continuing.'
+      return NextResponse.json({ error: message, production: { status: 'blocked' }, external_execution: false }, { status: 409 })
     }
     console.error('[social-content-calendar] authorize handoff failed:', error)
     return NextResponse.json(

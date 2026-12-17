@@ -1,7 +1,9 @@
+import { assertCalendarBudget, CalendarSpendBlocked } from './social-calendar-budget'
 import { readRoleSigner } from './social-calendar-signer'
 import { closeSync, openSync, readFileSync, writeFileSync } from 'node:fs'
 
 async function run() {
+  assertCalendarBudget()
   const [mode, calendarId, ...args] = process.argv.slice(2)
   if (mode === 'resume-facebook') {
     const [controlId, version] = args
@@ -28,7 +30,7 @@ async function run() {
     console.log(JSON.stringify({ stages: reference.run_ids.length, independent_reviews: 0, publishing: false }))
   } finally { closeSync(fd) }
 }
-run().catch(() => {
-  console.error('Blocked. Check the calendar work item, approved evidence, saved copy, Agent Ops identity and prior run. Never retry an unresolved run.')
+run().catch(error => {
+  console.error(error instanceof CalendarSpendBlocked ? error.message : 'Blocked. Check the calendar work item, approved evidence, saved copy, Agent Ops identity and prior run. Never retry an unresolved run.')
   process.exitCode = 1
 })

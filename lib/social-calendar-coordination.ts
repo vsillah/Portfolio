@@ -1,3 +1,4 @@
+import { assertCalendarBudget, CalendarSpendBlocked } from '../scripts/social-calendar-budget'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { startAgentRun } from './agent-run'
@@ -81,6 +82,7 @@ async function onlyRuns(scope: Scope, ids: string[]) {
 async function coordinate(input: Authorization, receipt: string) {
   const { calendarId, actor } = input
   if (!stagingTarget(calendarId, receipt) || process.env.SOCIAL_AGENT_SIGNING_KEY_FILE) throw Error(stop)
+  assertCalendarBudget()
   const scope = await loadProductionScope(admin, calendarId, receipt)
   editable(scope)
   if (scope.queue.post_text !== input.seed || scope.queue.id !== input.draftId || scope.base.work_id !== input.workId
@@ -165,7 +167,8 @@ async function progress(scope: Scope, ref: ProductionReference, actor: string, n
 export async function coordinateAuthorizedDraft(input: Authorization) {
   try {
     return await coordinate(input, process.env.SOCIAL_CALENDAR_RECEIPT_ID || '')
-  } catch {
+  } catch (error) {
+    if (error instanceof CalendarSpendBlocked) return { status: 'blocked', blocker: error.message }
     // The internal authorization is already committed. Never request a
     // replacement authorization or leak provider, artifact or database errors.
     return { status: 'blocked', blocker: stop }
@@ -179,6 +182,7 @@ export async function resumeFacebookProduction(calendarId: string, controlId: st
     const receipt = process.env.SOCIAL_CALENDAR_RECEIPT_ID || ''
     if (!stagingTarget(calendarId, receipt) || process.env.SOCIAL_AGENT_SIGNING_KEY_FILE
       || !z.uuid().safeParse(controlId).success || !timestamp.safeParse(finalVersion).success) throw Error(stop)
+    assertCalendarBudget()
     const scope = await loadProductionScope(admin, calendarId, receipt)
     editable(scope)
     if (!scope.base.facebook || scope.queue.updated_at !== finalVersion) throw Error(stop)
@@ -202,6 +206,7 @@ export async function resumeFacebookProduction(calendarId: string, controlId: st
     if (claim.error || claim.data?.id !== controlId) throw Error(stop)
     return await progress(scope, ref, actor, nonce)
   } catch (error) {
+    if (error instanceof CalendarSpendBlocked) return { status: 'blocked', blocker: error.message }
     return { status: 'blocked', blocker: error instanceof Error && error.message === MEDIA_REQUIRED ? MEDIA_REQUIRED : stop }
   }
 }

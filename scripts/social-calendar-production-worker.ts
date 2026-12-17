@@ -1,6 +1,7 @@
 import { createPrivateKey, createPublicKey, randomUUID, sign } from 'node:crypto'
 import { AGENT_ORGANIZATION } from '../lib/agent-organization'
 import { attachAgentArtifact, recordAgentEvent, startAgentRun } from '../lib/agent-run'
+import { assertCalendarBudget, CALENDAR_OUTPUT_TOKENS } from './social-calendar-budget'
 import { completeRole } from './social-calendar-role-model'
 import { supabaseAdmin as admin } from '../lib/supabase'
 import { fingerprint, REVIEW_SEQUENCE, reviewTime, timestamp } from '../lib/social-calendar-five-reviews'
@@ -33,7 +34,7 @@ function request(scope: Scope, prior: SignedResult[], runId: string, model: stri
         observed_at: source.observed_at, artifact_sha256: source.metadata.artifact_sha256 },
       ...(scope.media && i >= 3 && { approved_image_alt: scope.media.alt }),
       prior: prior.map(r => ({ stage: r.stage, output: r.output })) }),
-    maxTokens: 1800, temperature: 0.2,
+    maxTokens: CALENDAR_OUTPUT_TOKENS, temperature: 0.2,
     costContext: { agentRunId: runId, reference: { type: 'agent_work_item', id: scope.base.work_id },
       metadata: { operation: PRODUCTION, stage: REVIEW_SEQUENCE[i] } },
   }
@@ -41,6 +42,7 @@ function request(scope: Scope, prior: SignedResult[], runId: string, model: stri
 
 export async function advanceProduction(calendarId: string, receiptId: string, previous: ProductionReference | null,
   agentKey: string, signer: string, model: string) {
+  assertCalendarBudget()
   const scope = await loadProductionScope(admin, calendarId, receiptId)
   const ref: ProductionReference = previous ?? { receipt_id: receiptId, seed_updated_at: timestamp.parse(scope.queue.updated_at),
     seed_sha256: draftPin(scope.calendar, scope.queue), run_ids: [], chain_sha256: fingerprint([]) }
