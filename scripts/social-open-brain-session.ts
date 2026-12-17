@@ -1,10 +1,12 @@
+import { X509Certificate } from 'node:crypto'
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs'
 import { get } from 'node:https'
 import { Socket } from 'node:net'
 import { join } from 'node:path'
 import { checkServerIdentity, rootCertificates, type TLSSocket } from 'node:tls'
 import type { ClientConfig } from 'pg'
-import { fingerprint } from '../lib/social-calendar-five-reviews'
+import { fingerprint, sha256 } from '../lib/social-calendar-five-reviews'
+import { stagingPoolerRoot } from './social-open-brain-session-ca'
 import { ownerTarget, syncSocialProjection, type Database } from './social-open-brain-store'
 
 const project = 'xxissfhcdjivuhxwjyhv'
@@ -12,8 +14,20 @@ const pool = 'aws-0-us-west-2.pooler.supabase.com'
 const management = 'api.supabase.com'
 const stagingUrl = 'https://' + project + '.supabase.co'
 const blocked = () => Error('Staging session verification failed')
-const tls = (host: string) => ({
-  ca: [...rootCertificates], rejectUnauthorized: true, minVersion: 'TLSv1.2' as const, servername: host,
+
+function verifiedPoolerRoot() {
+  const root = new X509Certificate(stagingPoolerRoot)
+  const now = Date.now()
+  // A PEM parser can ignore trailing certificates. Require exactly one root.
+  if (root.toString() !== stagingPoolerRoot || !root.ca || !root.checkIssued(root) || !root.verify(root.publicKey)
+    || sha256(root.raw) !== '807025ad50d4ed219d2c9c7d299c004f824eb00cf7f65afef607d07b72e6cafa'
+    || !(Date.parse(root.validFrom) <= now && now < Date.parse(root.validTo))) throw blocked()
+  return stagingPoolerRoot
+}
+
+const tls = (host: typeof pool | typeof management) => ({
+  ca: host === pool ? [verifiedPoolerRoot()] : [...rootCertificates],
+  rejectUnauthorized: true, minVersion: 'TLSv1.2' as const, servername: host,
   checkServerIdentity: (name: string, cert: Parameters<typeof checkServerIdentity>[1]) =>
     name === host ? checkServerIdentity(host, cert) : blocked(),
 })

@@ -1,12 +1,12 @@
 // @vitest-environment node
 import { execFileSync } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { randomUUID, X509Certificate } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Duplex } from 'node:stream'
-import { createSecureContext, TLSSocket } from 'node:tls'
+import { createSecureContext, rootCertificates, TLSSocket } from 'node:tls'
 import { PGlite } from '@electric-sql/pglite'
 import { serialize } from 'pg-protocol'
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
@@ -15,6 +15,7 @@ import { fingerprint, sha256 } from '../lib/social-calendar-five-reviews'
 import { SOCIAL_SCOPE } from '../lib/social-open-brain'
 import { checkProjectionTarget, localSocialProjection, ProjectionCommitUnknown, syncSocialProjection } from './social-open-brain-store'
 import { syncStagingSession } from './social-open-brain-session'
+import * as rootBundle from './social-open-brain-session-ca'
 
 const mock = vi.hoisted(() => ({
   wire: vi.fn(), get: vi.fn(), connect: vi.fn(), end: vi.fn(), query: vi.fn(), pin: vi.fn(), stat: vi.fn(),
@@ -115,7 +116,35 @@ beforeEach(async () => {
   await reviewOpenBrainProposal(proposal.id, 'approved', 'Approved public use', approver, root)
   snapshot = fingerprint(localSocialProjection(root, root, approver, new Date()))
 })
-afterEach(() => { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }) })
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }) })
+
+function expectPoolerTrust(ca: string[]) {
+  expect(ca).toHaveLength(1)
+  const cert = new X509Certificate(ca[0])
+  expect(cert.toString()).toBe(ca[0])
+  expect(cert.ca).toBe(true)
+  expect(sha256(cert.raw)).toBe('807025ad50d4ed219d2c9c7d299c004f824eb00cf7f65afef607d07b72e6cafa')
+}
+
+it.each(['different root', 'extra root', 'malformed', 'non-CA', 'not yet valid', 'expired'])(
+  'blocks a %s pooler certificate before management or pg access', async reason => {
+    const cert = new X509Certificate(rootBundle.stagingPoolerRoot)
+    if (reason === 'not yet valid' || reason === 'expired') {
+      vi.spyOn(Date, 'now').mockReturnValue(reason === 'expired' ? Date.parse(cert.validTo) : Date.parse(cert.validFrom) - 1)
+    } else if (reason === 'non-CA') {
+      vi.spyOn(X509Certificate.prototype, 'ca', 'get').mockReturnValue(false)
+    } else {
+      const other = rootCertificates.map(pem => new X509Certificate(pem)).find(x =>
+        x.ca && x.checkIssued(x) && x.verify(x.publicKey) && x.fingerprint256 !== cert.fingerprint256
+        && Date.parse(x.validFrom) <= Date.now() && Date.now() < Date.parse(x.validTo))!
+      const replacement = reason === 'extra root' ? cert.toString() + other.toString()
+        : reason === 'different root' ? other.toString() : 'invalid'
+      vi.spyOn(rootBundle, 'stagingPoolerRoot', 'get').mockReturnValue(replacement)
+    }
+    await expect(run()).rejects.toThrow()
+    expect(mock.get).not.toHaveBeenCalled()
+    expect(mock.connect).not.toHaveBeenCalled()
+  })
 
 it('requires an exact raw route, qualified tenant, staging runtime and independently protected pin', async () => {
   expect(() => checkProjectionTarget(target, project)).toThrow()
@@ -181,7 +210,12 @@ it('verifies the management endpoint and exact pg TLS options and preserves repl
   expect(options).toMatchObject({ host: pool, user: 'postgres.' + project, database: 'postgres', port: 5432,
     password: expect.any(Function), ssl: { rejectUnauthorized: true, servername: pool, minVersion: 'TLSv1.2' } })
   expect(options.password()).toBe('synthetic@value')
-  expect(options.ssl.ca.length).toBeGreaterThan(0)
+  expectPoolerTrust(options.ssl.ca)
+  const management = mock.get.mock.calls[0][0]
+  expect(management.servername).toBe('api.supabase.com')
+  expect(management.ca).toEqual([...rootCertificates])
+  expect(management.ca).not.toContain(options.ssl.ca[0])
+  expect(management.checkServerIdentity(pool, {})).toBeInstanceOf(Error)
   expect(options.ssl.checkServerIdentity('other', {})).toBeInstanceOf(Error)
   expect(options.ssl.checkServerIdentity(pool, { subjectaltname: 'DNS:other.invalid' })).toBeInstanceOf(Error)
   expect(options.connectionString).toBeUndefined()
@@ -329,10 +363,15 @@ it('exercises pg over verified TLS and rejects a bad certificate, downgrade or t
         queueMicrotask(() => client.emit('connect'))
       },
     })
-    mock.wire.mockImplementation(options => new Client({ ...options, stream,
-      host: mode === 'wrong name' ? 'other.invalid' : pool,
-      ssl: { ...options.ssl, ca: mode === 'untrusted' ? [] : [readFileSync(cert)] },
-    }))
+    let verifiedSelection = false
+    mock.wire.mockImplementation(options => {
+      expectPoolerTrust(options.ssl.ca)
+      verifiedSelection = true
+      return new Client({ ...options, stream,
+        host: mode === 'wrong name' ? 'other.invalid' : pool,
+        ssl: mode === 'untrusted' ? options.ssl : { ...options.ssl, ca: [readFileSync(cert)] },
+      })
+    })
     let passwordSent = false
     commands = []
     server.once('data', bytes => {
@@ -379,6 +418,7 @@ it('exercises pg over verified TLS and rejects a bad certificate, downgrade or t
         expect(passwordSent).toBe(mode === 'reset')
         if (passwordSent) expect(commands.at(-1)).toBe('rollback')
       }
+      expect(verifiedSelection).toBe(true)
       expect(await state()).toEqual(mode === 'commit' ? { receipts: 1, heads: 1 } : { receipts: 0, heads: 0 })
     } finally { client.destroy(); server.destroy() }
   }
