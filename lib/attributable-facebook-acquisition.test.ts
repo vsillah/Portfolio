@@ -63,7 +63,7 @@ describe('attributable Facebook redacted acquisition', () => {
       candidate: records[0], comparables: records.slice(1), baselines: [baseline],
       evaluated_at: '2026-12-17T14:00:00.000Z',
       coverage, public_signal,
-      existing_redacted_counts: { retained_records: 6, eligible_records: 999, zero_metric_records: 0 },
+      existing_redacted_counts: { retained_records: 6, eligible_records: 6, zero_metric_records: 0 },
     }
     const result = qualifyFacebookAcquisition(input, facebookAcquisitionPacketSha256(input))
     expect(result.status).toBe('Scored')
@@ -78,7 +78,7 @@ describe('attributable Facebook redacted acquisition', () => {
     const result = qualifyFacebookAcquisition({
       candidate: null, comparables: [], baselines: [], evaluated_at: '2026-12-17T14:00:00.000Z',
       existing_redacted_counts: { retained_records: 0, eligible_records: 0, zero_metric_records: 0 },
-    }, null)
+    })
     expect(result.status).toBe('Unscored')
     expect(result.qualification).toBe('missing_evidence')
     expect(result.counts).toMatchObject({ missing_observations: 6, zero_metric_observations: 0, eligible_observations: 0 })
@@ -100,7 +100,7 @@ describe('attributable Facebook redacted acquisition', () => {
       candidate: drifted, comparables: [aliased, mixedPage, ...records.slice(3), null as never],
       baselines: [futureBaseline], evaluated_at: '2026-12-17T14:00:00.000Z', coverage, public_signal,
     }
-    const result = qualifyFacebookAcquisition(input, facebookAcquisitionPacketSha256({ candidate: records[0], comparables: records.slice(1), baselines: [baseline], evaluated_at: input.evaluated_at, coverage, public_signal }))
+    const result = qualifyFacebookAcquisition(input, facebookAcquisitionPacketSha256({ candidate: records[0], comparables: records.slice(1), baselines: [baseline], coverage, public_signal }))
     expect(result.status).toBe('Unscored')
     expect(result.blockers).toEqual(expect.arrayContaining([
       { code: 'trusted_provenance_invalid', count: 6 },
@@ -149,5 +149,25 @@ describe('attributable Facebook redacted acquisition', () => {
     expect(result.blockers).toEqual(expect.arrayContaining([
       { code: 'trusted_provenance_invalid', count: expect.any(Number) },
     ]))
+  })
+
+  it('rejects an otherwise valid extra comparable when the validator excludes it', () => {
+    const { records, baseline, coverage, public_signal } = retainedFixture()
+    const excluded = structuredClone(records[5])
+    excluded.observation.object_id = '2000'
+    excluded.observation.object_url = excluded.observation.source_url = 'https://www.facebook.com/portfolio/posts/2000'
+    excluded.observation.policy.object_id = '2000'
+    excluded.observation.provenance.record_id = 'record-2000'
+    excluded.observation.policy.observation_id = 'record-2000'
+    excluded.observation.policy.approval = { ...excluded.observation.policy.approval, policy_sha256: '' }
+    excluded.observation.policy.approval.policy_sha256 = policyApprovalSha256(excluded.observation.policy)
+    excluded.observation.metric.name = 'different_metric'
+    excluded.trusted_provenance.source_record_id = 'record-2000'
+    excluded.trusted_provenance.normalized_record_sha256 = facebookNormalizedRecordSha256(excluded.observation, baseline)
+    const input = { candidate: records[0], comparables: [...records.slice(1), excluded], baselines: [baseline], evaluated_at: '2026-12-17T14:00:00.000Z', coverage, public_signal }
+    const result = qualifyFacebookAcquisition(input, facebookAcquisitionPacketSha256(input))
+    expect(result.status).toBe('Unscored')
+    expect(result.validator.excluded_count).toBeGreaterThan(0)
+    expect(result.blockers).toContainEqual({ code: 'excluded_comparable', count: expect.any(Number) })
   })
 })
