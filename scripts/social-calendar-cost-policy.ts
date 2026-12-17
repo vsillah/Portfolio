@@ -1,16 +1,18 @@
-import type { LlmJsonResponse } from '../lib/llm-dispatch'
+export type ClaimParameters = [scope: string, plan: string, position: number, request: string, totalMicros: number]
 
 export type CalendarCostPolicy = {
+  enabled: boolean
   capMicros: number
   scopeSha256: string | null
+  // Independently authenticated provider ceilings for the full plan, then
+  // the exact current request once its predecessor and run ID are known.
   verifiedBounds: unknown
-  // Only a durable, exclusive reservation for the entire chain may return
-  // a single-use operation bound to this exact verified request.
-  reserve: ((scope: string, totalMicros: number, requestSha256: string) => (() => Promise<LlmJsonResponse>) | null) | null
+  verifiedRequest: unknown
+  reserve: { query: (sql: string, params: ClaimParameters) => Promise<unknown> } | null
 }
 
-// No trusted provider ceilings or shared reservation service exist here.
-// A worker, caller, environment flag or local file cannot supply either.
+// No enrolled provider guarantee, activation or SQL transport. No caller,
+// environment variable, local file or worker can supply a grant.
 export function readCalendarCostPolicy(): CalendarCostPolicy {
-  return { capMicros: 0, scopeSha256: null, verifiedBounds: null, reserve: null }
+  return { enabled: false, capMicros: 0, scopeSha256: null, verifiedBounds: null, verifiedRequest: null, reserve: null }
 }

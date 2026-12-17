@@ -1,102 +1,135 @@
 // @vitest-environment node
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { fingerprint, REVIEW_SEQUENCE } from '../lib/social-calendar-five-reviews'
+import { fingerprint } from '../lib/social-calendar-five-reviews'
 import { generateJsonCompletion } from '../lib/llm-dispatch'
-import { assertCalendarBudget, CALENDAR_OUTPUT_TOKENS, CalendarSpendBlocked } from './social-calendar-budget'
+import { assertCalendarBudget, calendarSpendScope, CalendarSpendBlocked, MAX_CHAIN_MICROS } from './social-calendar-budget'
+import { claimCalendarTurn, CalendarClaimUncertain } from './social-calendar-budget-claim'
+import { calendarBudgetFixture } from './social-calendar-budget-fixture'
 import * as policy from './social-calendar-cost-policy'
 import { completeRole } from './social-calendar-role-model'
 
 vi.mock('../lib/llm-dispatch', () => ({ generateJsonCompletion: vi.fn() }))
+const dispatch = vi.mocked(generateJsonCompletion)
+const granted = { rowCount: 1, rows: [{ claimed: true }] }
 
-const scope = fingerprint({ calendar: 'fixture', receipt: 'synthetic', seed: 'version-1' })
-function request(index = 0) {
-  return { model: 'gpt-4o-mini', systemPrompt: 'fixture', userPrompt: 'draft',
-    maxTokens: CALENDAR_OUTPUT_TOKENS, costContext: { metadata: { stage: REVIEW_SEQUENCE[index] } } }
-}
-function fixture() {
-  const dispatch = vi.fn(async () => ({ model: 'synthetic', provider: 'openai' as const, content: '{}' }))
-  const expected = fingerprint({ ...request(), singleAttempt: true })
-  const reserve = vi.fn((key: string, amount: number, hash: string) =>
-    key === scope && amount === 97 && hash === expected ? dispatch : null)
-  // Each turn costs ceil(1.001) + ceil(3.6) + 3 = 9 microdollars.
-  const turns = ['production', 'review'].flatMap(phase => REVIEW_SEQUENCE.map((role, i) => ({
-    role, phase, runtime: i < 3 ? 'n8n' : 'codex', model: 'gpt-4o-mini',
-    maxInputTokens: 1001, maxOutputTokens: 1800,
-    inputMicrosPerMillion: 1000, outputMicrosPerMillion: 2000, allFeesMicros: 3,
-  })))
-  const budget = { scopeSha256: scope, capMicros: 97, reserve, verifiedBounds: {
-    scopeSha256: scope, fixedFeesMicros: 7, turns,
-  } }
-  vi.spyOn(policy, 'readCalendarCostPolicy').mockReturnValue(budget)
-  return { dispatch, reserve, turns, budget }
+function fixture(position = 1, coordinated = true) {
+  const query = vi.fn(async (_sql: string, _params: policy.ClaimParameters): Promise<unknown> => granted)
+  const chain = calendarBudgetFixture({ query })
+  const current = chain.turn(position, coordinated)
+  const read = vi.spyOn(policy, 'readCalendarCostPolicy').mockReturnValue(current.policy)
+  const send = () => completeRole(current.request, coordinated, current.worker)
+  return { ...chain, ...current, query, read, send }
 }
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-12-17T15:00:00Z'))
+  dispatch.mockReset().mockResolvedValue({ provider: 'openai', model: 'gpt-4o-mini', content: '{}' })
   vi.stubEnv('NODE_ENV', 'development')
   for (const key of ['VITEST', 'SOCIAL_CALENDAR_TEST_MODE', 'VERCEL', 'VERCEL_ENV', 'VERCEL_URL', 'VERCEL_TARGET_ENV'])
     vi.stubEnv(key, undefined)
   vi.stubEnv('SOCIAL_CALENDAR_ALLOW_MODEL', 'staging')
 })
-afterEach(() => {
-  expect(generateJsonCompletion).not.toHaveBeenCalled()
-  vi.restoreAllMocks()
-  vi.unstubAllEnvs()
-})
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.useRealTimers() })
 
-it('keeps all direct and coordinated calls at zero despite local price, model and flag overrides', () => {
+it('keeps direct and coordinated workers at zero despite local price, model and flag overrides', () => {
   vi.stubEnv('SOCIAL_CALENDAR_BUDGET_USD', '9')
   vi.stubEnv('SOCIAL_PRODUCTION_MODEL', 'free')
-  expect(policy.readCalendarCostPolicy()).toEqual({ capMicros: 0, scopeSha256: null, verifiedBounds: null, reserve: null })
-  for (const coordinated of [true, false]) {
+  expect(policy.readCalendarCostPolicy()).toEqual({ enabled: false, capMicros: 0, scopeSha256: null,
+    verifiedBounds: null, verifiedRequest: null, reserve: null })
+  const query = vi.fn()
+  const { request, worker } = calendarBudgetFixture({ query }).turn(1)
+  for (const mode of [true, false]) {
     for (const model of ['gpt-4o-mini', 'local', 'unknown']) {
-      const forged = { ...request(), model, capMicros: 999999, free: true, allFeesMicros: 0 }
-      expect(() => completeRole(forged, coordinated)).toThrow(CalendarSpendBlocked)
+      const forged = { ...request, model, capMicros: 999999, free: true, allFeesMicros: 0 }
+      expect(() => completeRole(forged, mode, worker)).toThrow(CalendarSpendBlocked)
     }
   }
+  expect(query).not.toHaveBeenCalled()
+  expect(dispatch).not.toHaveBeenCalled()
 })
 
-it('preflights without a claim, then reserves the full ten-turn upper bound before dispatch', async () => {
-  const { dispatch, reserve } = fixture()
-  assertCalendarBudget()
-  expect(reserve).not.toHaveBeenCalled()
-  await completeRole(request(), true)
-  expect(reserve).toHaveBeenCalledExactlyOnceWith(scope, 97, fingerprint({ ...request(), singleAttempt: true }))
-  expect(reserve).toHaveBeenCalledBefore(dispatch)
-  expect(dispatch).toHaveBeenCalledOnce()
+it('binds one immutable source and seed across the saved copy, mode and media pause', () => {
+  const scope = {
+    base: { version: 'synthetic', work_id: 'work', work_sha256: fingerprint('work'), calendar: { id: 'slot' },
+      sources: {}, authorization_sha256: fingerprint('owner'), social_content_id: 'draft',
+      source_sha256: fingerprint('approved'), external_execution: false },
+    agents: [{ id: 'worker', runtime: 'codex' as const }],
+  }
+  const seed = { receipt_id: 'teaching', seed_sha256: fingerprint('seed'), seed_updated_at: new Date().toISOString(),
+    run_ids: [], chain_sha256: fingerprint([]) }
+  const first = calendarSpendScope(scope, seed)
+  const resumed = { ...seed, coordination_id: 'control', run_ids: ['1', '2', '3'], chain_sha256: fingerprint('prior') }
+  expect(calendarSpendScope(scope, resumed)).toBe(first)
+  expect(calendarSpendScope(scope, { ...resumed, seed_sha256: fingerprint('edited') })).not.toBe(first)
+  scope.base.source_sha256 = fingerprint('replaced')
+  expect(calendarSpendScope(scope, resumed)).not.toBe(first)
+})
+
+it('fits ten ordered turns exactly, including the media pause and five offline review claims', async () => {
+  const chain = fixture()
+  expect(assertCalendarBudget()).toMatchObject({ totalMicros: 97, planSha256: chain.planSha256 })
+  expect(chain.query).not.toHaveBeenCalled()
+  for (let position = 1; position <= 10; position++) {
+    if (position === 4) vi.setSystemTime(Date.now() + 10 * 60_000)
+    const current = chain.turn(position)
+    chain.read.mockReturnValue(current.policy)
+    if (position <= 5) {
+      await completeRole(current.request, true, current.worker)
+      expect(dispatch).toHaveBeenNthCalledWith(position, current.request)
+    } else {
+      expect(() => completeRole(current.request, true, current.worker)).toThrow(CalendarSpendBlocked)
+      await claimCalendarTurn(current.request, current.worker, true)
+    }
+    expect(chain.query).toHaveBeenNthCalledWith(position,
+      'select social_calendar_spend.claim_turn($1::text,$2::text,$3::integer,$4::text,$5::bigint) as claimed',
+      [chain.scopeSha256, chain.planSha256, position, current.policy.verifiedRequest.requestSha256, 97])
+  }
+  expect(chain.query).toHaveBeenCalledTimes(10)
+  expect(chain.query).toHaveBeenCalledBefore(dispatch)
+  expect(dispatch).toHaveBeenCalledTimes(5)
 })
 
 it('treats zero as disabled even with an asserted free quote', () => {
-  const { budget, turns, reserve } = fixture()
-  budget.capMicros = budget.verifiedBounds.fixedFeesMicros = 0
-  for (const turn of turns) turn.inputMicrosPerMillion = turn.outputMicrosPerMillion = turn.allFeesMicros = 0
-  expect(() => completeRole(request(), false)).toThrow(CalendarSpendBlocked)
-  expect(reserve).not.toHaveBeenCalled()
+  const { policy, plan, send, query } = fixture()
+  policy.capMicros = plan.fixedFeesMicros = 0
+  for (const turn of plan.turns) turn.inputMicrosPerMillion = turn.outputMicrosPerMillion = turn.allFeesMicros = 0
+  expect(send).toThrow(CalendarSpendBlocked)
+  expect(query).not.toHaveBeenCalled()
 })
 
-it.each([0, 52, 96, -1, 97.5, Number.MAX_SAFE_INTEGER + 1])('rejects insufficient or invalid aggregate cap %s before any claim', cap => {
-  const { reserve, dispatch, budget } = fixture()
-  budget.capMicros = cap
-  expect(() => assertCalendarBudget()).toThrow(CalendarSpendBlocked)
-  expect(() => completeRole(request(4), false)).toThrow(CalendarSpendBlocked)
-  expect(reserve).not.toHaveBeenCalled()
+it('allows a strictly sub-$10 aggregate at its exact bound and blocks one micro more', () => {
+  const { policy, plan } = fixture()
+  policy.capMicros = MAX_CHAIN_MICROS
+  plan.fixedFeesMicros = MAX_CHAIN_MICROS - 90
+  expect(assertCalendarBudget().totalMicros).toBe(9_999_999)
+  plan.fixedFeesMicros++
+  expect(assertCalendarBudget).toThrow(CalendarSpendBlocked)
+})
+
+it.each([0, 52, 96, -1, 97.5, 10_000_000, Number.MAX_SAFE_INTEGER + 1])('rejects insufficient or invalid cap %s before any claim', cap => {
+  const { query, policy, send } = fixture()
+  policy.capMicros = cap
+  expect(assertCalendarBudget).toThrow(CalendarSpendBlocked)
+  expect(send).toThrow(CalendarSpendBlocked)
+  expect(query).not.toHaveBeenCalled()
   expect(dispatch).not.toHaveBeenCalled()
 })
 
 it.each([
   'unknown model', 'unknown runtime', 'missing fee', 'missing fixed fees', 'missing rate', 'missing input',
   'negative price', 'unsafe tokens', 'wrong output', 'review omitted', 'duplicated role', 'different scope',
-  'per-call cost', 'policy veto', 'no ledger', 'review fee overrun',
+  'per-call cost', 'policy veto', 'no ledger', 'review fee overrun', 'duplicate worker', 'wrong provider',
+  'unknown envelope', 'disabled', 'expired plan', 'future plan', 'changed registry', 'changed signer', 'modeled runtime',
 ])('fails closed before reservation on %s', failure => {
-  const { budget, turns, reserve, dispatch } = fixture()
+  const { policy, plan, query, send, worker } = fixture()
+  const { turns } = plan
   const last = turns[9]
   switch (failure) {
     case 'unknown model': last.model = 'gpt-unknown'; break
-    case 'unknown runtime': last.runtime = 'any'; break
+    case 'unknown runtime': Object.assign(last, { runtime: 'any' }); break
     case 'missing fee': Reflect.deleteProperty(last, 'allFeesMicros'); break
-    case 'missing fixed fees': Reflect.deleteProperty(budget.verifiedBounds, 'fixedFeesMicros'); break
+    case 'missing fixed fees': Reflect.deleteProperty(plan, 'fixedFeesMicros'); break
     case 'missing rate': Reflect.deleteProperty(last, 'outputMicrosPerMillion'); break
     case 'missing input': Reflect.deleteProperty(last, 'maxInputTokens'); break
     case 'negative price': last.inputMicrosPerMillion = -1; break
@@ -104,55 +137,109 @@ it.each([
     case 'wrong output': turns[0].maxOutputTokens--; break
     case 'review omitted': turns.pop(); break
     case 'duplicated role': last.role = turns[8].role; break
-    case 'different scope': budget.verifiedBounds.scopeSha256 = fingerprint('new version'); break
-    case 'per-call cost': budget.capMicros = 2_000_000; turns[0].allFeesMicros = 500_000; break
+    case 'different scope': plan.scopeSha256 = fingerprint('new version'); break
+    case 'per-call cost': policy.capMicros = 2_000_000; turns[0].allFeesMicros = 500_000; break
     case 'policy veto': last.maxInputTokens = 10_000_000; last.inputMicrosPerMillion = 0; break
-    case 'no ledger': Reflect.deleteProperty(budget, 'reserve'); break
+    case 'no ledger': Reflect.deleteProperty(policy, 'reserve'); break
     case 'review fee overrun': last.allFeesMicros++; break
+    case 'duplicate worker': last.workerKeySha256 = turns[8].workerKeySha256; break
+    case 'wrong provider': last.provider = 'anthropic'; break
+    case 'unknown envelope': Reflect.deleteProperty(plan, 'providerEnvelopeSha256'); break
+    case 'disabled': policy.enabled = false; break
+    case 'expired plan': plan.expiresAt = new Date().toISOString(); break
+    case 'future plan': plan.validFrom = plan.expiresAt; break
+    case 'changed registry': worker.registryId = last.registryId; break
+    case 'changed signer': worker.workerKeySha256 = last.workerKeySha256; break
+    case 'modeled runtime': worker.runtime = 'codex'; break
   }
-  expect(() => completeRole(request(), false)).toThrow(CalendarSpendBlocked)
-  expect(reserve).not.toHaveBeenCalled()
+  expect(send).toThrow(CalendarSpendBlocked)
+  expect(query).not.toHaveBeenCalled()
   expect(dispatch).not.toHaveBeenCalled()
 })
 
-it('rejects worker substitution and an ambiguous reservation without a provider fallback', () => {
-  const { reserve, dispatch } = fixture()
-  for (const change of [{ model: 'gpt-4o' }, { maxTokens: 1801 }, { costContext: undefined }]) {
-    expect(() => completeRole({ ...request(), ...change }, true)).toThrow(CalendarSpendBlocked)
-  }
-  expect(reserve).not.toHaveBeenCalled()
-  expect(() => completeRole({ ...request(), userPrompt: 'changed input' }, true)).toThrow(CalendarSpendBlocked)
-  expect(reserve).toHaveBeenCalledOnce()
-  reserve.mockImplementationOnce(() => { throw Error('unknown claim') })
-  expect(() => completeRole(request(), true)).toThrow(/unknown claim/)
-  expect(dispatch).not.toHaveBeenCalled()
-})
-
-it('shares one exclusive claim across roles, competing modes, lost responses and a fresh worker', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'synthetic-calendar-budget-'))
-  try {
-    const { budget, dispatch } = fixture()
-    dispatch.mockRejectedValueOnce(Error('lost response'))
-    const openLedger = () => (key: string, amount: number, hash: string) => {
-      try {
-        writeFileSync(join(root, key), JSON.stringify({ amount, hash }), { flag: 'wx', mode: 0o600 })
-        return dispatch
-      } catch { return null }
+it.each(['prompt', 'stage', 'run', 'phase', 'model', 'tokens', 'mode', 'evidence', 'missing grant', 'stale grant',
+  'unverified estimate', 'input overrun', 'wrong plan', 'wrong position', 'changed price', 'changed envelope'])(
+  'rejects an unauthorized request or token ceiling before SQL for %s', async change => {
+    const { policy, request, worker, plan, query } = fixture(4)
+    const proof = policy.verifiedRequest
+    switch (change) {
+      case 'prompt': request.userPrompt += ' extra'; break
+      case 'stage': request.costContext.metadata.stage = plan.turns[0].role; break
+      case 'run': request.costContext.agentRunId = request.costContext.reference.id; break
+      case 'phase': request.costContext.metadata.operation = 'review'; break
+      case 'model': request.model = 'gpt-4o'; break
+      case 'tokens': request.maxTokens++; break
+      case 'evidence': worker.inputSha256 = fingerprint('changed media'); break
+      case 'missing grant': Reflect.deleteProperty(policy, 'verifiedRequest'); break
+      case 'stale grant': proof.expiresAt = new Date().toISOString(); break
+      case 'unverified estimate': Object.assign(proof, { estimatedInputTokens: 1 }); break
+      case 'input overrun': proof.inputTokenCeiling++; break
+      case 'wrong plan': proof.planSha256 = fingerprint('other'); break
+      case 'wrong position': proof.position++; break
+      case 'changed price': plan.turns[0].inputMicrosPerMillion--; break
+      case 'changed envelope': proof.providerEnvelopeSha256 = fingerprint('substitute'); break
     }
-    const authority = { ...budget, reserve: openLedger() }
-    vi.mocked(policy.readCalendarCostPolicy).mockReturnValue(authority)
-    const attempts = await Promise.allSettled(REVIEW_SEQUENCE.map((_, i) =>
-      Promise.resolve().then(() => completeRole(request(i), i % 2 === 0))))
-    expect(attempts.every(a => a.status === 'rejected')).toBe(true)
-    expect(dispatch).toHaveBeenCalledOnce()
-    expect(JSON.parse(readFileSync(join(root, scope), 'utf8'))).toEqual({
-      amount: 97, hash: fingerprint({ ...request(), singleAttempt: true }),
-    })
-    vi.resetModules()
-    const fresh = await import('./social-calendar-cost-policy')
-    vi.spyOn(fresh, 'readCalendarCostPolicy').mockReturnValue({ ...budget, reserve: openLedger() })
-    const worker = await import('./social-calendar-role-model')
-    expect(() => worker.completeRole(request(3), false)).toThrow(/disabled/)
-    expect(dispatch).toHaveBeenCalledOnce()
-  } finally { rmSync(root, { force: true, recursive: true }) }
+    await expect(completeRole(request, change !== 'mode', worker)).rejects.toThrow(CalendarSpendBlocked)
+    expect(query).not.toHaveBeenCalled()
+    expect(dispatch).not.toHaveBeenCalled()
+  })
+
+it.each(['no', 'uncertain', 'ambiguous', 'expired', 'withdrawn', 'replaced'])('does not dispatch or retry after %s claim', async state => {
+  const { send, query, policy } = fixture()
+  query.mockImplementationOnce(async () => {
+    if (state === 'uncertain') throw Error('private transport detail')
+    if (state === 'no') return { rowCount: 1, rows: [{ claimed: false }] }
+    if (state === 'ambiguous') return { rowCount: 2, rows: [...granted.rows, ...granted.rows] }
+    if (state === 'expired') vi.setSystemTime(Date.now() + 3600_000)
+    if (state === 'withdrawn') policy.enabled = false
+    if (state === 'replaced') policy.verifiedRequest.inputTokenCeiling--
+    return granted
+  })
+  await expect(send()).rejects.toThrow(CalendarClaimUncertain)
+  expect(query).toHaveBeenCalledOnce()
+  expect(dispatch).not.toHaveBeenCalled()
+})
+
+it('dispatches only the authenticated snapshot even if caller input changes during SQL', async () => {
+  const { request, send, query } = fixture()
+  const original = structuredClone(request)
+  query.mockImplementationOnce(async () => {
+    request.userPrompt = 'substitution'
+    request.costContext.reference.id = 'swapped'
+    return granted
+  })
+  await send()
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith(original)
+})
+
+it('honors a model permission withdrawal while waiting for a confirmed claim', async () => {
+  const { send, query } = fixture()
+  query.mockImplementationOnce(async () => {
+    vi.stubEnv('SOCIAL_CALENDAR_ALLOW_MODEL', undefined)
+    return granted
+  })
+  await expect(send()).rejects.toThrow(/disabled/)
+  expect(query).toHaveBeenCalledOnce()
+  expect(dispatch).not.toHaveBeenCalled()
+})
+
+it('serializes contenders and rejects replay on a fresh worker after a lost dispatch response', async () => {
+  const { send, query, policy, request, worker } = fixture(1, false)
+  let consumed = false
+  query.mockImplementation(async () => {
+    const claimed = !consumed
+    consumed = true
+    return { rowCount: 1, rows: [{ claimed }] }
+  })
+  dispatch.mockRejectedValueOnce(Error('lost response'))
+  const attempts = await Promise.allSettled([send(), send()])
+  expect(attempts.every(a => a.status === 'rejected')).toBe(true)
+  expect(query).toHaveBeenCalledTimes(2)
+  expect(dispatch).toHaveBeenCalledOnce()
+  vi.resetModules()
+  const fresh = await import('./social-calendar-cost-policy')
+  vi.spyOn(fresh, 'readCalendarCostPolicy').mockReturnValue(policy)
+  const reloaded = await import('./social-calendar-role-model')
+  await expect(reloaded.completeRole(request, false, worker)).rejects.toThrow(/Reconcile/)
+  expect(dispatch).toHaveBeenCalledOnce()
 })

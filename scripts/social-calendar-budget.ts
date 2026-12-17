@@ -1,22 +1,28 @@
-import type { LlmJsonRequest } from '../lib/llm-dispatch'
-import { readCalendarCostPolicy } from './social-calendar-cost-policy'
 import { z } from 'zod'
 import { evaluateAgentBudget } from '../lib/agent-budget-policy'
 import { getModelProvider } from '../lib/constants/llm-models'
-import { digest, fingerprint, REVIEW_SEQUENCE } from '../lib/social-calendar-five-reviews'
+import { digest, fingerprint, REVIEW_SEQUENCE, reviewTime, timestamp } from '../lib/social-calendar-five-reviews'
+import { workerRuntime, type ProductionReference, type Scope } from '../lib/social-calendar-production'
+import { readCalendarCostPolicy } from './social-calendar-cost-policy'
 
 export const CALENDAR_OUTPUT_TOKENS = 1800
+export const MAX_CHAIN_MICROS = 9_999_999
 const million = BigInt(1_000_000)
 const micros = z.int().nonnegative()
 const turns = (['production', 'review'] as const).flatMap(phase => REVIEW_SEQUENCE.map(role => ({ phase, role })))
+const identity = z.strictObject({
+  phase: z.enum(['production', 'review']), role: z.enum(REVIEW_SEQUENCE), runtime: workerRuntime,
+  registryId: z.uuid(), workerKeySha256: digest, model: z.string().refine(id => getModelProvider(id) !== null),
+})
+export const calendarWorker = identity.extend({
+  scopeSha256: digest, position: z.int().min(1).max(turns.length), inputSha256: digest,
+})
+export type CalendarWorker = z.infer<typeof calendarWorker>
 const bounds = z.strictObject({
-  scopeSha256: digest,
+  scopeSha256: digest, providerEnvelopeSha256: digest, validFrom: timestamp, expiresAt: timestamp,
   fixedFeesMicros: micros,
-  turns: z.array(z.strictObject({
-    phase: z.enum(['production', 'review']),
-    role: z.enum(REVIEW_SEQUENCE),
-    runtime: z.enum(['n8n', 'codex', 'hermes', 'opencode']),
-    model: z.string().refine(id => getModelProvider(id) !== null),
+  turns: z.array(identity.extend({
+    provider: z.enum(['openai', 'anthropic']),
     maxInputTokens: z.int().positive(),
     maxOutputTokens: z.int().positive(),
     inputMicrosPerMillion: micros,
@@ -24,6 +30,12 @@ const bounds = z.strictObject({
     allFeesMicros: micros,
   })).length(turns.length),
 })
+
+// Pause/resume, mode, mutable copy, new run IDs and predecessor outputs must
+// never mint another scope. The signed stage input binds those per turn.
+export function calendarSpendScope({ base, agents }: Pick<Scope, 'base' | 'agents'>, ref: ProductionReference) {
+  return fingerprint({ base, agents, receipt: ref.receipt_id, seed: ref.seed_sha256, version: ref.seed_updated_at })
+}
 
 function charge(tokens: number, rate: number) {
   return (BigInt(tokens) * BigInt(rate) + million - BigInt(1)) / million
@@ -34,17 +46,24 @@ export class CalendarSpendBlocked extends Error {
   constructor() { super(CALENDAR_SPEND_BLOCKER) }
 }
 
-// Preflight is read-only. All entry points use this same all-in ceiling,
-// including the final dispatch guard. No caller can pass a quote or a limit.
-export function assertCalendarBudget() {
-  const { scopeSha256, capMicros, verifiedBounds, reserve } = readCalendarCostPolicy()
-  const parsed = bounds.safeParse(verifiedBounds)
-  if (!parsed.success || parsed.data.scopeSha256 !== scopeSha256
-    || !micros.safeParse(capMicros).success) throw new CalendarSpendBlocked()
+export function currentCeiling({ validFrom, expiresAt }: { validFrom: string, expiresAt: string }) {
+  const now = Date.now() * 1000
+  return reviewTime(validFrom) <= now && now < reviewTime(expiresAt)
+}
 
-  let total = BigInt(parsed.data.fixedFeesMicros)
-  for (const [i, turn] of parsed.data.turns.entries()) {
-    if (turn.phase !== turns[i].phase || turn.role !== turns[i].role
+// Read-only preflight, repeated for the actual worker before starting its run.
+export function assertCalendarBudget(worker?: CalendarWorker) {
+  const { enabled, scopeSha256, capMicros, verifiedBounds, reserve, verifiedRequest } = readCalendarCostPolicy()
+  const parsed = bounds.safeParse(verifiedBounds)
+  if (enabled !== true || !parsed.success || parsed.data.scopeSha256 !== scopeSha256
+    || !micros.safeParse(capMicros).success || capMicros === 0 || capMicros > MAX_CHAIN_MICROS
+    || !currentCeiling(parsed.data)
+    || typeof reserve?.query !== 'function') throw new CalendarSpendBlocked()
+
+  const plan = parsed.data
+  let total = BigInt(plan.fixedFeesMicros)
+  for (const [i, turn] of plan.turns.entries()) {
+    if (turn.phase !== turns[i].phase || turn.role !== turns[i].role || turn.provider !== getModelProvider(turn.model)
       || (turn.phase === 'production' && turn.maxOutputTokens !== CALENDAR_OUTPUT_TOKENS)) throw new CalendarSpendBlocked()
     const cost = charge(turn.maxInputTokens, turn.inputMicrosPerMillion)
       + charge(turn.maxOutputTokens, turn.outputMicrosPerMillion) + BigInt(turn.allFeesMicros)
@@ -56,13 +75,18 @@ export function assertCalendarBudget() {
       || !micros.safeParse(limit).success || cost > BigInt(limit)) throw new CalendarSpendBlocked()
     total += cost
   }
-  if (capMicros === 0 || total > BigInt(capMicros) || !reserve) throw new CalendarSpendBlocked()
-  return (request: LlmJsonRequest) => {
-    const stage = request.costContext?.metadata?.stage
-    const turn = parsed.data.turns.find(t => t.phase === 'production' && t.role === stage)
-    if (!turn || turn.model !== request.model || request.maxTokens !== turn.maxOutputTokens) throw new CalendarSpendBlocked()
-    const dispatch = reserve(scopeSha256, Number(total), fingerprint(request))
-    if (!dispatch) throw new CalendarSpendBlocked()
-    return dispatch()
+  for (const phase of ['production', 'review']) {
+    const group = plan.turns.filter(turn => turn.phase === phase)
+    if (new Set(group.map(turn => turn.registryId.toLowerCase())).size !== REVIEW_SEQUENCE.length
+      || new Set(group.map(turn => turn.workerKeySha256)).size !== REVIEW_SEQUENCE.length) throw new CalendarSpendBlocked()
   }
+  if (total > BigInt(capMicros)) throw new CalendarSpendBlocked()
+  if (worker) {
+    const turn = plan.turns[worker.position - 1]
+    if (!calendarWorker.safeParse(worker).success || worker.scopeSha256 !== scopeSha256
+      || worker.phase !== turn.phase || worker.role !== turn.role || worker.runtime !== turn.runtime
+      || worker.registryId !== turn.registryId || worker.workerKeySha256 !== turn.workerKeySha256
+      || worker.model !== turn.model) throw new CalendarSpendBlocked()
+  }
+  return { scopeSha256, planSha256: fingerprint({ capMicros, plan }), plan, totalMicros: Number(total), reserve, verifiedRequest }
 }

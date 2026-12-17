@@ -54,9 +54,9 @@ node_modules/.bin/tsx scripts/social-open-brain.ts sync-staging-session xxissfhc
 
 ## Calendar model spending
 
-**The live limit is $0 across all workers and reviews.** Portfolio lacks a provider-enforced all-in ceiling and a durable shared reservation. Automatic staging authorization returns 409 before creating a draft, work item or run. Individual workers and Facebook resume stop before claiming a turn. Keep any media checkpoint paused. Internal intake without model coordination remains available. No local model name, environment switch, signing key or prior approval can enable spending.
+**The live limit is $0 across all workers and reviews.** Automatic staging authorization returns 409 before creating a draft, work item or run. Individual workers and Facebook resume stop before claiming a turn. Keep any media checkpoint paused. Internal intake without model coordination remains available.
 
-The [budget guard](../../scripts/social-calendar-budget.ts) requires verified input and output token ceilings, exact model rates, per-turn fees and fixed charges including taxes for all five production turns and five separate reviews. It rounds each token charge up to whole USD microdollars and applies the existing runtime policy as an additional limit. A future implementation would need independent scope and price verification, a single durable reservation shared across roles, modes and restarts, and provider enforcement for the exact request. An unknown outcome must retain its reservation. Synthetic tests supply those dependencies only in memory and temporary files. The procedures below remain blocked pending a separately reviewed implementation.
+The [shared spending contract](calendar-spending.md) covers the five production turns and five separate reviews. The adapter has no live transport, independently verified provider ceilings, per-request attestation or activation. The procedures below remain blocked. Configuration flags and prior approvals cannot override the limit.
 
 ## Staging coordination
 

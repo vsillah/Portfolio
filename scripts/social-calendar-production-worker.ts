@@ -1,10 +1,10 @@
 import { createPrivateKey, createPublicKey, randomUUID, sign } from 'node:crypto'
 import { AGENT_ORGANIZATION } from '../lib/agent-organization'
 import { attachAgentArtifact, recordAgentEvent, startAgentRun } from '../lib/agent-run'
-import { assertCalendarBudget, CALENDAR_OUTPUT_TOKENS } from './social-calendar-budget'
+import { assertCalendarBudget, calendarSpendScope, CALENDAR_OUTPUT_TOKENS } from './social-calendar-budget'
 import { completeRole } from './social-calendar-role-model'
 import { supabaseAdmin as admin } from '../lib/supabase'
-import { fingerprint, REVIEW_SEQUENCE, reviewTime, timestamp } from '../lib/social-calendar-five-reviews'
+import { fingerprint, REVIEW_SEQUENCE, reviewTime, sha256, timestamp } from '../lib/social-calendar-five-reviews'
 import {
   assertCoordinationTurn, checkDraftTransition, draftPin, loadProductionScope, operationKey, PRODUCTION, productionKeys, readProduction,
   stageInput, stageOutput, verifyFacebookRuns, type ProductionReference, type Scope, type SignedResult,
@@ -56,7 +56,12 @@ export async function advanceProduction(calendarId: string, receiptId: string, p
   checkDraftTransition(scope, ref, prior)
   await assertCoordinationTurn(admin, scope, ref)
   const key = createPrivateKey(signer)
-  if (!createPublicKey(key).equals(productionKeys()[i])) throw Error()
+  const publicKey = createPublicKey(key)
+  if (!publicKey.equals(productionKeys()[i])) throw Error()
+  const worker = { scopeSha256: calendarSpendScope(scope, ref), inputSha256: fingerprint(expected),
+    phase: 'production' as const, position: i + 1, role: expected.agent_key, runtime: expected.runtime, model,
+    registryId: expected.agent_registry_id, workerKeySha256: sha256(publicKey.export({ type: 'spki', format: 'der' })) }
+  assertCalendarBudget(worker)
   const nonce = randomUUID()
   const idempotencyKey = operationKey(expected)
   const run = await startAgentRun({ agentKey, runtime: expected.runtime, kind: PRODUCTION, status: 'queued',
@@ -79,7 +84,8 @@ export async function advanceProduction(calendarId: string, receiptId: string, p
     const checked = await readProduction(admin, claimed, ref, new Date())
     checkDraftTransition(claimed, ref, checked)
     if (fingerprint(stageInput(claimed, ref, checked)) !== fingerprint(expected)) throw Error()
-    const response = await completeRole(request(scope, prior, run.id, model), Boolean(ref.coordination_id))
+    if (calendarSpendScope(claimed, ref) !== worker.scopeSha256) throw Error()
+    const response = await completeRole(request(claimed, checked, run.id, model), Boolean(ref.coordination_id), worker)
     const output = stageOutput(i, JSON.parse(response.content), scope.source)
     const fresh = await loadProductionScope(admin, calendarId, receiptId)
     await verifyFacebookRuns(admin, fresh, ref, run.id)
