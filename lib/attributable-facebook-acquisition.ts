@@ -227,6 +227,7 @@ function inspect(recordValue: unknown, baseline: Baseline | null, coverage: Face
     || policy.observation_id !== provenance.record_id || policy.policy_version !== observation.source_policy_version
     || policy.evidence_version !== observation.evidence_version || observation.scoring_version !== ATTRIBUTABLE_PERFORMANCE_VERSION
     || !text(observation.baseline_id) || !text(observation.baseline_version) || !text(observation.evidence_version) || !text(observation.source_policy_version)
+    || !text(observation.cohort_id) || !text(observation.collector_version)
     || policy.expiry_basis !== 'approved_source_class_policy' || time(policy.issued_at) === null
     || time(policy.expires_at) === null || time(policy.issued_at)! > evaluatedAt || time(policy.expires_at)! <= evaluatedAt || time(policy.issued_at)! >= time(policy.expires_at)!
     || rights.privacy_cleared !== true || rights.rights_cleared !== true || !text(rights.rights_basis)
@@ -312,7 +313,7 @@ export function qualifyFacebookAcquisition(input: {
   const redactedMatches = redacted ? redacted.retained_records === supplied && redacted.eligible_records === valid.length && redacted.zero_metric_records === zeroMetric : null
   if (redacted && !redactedMatches) add(blockers, 'redacted_count_mismatch')
   const coverage = input.coverage ?? null
-  const candidatePolicy = record(input.candidate?.observation.policy)
+  const candidatePolicy = record(input.candidate?.observation?.policy)
   const candidateApproval = record(candidatePolicy?.approval)
   const coverageValid = !input.candidate || Boolean(coverage && text(coverage.account_id) && canonicalFacebookAccount(coverage.account_url)
     && text(coverage.coverage_identity) && canonicalFacebookObject(input.candidate.observation)

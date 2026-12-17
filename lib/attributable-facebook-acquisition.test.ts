@@ -171,4 +171,33 @@ describe('attributable Facebook redacted acquisition', () => {
     expect(result.validator.excluded_count).toBeGreaterThan(0)
     expect(result.blockers).toContainEqual({ code: 'excluded_comparable', count: expect.any(Number) })
   })
+
+  it.each([
+    ['future policy', (input: any, observation: any) => { observation.policy.issued_at = '2026-12-18T14:00:00.000Z' }],
+    ['wrong source class', (_input: any, observation: any) => { observation.policy.source_class = 'external_creator' }],
+    ['unversioned observation', (_input: any, observation: any) => { delete observation.scoring_version }],
+    ['duplicate attribution', (input: any, observation: any) => {
+      observation.provenance.record_id = input.comparables[0].observation.provenance.record_id
+      observation.policy.observation_id = observation.provenance.record_id
+      input.candidate.trusted_provenance.source_record_id = observation.provenance.record_id
+    }],
+    ['exactly seven-day-old observation', (input: any, observation: any) => {
+      observation.observed_at = observation.observation_window.end = input.candidate.trusted_provenance.window_end = '2026-12-10T14:00:00.000Z'
+      observation.published_at = observation.observation_window.start = input.candidate.trusted_provenance.window_start = '2026-12-03T14:00:00.000Z'
+    }],
+    ['reversed baseline timing', (input: any) => { input.baselines[0].computed_at = '2025-12-17T12:00:00.000Z' }],
+  ] as const)('keeps %s Unscored without throwing', (_title, mutate) => {
+    const { records, baseline, coverage, public_signal } = retainedFixture()
+    const input: any = { candidate: records[0], comparables: records.slice(1), baselines: [baseline], evaluated_at: '2026-12-17T14:00:00.000Z', coverage, public_signal }
+    mutate(input, input.candidate.observation)
+    input.candidate.observation.policy.approval.policy_sha256 = policyApprovalSha256(input.candidate.observation.policy)
+    input.coverage.current_source_policy_sha256 = input.candidate.observation.policy.approval.policy_sha256
+    input.baselines[0].receipt_sha256 = baselineReceiptSha256(input.baselines[0])
+    for (const item of records) {
+      item.trusted_provenance.normalized_record_sha256 = facebookNormalizedRecordSha256(item.observation, input.baselines[0])
+      item.trusted_provenance.baseline_receipt_sha256 = input.baselines[0].receipt_sha256
+    }
+    expect(() => qualifyFacebookAcquisition(input, facebookAcquisitionPacketSha256(input))).not.toThrow()
+    expect(qualifyFacebookAcquisition(input, facebookAcquisitionPacketSha256(input)).status).toBe('Unscored')
+  })
 })
