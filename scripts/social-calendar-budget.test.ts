@@ -90,11 +90,24 @@ it('fits ten ordered turns exactly, including the media pause and five offline r
   expect(dispatch).toHaveBeenCalledTimes(5)
 })
 
-it('treats zero as disabled even with an asserted free quote', () => {
+it.each([0, 97])('rejects zero-total quotes under a %s microdollar cap', cap => {
   const { policy, plan, send, query } = fixture()
-  policy.capMicros = plan.fixedFeesMicros = 0
+  policy.capMicros = cap
+  plan.fixedFeesMicros = 0
   for (const turn of plan.turns) turn.inputMicrosPerMillion = turn.outputMicrosPerMillion = turn.allFeesMicros = 0
   expect(send).toThrow(CalendarSpendBlocked)
+  expect(query).not.toHaveBeenCalled()
+})
+
+it.each(['inputMicrosPerMillion', 'outputMicrosPerMillion'] as const)('matches the SQL unit limit on %s', field => {
+  const { policy, plan, query } = fixture()
+  policy.capMicros = MAX_CHAIN_MICROS
+  const review = plan.turns[9]
+  review.maxInputTokens = review.maxOutputTokens = 1
+  review[field] = 1_000_000_000
+  expect(assertCalendarBudget().totalMicros).toBe(1092)
+  review[field]++
+  expect(assertCalendarBudget).toThrow(CalendarSpendBlocked)
   expect(query).not.toHaveBeenCalled()
 })
 
@@ -121,6 +134,7 @@ it.each([
   'negative price', 'unsafe tokens', 'wrong output', 'review omitted', 'duplicated role', 'different scope',
   'per-call cost', 'policy veto', 'no ledger', 'review fee overrun', 'duplicate worker', 'wrong provider',
   'unknown envelope', 'disabled', 'expired plan', 'future plan', 'changed registry', 'changed signer', 'modeled runtime',
+  'noncanonical registry', 'overlong authorization',
 ])('fails closed before reservation on %s', failure => {
   const { policy, plan, query, send, worker } = fixture()
   const { turns } = plan
@@ -148,6 +162,8 @@ it.each([
     case 'disabled': policy.enabled = false; break
     case 'expired plan': plan.expiresAt = new Date().toISOString(); break
     case 'future plan': plan.validFrom = plan.expiresAt; break
+    case 'noncanonical registry': last.registryId = 'AAAAAAAA-0000-4000-8000-000000000001'; break
+    case 'overlong authorization': plan.expiresAt = new Date(Date.now() + 7 * 86400000).toISOString(); break
     case 'changed registry': worker.registryId = last.registryId; break
     case 'changed signer': worker.workerKeySha256 = last.workerKeySha256; break
     case 'modeled runtime': worker.runtime = 'codex'; break

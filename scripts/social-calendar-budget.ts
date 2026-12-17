@@ -8,11 +8,11 @@ import { readCalendarCostPolicy } from './social-calendar-cost-policy'
 export const CALENDAR_OUTPUT_TOKENS = 1800
 export const MAX_CHAIN_MICROS = 9_999_999
 const million = BigInt(1_000_000)
-const micros = z.int().nonnegative()
+const boundedUnit = z.int().nonnegative().max(1_000_000_000)
 const turns = (['production', 'review'] as const).flatMap(phase => REVIEW_SEQUENCE.map(role => ({ phase, role })))
 const identity = z.strictObject({
   phase: z.enum(['production', 'review']), role: z.enum(REVIEW_SEQUENCE), runtime: workerRuntime,
-  registryId: z.uuid(), workerKeySha256: digest, model: z.string().refine(id => getModelProvider(id) !== null),
+  registryId: z.uuid().refine(id => id === id.toLowerCase()), workerKeySha256: digest, model: z.string().refine(id => getModelProvider(id) !== null),
 })
 export const calendarWorker = identity.extend({
   scopeSha256: digest, position: z.int().min(1).max(turns.length), inputSha256: digest,
@@ -20,14 +20,14 @@ export const calendarWorker = identity.extend({
 export type CalendarWorker = z.infer<typeof calendarWorker>
 const bounds = z.strictObject({
   scopeSha256: digest, providerEnvelopeSha256: digest, validFrom: timestamp, expiresAt: timestamp,
-  fixedFeesMicros: micros,
+  fixedFeesMicros: boundedUnit,
   turns: z.array(identity.extend({
     provider: z.enum(['openai', 'anthropic']),
-    maxInputTokens: z.int().positive(),
-    maxOutputTokens: z.int().positive(),
-    inputMicrosPerMillion: micros,
-    outputMicrosPerMillion: micros,
-    allFeesMicros: micros,
+    maxInputTokens: boundedUnit.positive(),
+    maxOutputTokens: boundedUnit.positive(),
+    inputMicrosPerMillion: boundedUnit,
+    outputMicrosPerMillion: boundedUnit,
+    allFeesMicros: boundedUnit,
   })).length(turns.length),
 })
 
@@ -48,7 +48,8 @@ export class CalendarSpendBlocked extends Error {
 
 export function currentCeiling({ validFrom, expiresAt }: { validFrom: string, expiresAt: string }) {
   const now = Date.now() * 1000
-  return reviewTime(validFrom) <= now && now < reviewTime(expiresAt)
+  const start = reviewTime(validFrom), end = reviewTime(expiresAt)
+  return start <= now && now < end && end - start <= 7 * 86_400_000 * 1000
 }
 
 // Read-only preflight, repeated for the actual worker before starting its run.
@@ -56,7 +57,7 @@ export function assertCalendarBudget(worker?: CalendarWorker) {
   const { enabled, scopeSha256, capMicros, verifiedBounds, reserve, verifiedRequest } = readCalendarCostPolicy()
   const parsed = bounds.safeParse(verifiedBounds)
   if (enabled !== true || !parsed.success || parsed.data.scopeSha256 !== scopeSha256
-    || !micros.safeParse(capMicros).success || capMicros === 0 || capMicros > MAX_CHAIN_MICROS
+    || !boundedUnit.safeParse(capMicros).success || capMicros === 0 || capMicros > MAX_CHAIN_MICROS
     || !currentCeiling(parsed.data)
     || typeof reserve?.query !== 'function') throw new CalendarSpendBlocked()
 
@@ -72,7 +73,7 @@ export function assertCalendarBudget(worker?: CalendarWorker) {
       estimatedInputTokens: turn.maxInputTokens, estimatedOutputTokens: turn.maxOutputTokens })
     const limit = policy.limitUsd * 1_000_000
     if (policy.status === 'blocked' || policy.rule.runtime !== turn.runtime
-      || !micros.safeParse(limit).success || cost > BigInt(limit)) throw new CalendarSpendBlocked()
+      || !boundedUnit.safeParse(limit).success || cost > BigInt(limit)) throw new CalendarSpendBlocked()
     total += cost
   }
   for (const phase of ['production', 'review']) {
@@ -80,7 +81,7 @@ export function assertCalendarBudget(worker?: CalendarWorker) {
     if (new Set(group.map(turn => turn.registryId.toLowerCase())).size !== REVIEW_SEQUENCE.length
       || new Set(group.map(turn => turn.workerKeySha256)).size !== REVIEW_SEQUENCE.length) throw new CalendarSpendBlocked()
   }
-  if (total > BigInt(capMicros)) throw new CalendarSpendBlocked()
+  if (total <= BigInt(0) || total > BigInt(capMicros)) throw new CalendarSpendBlocked()
   if (worker) {
     const turn = plan.turns[worker.position - 1]
     if (!calendarWorker.safeParse(worker).success || worker.scopeSha256 !== scopeSha256
