@@ -1,46 +1,20 @@
 // @vitest-environment node
 import { strict as assert } from 'node:assert'
-import { expect, it, vi } from 'vitest'
-import { brainProjection, SOCIAL_SCOPE } from '../../lib/social-open-brain'
-import { evaluateFacebookTeachingPreparation } from '../../lib/social-facebook-teaching-evaluation'
+import { describe, expect, it, vi } from 'vitest'
+import { now, owner, source, state, readBrief } from './facebook-teaching-rehearsal-entry'
 import { MEDIA_PAUSE, STAGES, stageOutput } from '../../lib/social-calendar-production'
 import { facebookMediaBinding, savedDraftPin } from '../../lib/social-calendar-production-media'
 import {
-  buildCalendarCreativeBinding, fingerprint, object, REVIEW_REQUIRED, REVIEW_SEQUENCE, sha256, validateCalendarReviews,
+  buildCalendarCreativeBinding, fingerprint, object, REVIEW_REQUIRED, REVIEW_SEQUENCE, REVIEW_VERSION, sha256, validateCalendarReviews,
 } from '../../lib/social-calendar-five-reviews'
 import { prepareManualCopyUpdate, prepareSocialImageAttachment, socialCopyVersion } from '../../lib/social-copy-revision'
 import { assertCalendarBudget, CalendarSpendBlocked } from '../social-calendar-budget'
 
 vi.mock('../../lib/llm-dispatch', () => { throw Error('No dispatcher in rehearsal') })
-vi.mock('../../lib/supabase', () => { throw Error('No database in rehearsal') })
 
-const now = new Date('2026-12-17T15:00:00.000Z')
-const owner = '00000000-0000-4000-8000-000000000001'
-const approval = {
-  product: 'practice_notebook', scope: SOCIAL_SCOPE, label: 'Practice notebook',
-  summary: 'The notebook lists the sources for a draft. The owner chooses whether to publish it.',
-  source_sha256: sha256('practice source'), artifact_sha256: sha256('practice artifact'),
-  decision_sha256: sha256('practice decision'), approver: owner,
-  observed: '2026-12-16T11:00:00.000Z', approved: '2026-12-16T12:00:00.000Z',
-} as const
 const calendar = {
   id: '00000000-0000-4000-8000-000000000002', social_content_id: '00000000-0000-4000-8000-000000000003',
   channel: 'facebook', authorization_status: 'authorized', due_status: 'planned', scheduled_for: '2026-12-24T15:00:00Z',
-}
-const source = brainProjection(approval, now)
-
-// Only the synthetic projection above plays the server side of this pure evaluator.
-function evaluate(duplicate = false, at = now) {
-  const { receipt_id, source_id, approved_by, approved_at, approved_summary, summary_sha256, product_identity } = source
-  const topic = { receipt_id, topic_key: source_id, topic_version: summary_sha256 }
-  return evaluateFacebookTeachingPreparation({
-    now: at.toISOString(), requested_owner_id: owner, authority: 'server_current_brain_receipt',
-    proof: { ...topic, source_id, approved_summary, product_identity, approved_at, owner_id: approved_by,
-      source_fingerprint: summary_sha256, artifact_sha256: String(source.metadata.artifact_sha256),
-      scope: String(source.metadata.scope), privacy_classification: 'public_safe', raw_content_included: source.raw_content_included,
-      unique_source_record: true, expires_at: new Date(Date.parse(source.observed_at) + 7 * 86400000).toISOString() },
-    history: { ...topic, history_checked: true, calendar_present: false, duplicate_history: duplicate },
-  })
 }
 
 function media() {
@@ -52,8 +26,8 @@ function media() {
   }
 }
 
-function pause() {
-  const evaluation = evaluate()
+async function pause() {
+  const evaluation = await readBrief()
   assert(evaluation.brief && evaluation.status === 'Unscored' && !evaluation.execution_enabled)
   const brief = evaluation.brief
   const briefHash = fingerprint(brief)
@@ -85,10 +59,13 @@ function pause() {
   const expectedMedia = fingerprint(media())
   let consumed = false
 
-  function resume(asset: ReturnType<typeof media> | null, challenge = 'accept', at = new Date('2026-12-17T15:03:00Z')) {
+  async function resume(asset: ReturnType<typeof media> | null, challenge = 'accept', at = new Date('2026-12-17T15:03:00Z')) {
     assert(!consumed && traces.length === 3, 'Replayed resume')
+    const refreshed = await readBrief(at)
+    // Another caller may have consumed this handoff during the asynchronous pin check.
+    assert(!consumed, 'Replayed resume')
     assert.equal(fingerprint([brief, traces]), paused, 'Handoff changed')
-    assert.equal(fingerprint(evaluate(false, at).brief), briefHash, 'Stale brief')
+    assert.equal(fingerprint(refreshed.brief), briefHash, 'Stale brief')
     assert.equal(savedDraftPin(calendar, saved), copyPin, 'Copy changed')
     assert(asset?.rightsCleared && asset.privacyCleared && asset.alt.trim() && fingerprint(asset) === expectedMedia, MEDIA_PAUSE)
     consumed = true
@@ -150,7 +127,7 @@ function pause() {
   return { evaluation, brief, traces, saved, save, resume }
 }
 
-function checkTrace({ traces, brief }: Pick<ReturnType<typeof pause>, 'traces' | 'brief'>, frozen: string) {
+function checkTrace({ traces, brief }: Pick<Awaited<ReturnType<typeof pause>>, 'traces' | 'brief'>, frozen: string) {
   assert.equal(traces.length, 10)
   for (const [i, row] of traces.entries()) {
     const role = REVIEW_SEQUENCE[i % REVIEW_SEQUENCE.length]
@@ -163,50 +140,115 @@ function checkTrace({ traces, brief }: Pick<ReturnType<typeof pause>, 'traces' |
   }
 }
 
-it('rehearses the exact Unscored brief through the media pause and five separate observations with zero operational credit', () => {
-  const run = pause()
+describe('Facebook teaching brief rehearsal entry', () => {
+  it('admits the pinned source only after checking calendar, queue and both work references', async () => {
+    const evaluation = await readBrief()
+    const receiptId = source.receipt_id
+    expect(evaluation.authority_status).toBe('verified_current_brain_receipt')
+    expect(evaluation.brief).toMatchObject({ source_receipt_id: receiptId,
+      source_artifact_sha256: source.metadata.artifact_sha256, topic_version: source.summary_sha256 })
+    expect(evaluation.brief).not.toHaveProperty('performance')
+    expect(evaluation.brief).not.toHaveProperty('measured_outcome')
+    expect(state.reads).toBe(2)
+    expect(state.history.size).toBe(4)
+    expect(state.history.get('social_content_calendar_items')).toContain('metadata->calendar_metadata->>open_brain_receipt_id.eq.' + receiptId)
+    expect(state.history.get('social_content_queue')).toContain('rag_context->calendar_metadata->facebook_evidence->>receipt_id.eq.' + receiptId)
+    expect(state.history.get('agent_work_items')).toContain('metadata->platform_draft_handoff->>receipt_id.eq.' + receiptId)
+    expect(state.history.get('agent_work_items_source_receipts')).toEqual({ source_receipts: [{ receipt_id: receiptId }] })
+  })
+
+  it.each(['social_content_calendar_items', 'social_content_queue', 'agent_work_items',
+    'agent_work_items_source_receipts'] as const)('blocks prior use in %s', async table => {
+    state.duplicate = table
+    expect(await readBrief()).toMatchObject({ brief: null, authority_status: 'unverified_offline_input' })
+    expect(state.history.has(table)).toBe(true)
+  })
+
+  it('blocks revocation between the two reads', async () => {
+    state.revokeAfter = 1
+    expect((await readBrief()).brief).toBeNull()
+    expect(state.reads).toBe(2)
+  })
+
+  it('expires the same pin exactly seven days after observation despite a current projection check', async () => {
+    const expiry = Date.parse(source.observed_at) + 7 * 86_400_000
+    expect((await readBrief(new Date(expiry - 1))).brief).toBeTruthy()
+    expect((await readBrief(new Date(expiry))).brief).toBeNull()
+  })
+
+  it('rejects a different owner before reading history', async () => {
+    state.actor = calendar.id
+    expect((await readBrief()).brief).toBeNull()
+    expect(state.history.size).toBe(0)
+  })
+
+  it.each(['revocation', 'prior use', 'owner change'])('blocks %s during the media pause', async change => {
+    const run = await pause()
+    if (change === 'revocation') state.revokeAfter = state.reads
+    if (change === 'prior use') state.duplicate = 'social_content_queue'
+    if (change === 'owner change') state.actor = calendar.id
+    await expect(run.resume(media())).rejects.toThrow('Stale brief')
+    expect(run.traces).toHaveLength(3)
+  })
+})
+
+it('rehearses the exact Unscored brief through the media pause and five separate observations with zero operational credit', async () => {
+  const run = await pause()
   expect(run.evaluation).toMatchObject({ status: 'Unscored', evaluation_only: true, execution_enabled: false,
     approval_eligible: false, human_qa_eligible: false, production_handoff: false, review_handoff: false })
+  expect(REVIEW_SEQUENCE).toEqual(['chief-of-staff', 'research-source-register', 'voice-content-architect',
+    'strategic-narrative', 'decision-journal'])
   expect(run.traces.map(t => t.role)).toEqual(REVIEW_SEQUENCE.slice(0, 3))
   expect(run.traces[1].observation).toEqual({ receipt_id: source.receipt_id, evidence: source.approved_summary,
     finding: 'The owner controls publication.', claim_boundary: run.brief.evidence_limit })
   expect(run.traces[2].observation).toMatchObject({ post_text: run.saved.post_text })
-  expect(() => run.resume(null)).toThrow(MEDIA_PAUSE)
+  await expect(run.resume(null)).rejects.toThrow(MEDIA_PAUSE)
   expect(run.traces).toHaveLength(3)
   const asset = media()
-  const { binding, queue, verify } = run.resume(asset)
+  const { binding, queue, verify } = await run.resume(asset)
   expect(binding).toMatchObject({ content_updated_at: asset.version, media_sha256s: [sha256(asset.image)],
     alt_texts: [asset.alt], review_mp4_sha256: sha256(asset.mp4) })
   expect(queue.post_text).toBe(run.saved.post_text)
   verify()
   expect(new Set(run.traces.map(t => t.id)).size).toBe(10)
-  expect(() => run.resume(asset)).toThrow('Replayed')
+  await expect(run.resume(asset)).rejects.toThrow('Replayed')
   expect(run.save).toHaveBeenCalledOnce()
-  expect(validateCalendarReviews(calendar, queue, { binding, reviews: run.traces.slice(5) }, new Date('2026-12-17T15:04:00Z'))).toBe(REVIEW_REQUIRED)
+  expect(validateCalendarReviews(calendar, queue, { version: REVIEW_VERSION, binding, reviews: run.traces.slice(5) }, new Date('2026-12-17T15:04:00Z'))).toBe(REVIEW_REQUIRED)
   expect(() => assertCalendarBudget()).toThrow(CalendarSpendBlocked)
 })
 
-it('withholds stale and previously used briefs and rejects substituted research and a rejected challenge', () => {
-  const stale = new Date('2026-12-24T15:00:00Z')
-  expect(() => brainProjection(approval, stale)).toThrow()
-  expect(evaluate(true).brief).toBeNull()
-  const run = pause()
-  expect(() => run.resume(media(), 'accept', stale)).toThrow('Stale brief')
-  expect(() => stageOutput(1, { ...object(run.traces[1].observation), receipt_id: 'other' }, source)).toThrow(/Askia/)
-  expect(() => run.resume(media(), 'reject')).toThrow()
-  expect(run.traces).toHaveLength(4)
-  expect(() => run.resume(media())).toThrow('Replayed')
+it('allows exactly one resume when two callers present the same paused handoff', async () => {
+  const run = await pause()
+  const results = await Promise.allSettled([run.resume(media()), run.resume(media())])
+  expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1)
+  for (const result of results) {
+    if (result.status === 'fulfilled') result.value.verify()
+    else expect(result.reason.message).toBe('Replayed resume')
+  }
+  expect(run.traces).toHaveLength(10)
+  expect(run.save).toHaveBeenCalledOnce()
 })
 
-it('rejects a changed predecessor at the pause before any direction or review', () => {
-  const run = pause()
+it('withholds stale briefs and rejects substituted research and a rejected challenge', async () => {
+  const stale = new Date('2026-12-24T15:00:00Z')
+  const run = await pause()
+  await expect(run.resume(media(), 'accept', stale)).rejects.toThrow('Stale brief')
+  expect(() => stageOutput(1, { ...object(run.traces[1].observation), receipt_id: 'other' }, source)).toThrow(/Askia/)
+  await expect(run.resume(media(), 'reject')).rejects.toThrow()
+  expect(run.traces).toHaveLength(4)
+  await expect(run.resume(media())).rejects.toThrow('Replayed')
+})
+
+it('rejects a changed predecessor during the asynchronous source check', async () => {
+  const run = await pause()
+  const pending = run.resume(media())
   run.traces[1].observation = { finding: 'Doubled engagement.' }
-  expect(() => run.resume(media())).toThrow('Handoff changed')
+  await expect(pending).rejects.toThrow('Handoff changed')
   expect(run.traces).toHaveLength(3)
 })
 
-it.each(['image', 'alt', 'rights', 'privacy', 'version', 'mp4', 'copy'])('blocks %s substitution before Amina', field => {
-  const run = pause()
+it.each(['image', 'alt', 'rights', 'privacy', 'version', 'mp4', 'copy'])('blocks %s substitution before Amina', async field => {
+  const run = await pause()
   const asset = media()
   switch (field) {
     case 'image': asset.image[0] ^= 1; break
@@ -217,15 +259,15 @@ it.each(['image', 'alt', 'rights', 'privacy', 'version', 'mp4', 'copy'])('blocks
     case 'mp4': asset.mp4[0] ^= 1; break
     case 'copy': run.saved.post_text = 'Changed'; break
   }
-  expect(() => run.resume(asset)).toThrow(field === 'copy' ? 'Copy changed' : MEDIA_PAUSE)
+  await expect(run.resume(asset)).rejects.toThrow(field === 'copy' ? 'Copy changed' : MEDIA_PAUSE)
   expect(run.traces).toHaveLength(3)
   expect(run.save).toHaveBeenCalledOnce()
 })
 
-it.each(['order', 'duplicate', 'missing', 'predecessor', 'version', 'creative', 'last note', 'saved copy', 'walkthrough'])('detects %s drift in review observations', field => {
-  const run = pause()
+it.each(['order', 'duplicate', 'missing', 'predecessor', 'version', 'creative', 'last note', 'saved copy', 'walkthrough'])('detects %s drift in review observations', async field => {
+  const run = await pause()
   const asset = media()
-  const { verify, queue } = run.resume(asset)
+  const { verify, queue } = await run.resume(asset)
   verify()
   const t = run.traces
   switch (field) {
