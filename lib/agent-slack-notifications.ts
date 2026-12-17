@@ -391,6 +391,13 @@ function preparationMetadata(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
 }
 
+function scopedFacebookCalendar(row: SocialContentCalendarItem): boolean {
+  if (row.channel !== 'facebook') return false
+  const metadata = preparationMetadata(row.metadata)
+  return Object.prototype.hasOwnProperty.call(metadata, 'facebook_evidence')
+    || Object.prototype.hasOwnProperty.call(metadata, 'facebook_evidence_digest')
+}
+
 function preparationText(value: unknown) {
   return typeof value === 'string' ? value.trim() : ''
 }
@@ -419,7 +426,8 @@ async function buildSocialCalendarPreparationPayload(input: AgentSlackNotificati
     blocks: [{ type: 'section', text: mrkdwn('No current preparation receipt needs notification.') }] as SlackBlock[],
     itemCount: 0, renderedCalendarItemIds: [] as string[],
   }
-  if (!row || isEvidenceRepairCanaryId(row.id, 'calendar') || row.authorization_status !== 'authorized' || ['completed', 'cancelled'].includes(row.due_status)) return empty
+  if (!row || isEvidenceRepairCanaryId(row.id, 'calendar') || scopedFacebookCalendar(row)
+    || row.authorization_status !== 'authorized' || ['completed', 'cancelled'].includes(row.due_status)) return empty
   const metadata = preparationMetadata(row.metadata)
   if (metadata.instagram_carousel != null) return empty
   const preparation = preparationMetadata(metadata.publish_preparation)
@@ -505,6 +513,7 @@ async function socialCalendarApprovalRows(calendarItemIds?: string[], limit = 50
   if (error) throw new Error(`Failed to read calendar approval gates: ${error.message}`)
   const seenIds = new Set<string>()
   const allowed = await Promise.all(((data ?? []) as SocialContentCalendarItem[]).map(async row => {
+    if (scopedFacebookCalendar(row)) return null
     if (row.authorization_status === 'pending') return row
     const ids = calendarQueueIds(row)
     return ids.length === 1 && typeof ids[0] === 'string'

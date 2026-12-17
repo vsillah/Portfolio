@@ -148,6 +148,14 @@ describe('campaign rolling review persistence', () => {
       source_expires_at: '2026-12-20T15:45:13.378Z' })
     expect(projected.rows[0].reason).not.toContain('source')
     expect(db.writes).toEqual([])
+    f.calendar.metadata.facebook_evidence.source_freshness_receipt.expires_at = '2026-12-16T15:45:13.378Z'
+    const stale = await getCampaignReviewBacklog('campaign', at)
+    expect(stale.rows[0]).toMatchObject({ id: f.calendar.id, state: 'blocked', internal_review_only: true })
+    expect(stale.rows[0].reason).toContain('Facebook source')
+    delete f.calendar.metadata.facebook_evidence
+    const retained = await getCampaignReviewBacklog('campaign', at)
+    expect(retained.rows[0]).toMatchObject({ id: f.calendar.id, state: 'blocked', internal_review_only: true })
+    expect(db.writes).toEqual([])
   })
   it('uses the actual protected register on initial preparation, replay and creative drift', async () => {
     seed(1)

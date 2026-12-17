@@ -96,6 +96,8 @@ describe('/api/cron/social-content-calendar-due-gates', () => {
     mockDueGateQuery([
       { id: 'scoped-facebook', channel: 'facebook', authorization_status: 'pending',
         scheduled_for, due_status: 'planned', metadata: { facebook_evidence: { packet_id: 'packet-1' } } },
+      { id: 'retained-facebook', channel: 'facebook', authorization_status: 'pending',
+        scheduled_for, due_status: 'planned', metadata: { facebook_evidence_digest: null } },
       { id: 'ordinary-facebook', channel: 'facebook', authorization_status: 'pending',
         scheduled_for, due_status: 'planned', metadata: {} },
     ])
@@ -510,6 +512,16 @@ describe('/api/cron/social-content-calendar-due-gates', () => {
             metadata: { source: 'calendar' },
           },
           {
+            id: 'calendar-bound-facebook', channel: 'facebook',
+            scheduled_for: '2026-08-16T13:00:00.000Z', authorization_status: 'pending',
+            due_status: 'planned', metadata: { facebook_evidence: { packet_id: 'expired' } },
+          },
+          {
+            id: 'calendar-retained-facebook', channel: 'facebook',
+            scheduled_for: '2026-08-16T14:00:00.000Z', authorization_status: 'pending',
+            due_status: 'planned', metadata: { facebook_evidence_digest: null },
+          },
+          {
             id: 'calendar-authorized-1',
             scheduled_for: '2026-08-17T12:00:00.000Z',
             authorization_status: 'authorized',
@@ -553,6 +565,9 @@ describe('/api/cron/social-content-calendar-due-gates', () => {
       }),
     }))
     expect(update).toHaveBeenCalledTimes(2)
+    expect(mocks.createAgentWorkItem).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify(mocks.createAgentWorkItem.mock.calls)).not.toContain('calendar-bound-facebook')
+    expect(JSON.stringify(mocks.createAgentWorkItem.mock.calls)).not.toContain('calendar-retained-facebook')
     expect(update).toHaveBeenNthCalledWith(1, expect.objectContaining({
       scheduled_for: '2026-08-16T12:00:00.000Z',
       authorization_due_at: '2026-08-15T12:00:00.000Z',

@@ -762,7 +762,8 @@ function project(s: Snapshot, now: Date, pending?: Map<string, CarouselPacket>):
       id: c.id,
       title: c.title,
       channel: c.channel,
-      ...(c.channel === 'facebook' && s.facebookEvidence.has(c.id) && { internal_review_only: true }),
+      ...(c.channel === 'facebook' && (Object.prototype.hasOwnProperty.call(cm, 'facebook_evidence')
+        || Object.prototype.hasOwnProperty.call(cm, 'facebook_evidence_digest')) && { internal_review_only: true }),
       ...(carousel && { content_format: 'carousel' }),
       phase: c.campaign_phase,
       scheduled_for: text(c.scheduled_for),
