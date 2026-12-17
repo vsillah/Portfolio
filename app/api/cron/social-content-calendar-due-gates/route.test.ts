@@ -91,6 +91,21 @@ describe('/api/cron/social-content-calendar-due-gates', () => {
     expect(mocks.from).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps scoped Facebook intake silent without suppressing ordinary Facebook reminders', async () => {
+    const scheduled_for = new Date(Date.now() + 60 * 60 * 1000).toISOString()
+    mockDueGateQuery([
+      { id: 'scoped-facebook', channel: 'facebook', authorization_status: 'pending',
+        scheduled_for, due_status: 'planned', metadata: { facebook_evidence: { packet_id: 'packet-1' } } },
+      { id: 'ordinary-facebook', channel: 'facebook', authorization_status: 'pending',
+        scheduled_for, due_status: 'planned', metadata: {} },
+    ])
+    const response = await GET(request('http://localhost/api/cron/social-content-calendar-due-gates?dry_run=1') as never)
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ candidate_count: 1,
+      candidates: [expect.objectContaining({ id: 'ordinary-facebook' })] })
+    expect(mocks.createAgentWorkItem).not.toHaveBeenCalled()
+  })
+
   it('supports dry-run due-gate scans without creating work items', async () => {
     const scheduledFor = new Date(Date.now() + 60 * 60 * 1000).toISOString()
     const query = mockDueGateQuery([

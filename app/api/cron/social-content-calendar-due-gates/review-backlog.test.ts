@@ -52,6 +52,20 @@ const receiptResult = (id: string, state: 'ready' | 'blocked') => ({
   prepared_count: state === 'ready' ? 1 : 0, prepared_items: [], blocked_items: [],
 })
 
+it('keeps source-bound Facebook review and blocker receipts internal on scheduled sweeps', async () => {
+  vi.stubEnv('SOCIAL_CALENDAR_PREPARATION_NOTIFICATIONS_ENABLED', 'true')
+  mocks.prepare.mockResolvedValue({ rows: [
+    { ...dueRow('facebook-ready', 'ready'), channel: 'facebook', internal_review_only: true },
+    { ...dueRow('facebook-blocked', 'blocked'), channel: 'facebook', internal_review_only: true },
+    { ...dueRow('other-ready', 'ready'), channel: 'linkedin' },
+  ], calendar_receipts: [{ calendar_item_id: 'facebook-blocked', state: 'blocked', evidence_version: 'source-v1' }] })
+  mocks.send.mockResolvedValue({ results: [{ itemCount: 1, sent: false, deduped: false }] })
+  const response = await GET(cronRequest())
+  expect(response.status).toBe(200)
+  expect(mocks.send).toHaveBeenCalledTimes(1)
+  expect(mocks.send).toHaveBeenCalledWith(expect.objectContaining({ calendarItemIds: ['other-ready'] }))
+})
+
 it('requests a receipt-backed review notification and reports exact delivery', async () => {
   vi.stubEnv('SOCIAL_CALENDAR_PREPARATION_NOTIFICATIONS_ENABLED', 'true')
   mocks.prepare.mockResolvedValue(receiptResult('calendar-ready', 'ready'))

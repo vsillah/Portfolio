@@ -43,6 +43,11 @@ import { approvedRasterHashes, approvedRasterUrls } from './accelerated-campaign
 import { GET as dueGate } from '@/app/api/cron/social-content-calendar-due-gates/route'
 import { runAgentSlackNotificationSweep } from './agent-slack-notification-sweep'
 import * as intelligence from './social-content-intelligence'
+import { makeSyntheticFacebookEvidence } from './__fixtures__/facebook-evidence'
+import { verifyFacebookEvidence } from './social-facebook-evidence'
+const brain = vi.hoisted(() => ({ receipts: vi.fn() }))
+vi.mock('./social-open-brain', () => ({ currentBrainReceipts: brain.receipts,
+  brainCitation: (row: { receipt_id: string }) => ({ receipt_id: row.receipt_id, source_kind: 'open_brain_approved_projection' }) }))
 vi.mock('@/lib/agent-slack-notification-sweep', () => ({ runAgentSlackNotificationSweep: vi.fn(async () => ({ results: [] })) }))
 vi.mock('@/lib/agent-work-items', () => ({ createAgentWorkItem: vi.fn(() => { throw new Error('Unexpected new work') }) }))
 const now = new Date('2026-10-05T11:00:00Z')
@@ -112,6 +117,38 @@ function seed(count = 12) {
 }
 describe('campaign rolling review persistence', () => {
   beforeEach(() => seed())
+  it('keeps a fully bound Facebook teaching source inside the existing review backlog', async () => {
+    seed(0)
+    const f = makeSyntheticFacebookEvidence()
+    const at = new Date('2026-12-17T15:00:00.000Z')
+    brain.receipts.mockResolvedValue([{ receipt_id: f.receiptId, approved_by: 'owner-1',
+      privacy_classification: 'public_safe', metadata: { artifact_sha256: 'a'.repeat(64) } }])
+    Object.assign(f.calendar, { campaign_id: 'campaign', campaign_phase: 'teach', title: 'Source decisions',
+      scheduled_for: '2026-12-24T15:00:00.000Z' })
+    Object.assign(f.work, { source_type: 'social_content_calendar_authorization' })
+    Object.assign(f.work.metadata, { campaign_id: 'campaign', campaign_phase: 'teach', draft_handoff_only: true,
+      insight: { title: 'Source decisions', content_angle: 'Show the owner approval boundary',
+        approved_research_patterns: [{ packet_id: f.packet.id }] } })
+    const quality = practitionerContentQaFixture()
+    Object.assign(f.queue, quality, { id: f.queue.id, platform: 'facebook', status: 'draft',
+      content_format: 'single_image', target_platforms: ['facebook'], created_at: f.version,
+      updated_at: f.version, scheduled_for: null,
+      rag_context: { ...quality.rag_context, ...f.queue.rag_context } })
+    db.tables.social_content_research_packets = [f.packet]
+    db.tables.social_content_calendar_items = [f.calendar]
+    db.tables.agent_work_items = [f.work]
+    db.tables.social_content_queue = [f.queue]
+    const admin = (await import('@/lib/supabase')).supabaseAdmin
+    const digest = await verifyFacebookEvidence(admin, { calendar: f.calendar, queue: f.queue,
+      work: f.work, receiptId: f.receiptId, now: at })
+    f.calendar.authorization_status = 'authorized'
+    f.calendar.metadata.facebook_evidence_digest = digest
+    const projected = await getCampaignReviewBacklog('campaign', at)
+    expect(projected.rows[0]).toMatchObject({ id: f.calendar.id, internal_review_only: true,
+      source_expires_at: '2026-12-20T15:45:13.378Z' })
+    expect(projected.rows[0].reason).not.toContain('source')
+    expect(db.writes).toEqual([])
+  })
   it('uses the actual protected register on initial preparation, replay and creative drift', async () => {
     seed(1)
     const calendar = db.tables.social_content_calendar_items[0], queue = db.tables.social_content_queue[0]

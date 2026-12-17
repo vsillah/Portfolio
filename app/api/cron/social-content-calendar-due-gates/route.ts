@@ -87,10 +87,11 @@ function isDryRun(request: NextRequest, body: Record<string, unknown>) {
 
 type BlockerReceipt = { blockedAt: string; evidenceVersion: string }
 
-function notificationIds(rows: Array<{ id: string; state: string; trigger_at: string; channel?: string; content_format?: string }>, now: Date, blockerReceipts: Map<string, BlockerReceipt>) {
+function notificationIds(rows: Array<{ id: string; state: string; trigger_at: string; channel?: string; content_format?: string; internal_review_only?: boolean }>, now: Date, blockerReceipts: Map<string, BlockerReceipt>) {
   // A newly persisted preparation blocker can supersede an eligible backlog
   // projection, so the write receipt is authoritative for blocked notices.
-  const internal = new Set(rows.filter(row => row.channel === 'instagram' && row.content_format === 'carousel').map(row => row.id))
+  const internal = new Set(rows.filter(row => (row.channel === 'instagram' && row.content_format === 'carousel')
+    || row.internal_review_only === true).map(row => row.id))
   return [...new Set([...blockerReceipts.keys(), ...rows.filter(row => row.state === 'ready'
     && Date.parse(row.trigger_at) <= now.getTime()).map(row => row.id)])].filter(id => !internal.has(id))
 }
@@ -253,6 +254,7 @@ async function collectDueGateCandidates(input: {
 
       if (item.authorization_status === 'pending') {
         // A single-item intake is internal and bound to one reviewed slot.
+        if (item.channel === 'facebook' && parseMetadata(item.metadata).facebook_evidence != null) continue
         if (parseMetadata(item.metadata).instagram_carousel != null || standaloneLinkedInImage(item)) continue
         const window = dueGateWindow(item.scheduled_for, input.now)
         if (window && !pingAlreadySent(item, window)) {
@@ -430,7 +432,8 @@ async function runDueGateSweep(request: NextRequest) {
     }
 
     if (dryRun) {
-      const slackDryRun = candidates.length + recalibrationCandidates.length > 0 || preparationCandidates.some(item => !isInstagramCarousel(item) && !standaloneLinkedInImage(item))
+      const slackDryRun = candidates.length + recalibrationCandidates.length > 0 || preparationCandidates.some(item => !isInstagramCarousel(item) && !standaloneLinkedInImage(item)
+        && !(item.channel === 'facebook' && parseMetadata(item.metadata).facebook_evidence != null))
         ? await runAgentSlackNotificationSweep({
             mode: 'immediate',
             kinds: ['social_calendar_approval_due'],
@@ -792,7 +795,9 @@ async function runDueGateSweep(request: NextRequest) {
     }
 
     const preparationNotificationResult = await notifyCalendarPreparation(preparationCandidates
-      .filter(item => !isInstagramCarousel(item) && !standaloneLinkedInImage(item) && (parseMetadata(parseMetadata(item.metadata).publish_preparation).status !== 'blocked'
+      .filter(item => !isInstagramCarousel(item) && !standaloneLinkedInImage(item)
+        && !(item.channel === 'facebook' && parseMetadata(item.metadata).facebook_evidence != null)
+        && (parseMetadata(parseMetadata(item.metadata).publish_preparation).status !== 'blocked'
         || blockerReceipts.has(item.id))).map(item => item.id), {
       dryRun: false, triggerSource: `${triggerSource}_preparation`, blockerReceipts,
     })
