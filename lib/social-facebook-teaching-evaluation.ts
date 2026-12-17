@@ -1,4 +1,4 @@
-type Row = Record<string, unknown>
+import { SOCIAL_SCOPE } from './social-open-brain'
 
 export type FacebookTeachingProof = {
   owner_id: string
@@ -57,7 +57,7 @@ export type FacebookTeachingEvaluation = {
     approved_summary: string
     decision: 'bounded_teaching_preparation_only'
     research_questions: string[]
-    evidence_limit: 'No Facebook performance cohort is present; no measured outcome claim is permitted.'
+    evidence_limit: 'This brief provides no performance evidence. Measured outcome claims are prohibited.'
   } | null
 }
 
@@ -76,7 +76,7 @@ function proofBlockers(proof: Partial<FacebookTeachingProof> | null, requestedOw
   if (!text(proof.receipt_id) || !/^coverage:[a-f0-9]{32}$/.test(proof.receipt_id)) blockers.push('Coverage receipt binding is missing or malformed.')
   if (!sha256(proof.artifact_sha256) || !sha256(proof.source_fingerprint)) blockers.push('Source artifact and fingerprint hashes are missing or malformed.')
   if (!text(proof.source_id) || !text(proof.product_identity) || !text(proof.topic_key) || !text(proof.topic_version) || !text(proof.approved_summary)) blockers.push('Source, product, subject, topic, version, or approved summary binding is missing.')
-  if (!text(proof.scope) || proof.privacy_classification !== 'public_safe' || proof.raw_content_included !== false) blockers.push('Proof is outside the public-safe first-party teaching boundary.')
+  if (proof.scope !== SOCIAL_SCOPE || proof.privacy_classification !== 'public_safe' || proof.raw_content_included !== false) blockers.push('Proof is outside the public-safe first-party teaching boundary.')
   if (proof.unique_source_record !== true) blockers.push('Source uniqueness is not established by the authoritative receipt set.')
   const approved = instant(proof.approved_at)
   const expires = instant(proof.expires_at)
@@ -89,7 +89,7 @@ function historyBlockers(history: Partial<FacebookTeachingHistory> | null, proof
   const blockers: string[] = []
   if (history.history_checked !== true) blockers.push('Calendar, queue, and work history check did not complete.')
   if (history.receipt_id !== proof?.receipt_id || history.topic_key !== proof?.topic_key || history.topic_version !== proof?.topic_version) blockers.push('Read-only history binding does not match the approved receipt, topic, and version.')
-  if (history.duplicate_history === true) blockers.push('Duplicate history is present; do not reuse this evaluation.')
+  if (history.duplicate_history !== false || history.calendar_present !== false) blockers.push('Duplicate history is present; do not reuse this evaluation.')
   if (history.cancelled_at || history.superseded_at) blockers.push('A matching calendar or work record is cancelled or superseded.')
   return blockers
 }
@@ -102,7 +102,7 @@ export function evaluateFacebookTeachingPreparation(input: FacebookTeachingEvalu
   const authority = input.authority ?? 'unverified_offline_input'
   const blockers = [...proofIssues, ...historyIssues]
   if (authority !== 'server_current_brain_receipt') blockers.push('Caller-supplied proof is unverified simulation input; no approved source claim may be made.')
-  blockers.push('No qualifying Facebook performance cohort is present; measurement remains Unscored.')
+  blockers.push('This evaluation verifies no Facebook performance cohort. Measurement remains Unscored.')
   const verified = authority === 'server_current_brain_receipt' && proofIssues.length === 0 && historyIssues.length === 0
   const proof = input.proof
   const brief = verified && proof && text(proof.receipt_id) && text(proof.artifact_sha256) && text(proof.product_identity)
@@ -116,7 +116,7 @@ export function evaluateFacebookTeachingPreparation(input: FacebookTeachingEvalu
         'Which exact first-party source and owner decision boundary should the future Facebook fixture demonstrate?',
         'What evidence remains missing before a scored Facebook cohort can be considered?',
       ],
-      evidence_limit: 'No Facebook performance cohort is present; no measured outcome claim is permitted.' as const,
+      evidence_limit: 'This brief provides no performance evidence. Measured outcome claims are prohibited.' as const,
     } : null
   return {
     status: 'Unscored', evaluation_only: true, execution_enabled: false,
@@ -126,8 +126,4 @@ export function evaluateFacebookTeachingPreparation(input: FacebookTeachingEvalu
     required_follow_up: 'Obtain a current owner-authorized Facebook Page evidence cohort and separately authorized visual fixture before any scored or review path is considered.',
     brief,
   }
-}
-
-export function isRecord(value: unknown): value is Row {
-  return !!value && typeof value === 'object' && !Array.isArray(value)
 }

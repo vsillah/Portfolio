@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { isDeepStrictEqual } from 'node:util'
 import { verifyAdmin, isAuthError } from '@/lib/auth-server'
 import {
   getAgentWorkItem,
@@ -10,7 +11,7 @@ import {
   socialTopicBacklogItemFromWorkItem,
   SOCIAL_TOPIC_TRIGGER_SOURCE_TYPE,
 } from '@/lib/social-content-intelligence'
-import { BRAIN_REQUIRED, currentBrainReceipts, SOCIAL_SCOPE } from '@/lib/social-open-brain'
+import { BRAIN_KIND, BRAIN_REQUIRED, currentBrainReceipts, SOCIAL_SCOPE } from '@/lib/social-open-brain'
 import { hasCurrentBrainSource, runSocialTopicBacklogDiscovery, SocialTopicCoverageError } from '@/lib/social-topic-backlog'
 import {
   evaluateFacebookTeachingPreparation,
@@ -77,9 +78,9 @@ function receiptGateResponse(blockers: unknown[]) {
   }, { status: 409 })
 }
 
-async function facebookTeachingHistory(receiptId: string, topicKey: unknown, topicVersion: unknown) {
-  const readOne = async (table: string, fields: string, predicates: string[]) => {
-    const { data, error } = await supabaseAdmin.from(table).select(fields).or(predicates.join(',')).limit(1)
+async function facebookTeachingHistory(receiptId: string, topicKey: string, topicVersion: string) {
+  const readOne = async (table: string, predicates: string[]) => {
+    const { data, error } = await supabaseAdmin.from(table).select('id').or(predicates.join(',')).limit(1)
     if (error || !Array.isArray(data)) throw new Error('history_unavailable')
     return data
   }
@@ -91,36 +92,35 @@ async function facebookTeachingHistory(receiptId: string, topicKey: unknown, top
   }
   try {
     const results = await Promise.all([
-      readOne('social_content_calendar_items', 'id', [
+      readOne('social_content_calendar_items', [
         `metadata->calendar_metadata->>open_brain_receipt_id.eq.${receiptId}`,
         `metadata->calendar_metadata->facebook_evidence->>receipt_id.eq.${receiptId}`,
-        `metadata->open_brain_receipt_id.eq.${receiptId}`,
+        `metadata->>open_brain_receipt_id.eq.${receiptId}`,
         `metadata->facebook_evidence->>receipt_id.eq.${receiptId}`,
       ]),
-      readOne('social_content_queue', 'id', [
+      readOne('social_content_queue', [
         `rag_context->calendar_metadata->>open_brain_receipt_id.eq.${receiptId}`,
         `rag_context->calendar_metadata->facebook_evidence->>receipt_id.eq.${receiptId}`,
         `rag_context->>open_brain_receipt_id.eq.${receiptId}`,
         `rag_context->facebook_evidence->>receipt_id.eq.${receiptId}`,
         `rag_context->>receipt_id.eq.${receiptId}`,
       ]),
-      readOne('agent_work_items', 'id', [
+      readOne('agent_work_items', [
         `metadata->>open_brain_receipt_id.eq.${receiptId}`,
         `metadata->facebook_evidence->>receipt_id.eq.${receiptId}`,
         `metadata->platform_draft_handoff->>receipt_id.eq.${receiptId}`,
       ]),
       readSourceReceipt(),
     ])
-    const rows = results.flat()
+    // Include every status. A cancelled or superseded match still counts.
+    const duplicate = results.some(rows => rows.length > 0)
     return {
       history_checked: true,
-      calendar_present: rows.length > 0,
+      calendar_present: results[0].length > 0,
       receipt_id: receiptId,
-      topic_key: typeof topicKey === 'string' ? topicKey : '',
-      topic_version: typeof topicVersion === 'string' ? topicVersion : '',
-      duplicate_history: rows.length > 0,
-      cancelled_at: null,
-      superseded_at: null,
+      topic_key: topicKey,
+      topic_version: topicVersion,
+      duplicate_history: duplicate,
     }
   } catch {
     return null
@@ -128,66 +128,54 @@ async function facebookTeachingHistory(receiptId: string, topicKey: unknown, top
 }
 
 async function facebookTeachingEvaluation(searchParams: URLSearchParams, actorId: string) {
+  const headers = { 'Cache-Control': 'no-store' }
   const receiptId = searchParams.get('receipt_id')
-  if (!receiptId || !/^coverage:[a-f0-9]{32}$/.test(receiptId)) {
-    return NextResponse.json({ error: 'This evaluation requires one exact approved coverage receipt.' }, { status: 400 })
+  if (searchParams.size !== 2 || searchParams.get('facebook_teaching_evaluation') !== '1'
+    || !receiptId || !/^coverage:[a-f0-9]{32}$/.test(receiptId)) {
+    return NextResponse.json({ error: 'This evaluation requires one exact approved coverage receipt.' }, { status: 400, headers })
   }
-  const now = new Date()
-  let receipt: Awaited<ReturnType<typeof currentBrainReceipts>>[number] | null = null
-  let currentReceipts: Awaited<ReturnType<typeof currentBrainReceipts>> = []
-  try {
-    currentReceipts = await currentBrainReceipts(supabaseAdmin, now)
-    receipt = currentReceipts.find(item => item.receipt_id === receiptId) ?? null
-  } catch {
-    receipt = null
+
+  // Reuse the protected projection. A refreshed decision can change the receipt
+  // ID, so also require a single current pin for the underlying source.
+  async function readCurrent() {
+    const rows = await currentBrainReceipts(supabaseAdmin, new Date()).catch(() => [])
+    const row = rows.find(item => item.receipt_id === receiptId)
+    if (!row || row.approved_by !== actorId || row.source_kind !== BRAIN_KIND
+      || row.approval_status !== 'approved' || row.privacy_classification !== 'public_safe'
+      || row.raw_content_included !== false || row.metadata.scope !== SOCIAL_SCOPE
+      || typeof row.metadata.source_sha256 !== 'string' || typeof row.metadata.artifact_sha256 !== 'string'
+      || rows.filter(item => item.metadata.source_sha256 === row.metadata.source_sha256).length !== 1) return null
+    return row
   }
-  const metadata = receipt?.metadata ?? {}
-  const observedAt = receipt?.observed_at ? Date.parse(receipt.observed_at) : NaN
-  const expiresAt = Number.isFinite(observedAt) ? new Date(observedAt + 7 * 86_400_000).toISOString() : undefined
-  const proof: Partial<FacebookTeachingProof> | null = receipt ? {
-    owner_id: receipt.approved_by,
-    receipt_id: receipt.receipt_id,
-    artifact_sha256: metadata.artifact_sha256,
-    source_id: receipt.source_id,
-    source_fingerprint: receipt.summary_sha256,
-    product_identity: receipt.product_identity,
-    topic_key: receipt.source_id,
-    topic_version: receipt.summary_sha256,
-    approved_summary: receipt.approved_summary,
-    scope: metadata.scope,
-    privacy_classification: receipt.privacy_classification === 'public_safe' ? 'public_safe' : undefined,
-    raw_content_included: receipt.raw_content_included,
-    unique_source_record: currentReceipts.filter(item => item.source_id === receipt.source_id && item.summary_sha256 === receipt.summary_sha256).length === 1,
-    approved_at: receipt.approved_at,
-    expires_at: expiresAt,
-  } : null
-  const history = receipt ? await facebookTeachingHistory(receiptId, proof?.topic_key, proof?.topic_version) : null
-  let repinned = receipt
-  try {
-    const reread = await currentBrainReceipts(supabaseAdmin, new Date())
-    repinned = reread.find(item => item.receipt_id === receiptId) ?? null
-    if (receipt && (!repinned || repinned.summary_sha256 !== receipt.summary_sha256
-      || repinned.source_id !== receipt.source_id || repinned.approved_by !== receipt.approved_by
-      || repinned.approved_at !== receipt.approved_at || repinned.observed_at !== receipt.observed_at
-      || repinned.metadata.artifact_sha256 !== receipt.metadata.artifact_sha256)) {
-      repinned = null
+
+  const receipt = await readCurrent()
+  const history = receipt
+    ? await facebookTeachingHistory(receiptId, receipt.source_id, receipt.summary_sha256)
+    : null
+  let proof: FacebookTeachingProof | null = null
+  if (receipt && history && isDeepStrictEqual(receipt, await readCurrent())
+    && typeof receipt.metadata.artifact_sha256 === 'string') {
+    proof = {
+      owner_id: receipt.approved_by, receipt_id: receipt.receipt_id,
+      artifact_sha256: receipt.metadata.artifact_sha256, source_id: receipt.source_id,
+      source_fingerprint: receipt.summary_sha256, product_identity: receipt.product_identity,
+      topic_key: receipt.source_id, topic_version: receipt.summary_sha256,
+      approved_summary: receipt.approved_summary, scope: SOCIAL_SCOPE,
+      privacy_classification: 'public_safe', raw_content_included: receipt.raw_content_included,
+      unique_source_record: true, approved_at: receipt.approved_at,
+      expires_at: new Date(Date.parse(receipt.observed_at) + 7 * 86_400_000).toISOString(),
     }
-  } catch {
-    repinned = null
   }
   const evaluation = evaluateFacebookTeachingPreparation({
-    now: now.toISOString(), requested_owner_id: actorId,
-    proof: repinned && proof?.scope === SOCIAL_SCOPE ? proof : null,
-    history: repinned ? history : null, authority: 'server_current_brain_receipt',
+    now: new Date().toISOString(), requested_owner_id: actorId, proof, history,
+    authority: 'server_current_brain_receipt',
   })
   return NextResponse.json({
     evaluation,
     source: 'current_brain_receipt',
+    external_execution: false,
     side_effects: { provider_generation: false, upload: false, schedule: false, publish: false, external_post: false },
-  }, {
-    status: evaluation.authority_status === 'verified_current_brain_receipt' ? 200 : 409,
-    headers: { 'Cache-Control': 'no-store' },
-  })
+  }, { status: evaluation.brief ? 200 : 409, headers })
 }
 
 export async function GET(request: NextRequest) {
@@ -198,7 +186,7 @@ export async function GET(request: NextRequest) {
     }
 
     const { searchParams } = new URL(request.url)
-    if (searchParams.get('facebook_teaching_evaluation') === '1') {
+    if (searchParams.has('facebook_teaching_evaluation')) {
       return facebookTeachingEvaluation(searchParams, authResult.user.id)
     }
     const status = searchParams.get('status') || 'available'

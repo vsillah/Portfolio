@@ -11,7 +11,7 @@ const proof = {
   topic_key: 'synthetic-topic',
   topic_version: 'synthetic-version',
   approved_summary: 'Synthetic approved teaching summary.',
-  scope: 'first_party_teaching' as const,
+  scope: 'portfolio-public-social/v1' as const,
   privacy_classification: 'public_safe' as const,
   raw_content_included: false as const,
   unique_source_record: true as const,
@@ -41,7 +41,7 @@ describe('Facebook teaching evaluation', () => {
         topic_version: proof.topic_version,
       },
     })
-    expect(result.blockers).toContain('No qualifying Facebook performance cohort is present; measurement remains Unscored.')
+    expect(result.blockers).toContain('This evaluation verifies no Facebook performance cohort. Measurement remains Unscored.')
     expect(result).not.toHaveProperty('performanceReceipt')
   })
 
