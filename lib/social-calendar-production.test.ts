@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { createOpenBrainProposal, recordOpenBrainSource, reviewOpenBrainProposal } from './open-brain'
 import { localSocialProjection } from '../scripts/social-open-brain-store'
 import { attachAgentArtifact } from './agent-run'
+import { makeSyntheticFacebookEvidence } from './__fixtures__/facebook-evidence'
 import { authorizeCalendarDraftHandoff } from './social-content-calendar-handoff'
 import { generateKeyPairSync, randomUUID } from 'node:crypto'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -24,12 +25,12 @@ import { supabaseAdmin } from './supabase'
 import { GET as topics, PATCH as selectTopic } from '@/app/api/admin/social-content/topic-backlog/route'
 import { GET as scan } from '@/app/api/cron/social-topic-backlog/route'
 
-const mocks = vi.hoisted(() => ({ evidence: vi.fn(), download: vi.fn(), auth: vi.fn(), dispatch: vi.fn(), rpc: vi.fn(), from: vi.fn(), model: vi.fn(), create: vi.fn(), list: vi.fn(), get: vi.fn(), update: vi.fn() }))
+const mocks = vi.hoisted(() => ({ loadEvidence: vi.fn(), evidence: vi.fn(), download: vi.fn(), auth: vi.fn(), dispatch: vi.fn(), rpc: vi.fn(), from: vi.fn(), model: vi.fn(), create: vi.fn(), list: vi.fn(), get: vi.fn(), update: vi.fn() }))
 vi.mock('@/lib/supabase', () => ({ supabaseAdmin: { from: mocks.from, rpc: mocks.rpc,
   storage: { from: (bucket: string) => { expect(bucket).toBe('social-content'); return { download: mocks.download } } } } }))
 vi.mock('./social-facebook-evidence', () => ({
   verifyFacebookEvidence: mocks.evidence,
-  loadFacebookResearchEvidence: async () => ({ packet: { id: 'synthetic-packet', platform: 'facebook' } }),
+  loadFacebookResearchEvidence: mocks.loadEvidence,
 }))
 vi.mock('../scripts/social-calendar-role-model', () => ({ completeRole: mocks.model }))
 vi.mock('./social-calendar-role-transport', () => ({ dispatchCalendarRole: mocks.dispatch }))
@@ -59,7 +60,7 @@ function query(table: string) {
     const records = tables[table] ?? []
     let data = records.filter(row => filters.every(test => test(row)))
     if (created) {
-      const record = { id: randomUUID(), started_at: now(), updated_at: now(), ...created }
+      const record = { id: randomUUID(), created_at: now(), started_at: now(), updated_at: now(), ...created }
       records.push(record)
       data = [record]
     }
@@ -86,14 +87,7 @@ function query(table: string) {
   }
   return q
 }
-beforeEach(() => {
-  vi.resetAllMocks()
-  vi.useFakeTimers({ toFake: ['Date'] })
-  vi.setSystemTime(new Date(vi.getRealSystemTime() - 120_000))
-  mocks.from.mockImplementation(query)
-  mocks.auth.mockResolvedValue({ user: { id: 'operator' } })
-  vi.stubEnv('SOCIAL_AGENT_PUBLIC_KEYS', JSON.stringify(Object.fromEntries(REVIEW_SEQUENCE.map((key, i) =>
-    [key, keys[i].publicKey.export({ format: 'pem', type: 'spki' })]))))
+function seedCalendar() {
   const proof = brainProjection({ label: 'Portfolio', scope: SOCIAL_SCOPE, approved: now(), observed: now(),
     product: 'portfolio', approver: randomUUID(), summary: 'The project records handoffs.', source_sha256: sha256('source'),
     decision_sha256: sha256('decision'), artifact_sha256: sha256('artifact') }, new Date())
@@ -117,6 +111,17 @@ beforeEach(() => {
     agent_work_items: [work], agent_runs: [], agent_handoffs: [], agent_run_artifacts: [], agent_run_events: [],
     social_content_publishes: [], social_calendar_review_results: [], social_content_platform_submission_receipts: [],
   }
+}
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date(vi.getRealSystemTime() - 120_000))
+  mocks.from.mockImplementation(query)
+  mocks.auth.mockResolvedValue({ user: { id: 'operator' } })
+  vi.stubEnv('SOCIAL_AGENT_PUBLIC_KEYS', JSON.stringify(Object.fromEntries(REVIEW_SEQUENCE.map((key, i) =>
+    [key, keys[i].publicKey.export({ format: 'pem', type: 'spki' })]))))
+  seedCalendar()
   mocks.model.mockImplementation(async req => {
     const data = JSON.parse(req.userPrompt)
     const i = data.prior.length
@@ -617,13 +622,31 @@ function facebook() {
   mocks.evidence.mockResolvedValue(research)
 }
 
-async function pauseFacebook() {
+async function pauseFacebook(fixture?: ReturnType<typeof makeSyntheticFacebookEvidence>) {
   const { start } = stage()
   calendar.channel = 'facebook'
-  calendar.metadata.facebook_evidence = { owner_id: queue.rag_context.authorized_by }
   calendar.social_content_id = null
   tables.social_content_queue = []
-  mocks.evidence.mockResolvedValue(research)
+  if (fixture) {
+    const actual = await vi.importActual<typeof import('./social-facebook-evidence')>('./social-facebook-evidence')
+    mocks.loadEvidence.mockImplementation(actual.loadFacebookResearchEvidence)
+    mocks.evidence.mockImplementation(actual.verifyFacebookEvidence)
+    const owner = source().approved_by
+    calendar.created_by = owner
+    calendar.metadata.facebook_evidence = { ...fixture.calendar.metadata.facebook_evidence,
+      owner_id: owner, receipt_id: source().receipt_id, calendar_item_id: calendar.id, queue_seed_version: calendar.updated_at }
+    fixture.packet.created_by = owner
+    const operatorReview = fixture.packet.actor_metadata.operator_review
+    if (operatorReview) operatorReview.reviewed_by = owner
+    Object.assign(fixture.packet.pattern_packet.facebook_evidence, {
+      owner_id: owner, first_party_receipt_id: source().receipt_id, first_party_proof_sha256: source().metadata.artifact_sha256,
+    })
+    tables.social_content_research_packets = [fixture.packet]
+  } else {
+    calendar.metadata.facebook_evidence = { owner_id: queue.rag_context.authorized_by }
+    mocks.loadEvidence.mockResolvedValue({ packet: { id: 'synthetic-packet', platform: 'facebook' } })
+    mocks.evidence.mockResolvedValue(research)
+  }
   const result = await start()
   expect(result.production.status).toBe('awaiting_facebook_media')
   expect(mocks.model).toHaveBeenCalledTimes(3)
@@ -658,7 +681,8 @@ async function attachFacebookImage(ref: ProductionReference, variant = '') {
     capture_source_sha256: sha256('owned original'), asset_sha256: sha256(bytes), source_commit: 'a'.repeat(40),
     captured_at: variant === 'captured later' ? new Date(Date.now() + 1000).toISOString()
       : variant === 'stale image' ? new Date(Date.now() - 8 * 86_400_000).toISOString() : saved.updated_at, saved_copy_at: saved.updated_at, expires_at: new Date(Date.now() + 60_000).toISOString(),
-    binding_sha256: facebookMediaBinding(calendar, queue, saved, work.id, ref.run_ids[2], source().receipt_id, research),
+    binding_sha256: facebookMediaBinding(calendar, queue, saved, work.id, ref.run_ids[2], source().receipt_id,
+      calendar.metadata.facebook_evidence_digest ?? research),
   }
   const owner = brainProjection({ label: 'Reviewed visual', scope: SOCIAL_SCOPE, approved: now(), observed: now(),
     product: 'portfolio', approver: variant === 'other owner' ? randomUUID() : source().approved_by,
@@ -679,12 +703,27 @@ async function attachFacebookImage(ref: ProductionReference, variant = '') {
 }
 
 it('Facebook pauses the real authorization, resumes only once, and requires five later reviews including the image and MP4', async () => {
-  const { control, resume, start, ref } = await pauseFacebook()
+  vi.setSystemTime(new Date('2026-12-17T15:00:00.000Z'))
+  seedCalendar()
+  calendar.metadata.authorized_by = source().approved_by
+  const fixture = makeSyntheticFacebookEvidence()
+  const { control, resume, start, ref } = await pauseFacebook(fixture)
+  const digest = calendar.metadata.facebook_evidence_digest
+  expect(digest).toMatch(/^[a-f0-9]{64}$/)
+  expect(digest).not.toBe(research)
+  expect(work.metadata.research_packet_ids).toEqual([fixture.packet.id])
+  expect(queue.created_at).toBe(calendar.metadata.facebook_evidence.queue_seed_version)
   expect((await start()).production).toBeUndefined()
   expect(await resume()).toMatchObject({ status: 'blocked', blocker: expect.stringMatching(/Facebook image/) })
   expect(mocks.dispatch).toHaveBeenCalledTimes(3)
   const { manifest } = await attachFacebookImage(ref)
   const finalVersion = queue.updated_at
+  const observation = fixture.packet.actor_metadata.facebook_performance_input.observations[0]
+  expect(observation).not.toHaveProperty('raw_response')
+  observation.raw_response = { synthetic: 'private observation' }
+  expect((await resume()).status).toBe('blocked')
+  expect(mocks.dispatch).toHaveBeenCalledTimes(3)
+  delete observation.raw_response
   expect((await resumeFacebookProduction(calendar.id, control.id, manifest.saved_copy_at)).status).toBe('blocked')
   const results = await Promise.all([resume(), resume()])
   expect(mocks.download.mock.calls.length).toBeGreaterThanOrEqual(3)
@@ -696,12 +735,30 @@ it('Facebook pauses the real authorization, resumes only once, and requires five
   expect(mocks.rpc).toHaveBeenCalledTimes(2)
   expect(mocks.create).toHaveBeenCalledTimes(1)
   expect(queue.updated_at).toBe(finalVersion)
+  expect(calendar.metadata.facebook_evidence_digest).toBe(digest)
+  const prompts = mocks.model.mock.calls.map(([request]) => [request.systemPrompt, JSON.parse(request.userPrompt)])
+  expect(JSON.stringify(prompts)).not.toMatch(/outlier_score|research_packet_ids|approved_research_patterns/)
+  expect(JSON.stringify(prompts)).not.toContain(fixture.packet.source_url)
+  for (const payload of [prompts, work, mocks.create.mock.calls[0][0], queue.rag_context]) {
+    const text = JSON.stringify(payload)
+    expect(text).not.toMatch(/raw_response|pattern_packet|performance_input|actor_metadata|public_signal_measurement|metric_value|denominator|subscribers_or_followers|public_attention_score|relevance_score/)
+    expect(text).not.toMatch(/"(?:observations|baselines|account_id|account_url|cohort_id|raw_analytics)"|"metric":(?!null)|synthetic-account|synthetic-baseline/)
+    expect(text).not.toContain(observation.raw_response_sha256)
+    expect(text).not.toContain(fixture.performance.receipt_sha256)
+    expect(text).not.toContain(fixture.measurement.receipt_id)
+  }
   expect(tables.agent_approvals).toBeUndefined()
   expect(await check()).toBeTruthy()
   review(control.outcome.production, manifest.asset_sha256)
   const fifth = tables.social_calendar_review_results.pop()!
   expect(await check()).toBeTruthy()
   tables.social_calendar_review_results.push(fifth)
+  expect(await check()).toBeNull()
+  const proof = fixture.packet.pattern_packet.facebook_evidence
+  const firstParty = proof.first_party_proof_sha256
+  proof.first_party_proof_sha256 = sha256('unapproved proof')
+  expect(await check()).toBeTruthy()
+  proof.first_party_proof_sha256 = firstParty
   expect(await check()).toBeNull()
   tables.agent_runs.push({ ...tables.agent_runs[1], id: randomUUID(), status: 'failed' })
   expect(await check()).toBeTruthy()
