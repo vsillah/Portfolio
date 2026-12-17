@@ -8,6 +8,7 @@ import {
   scoreCreatorAsset,
   SOCIAL_RESEARCH_ACTORS,
   socialMetricsFromUnknown,
+  validateSocialResearchSource,
   type SocialResearchEvidenceItem,
   type SocialResearchPacketDraft,
   type SocialResearchSource,
@@ -90,10 +91,12 @@ function normalizeSource(value: SocialResearchSource): SocialResearchSource | nu
   const actorKey = requestedPlatform === 'x' || requestedPlatform === 'linkedin' || requestedPlatform === 'other'
     ? null
     : normalizeResearchActorKey(value.actor_key, url)
+  const validation = validateSocialResearchSource({ url, platform: requestedPlatform, actor_key: value.actor_key })
+  if (!validation.valid) return null
   return {
     url,
-    actor_key: actorKey,
-    platform: requestedPlatform ?? inferResearchPlatformFromUrl(url, actorKey),
+    actor_key: validation.actor_key ?? actorKey,
+    platform: requestedPlatform ?? (actorKey ? SOCIAL_RESEARCH_ACTORS[actorKey].platform : validation.platform),
     label: asString(value.label) || null,
   }
 }

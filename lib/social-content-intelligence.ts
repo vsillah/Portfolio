@@ -446,6 +446,7 @@ export type SocialResearchPlatform =
   | 'instagram'
   | 'instagram_reels'
   | 'tiktok'
+  | 'facebook'
   | 'x'
   | 'linkedin'
   | 'other'
@@ -492,6 +493,7 @@ export type SocialResearchPacketDraft = {
 export type SocialResearchEvidenceItem = {
   source_url: string
   platform?: SocialResearchPlatform | null
+  actor_key?: SocialResearchActorKey | null
   creator_name?: string | null
   creator_handle?: string | null
   title?: string | null
@@ -505,6 +507,103 @@ export type SocialResearchEvidenceItem = {
   visible_sample_size?: number | null
   retrieval_method?: 'codex_browser' | 'manual_public_review' | 'public_page_fetch' | 'apify' | 'other'
   retrieval_notes?: string | null
+}
+
+const FACEBOOK_RESEARCH_HOSTS = new Set([
+  'facebook.com',
+  'www.facebook.com',
+])
+
+const RESEARCH_ACTOR_KEYS = new Set<SocialResearchActorKey>([
+  'youtube_transcript',
+  'youtube_video',
+  'instagram_post',
+  'instagram_reel',
+  'tiktok_video',
+])
+
+function hostMatches(hostname: string, allowed: Set<string>) {
+  return allowed.has(hostname)
+}
+
+export type SocialResearchSourceValidation = {
+  valid: boolean
+  platform: SocialResearchPlatform
+  hostname: string | null
+  actor_key: SocialResearchActorKey | null
+  error: string | null
+}
+
+/**
+ * Validates the public recorded-evidence boundary without contacting a provider.
+ * Facebook is deliberately manual-only until a separately approved actor exists.
+ */
+export function validateSocialResearchSource(input: {
+  url: unknown
+  platform?: unknown
+  actor_key?: unknown
+}): SocialResearchSourceValidation {
+  const rawUrl = typeof input.url === 'string' ? input.url.trim() : ''
+  let parsed: URL
+  try {
+    parsed = new URL(rawUrl)
+  } catch {
+    return { valid: false, platform: 'other', hostname: null, actor_key: null, error: 'A public HTTPS source URL is required.' }
+  }
+  const hostname = parsed.hostname.toLowerCase()
+  const isPublicHost = hostname !== 'localhost'
+    && !hostname.endsWith('.local')
+    && !/^\d+(?:\.\d+){3}$/.test(hostname)
+    && !hostname.includes(':')
+  if (parsed.protocol !== 'https:' || parsed.port || parsed.username || parsed.password || !isPublicHost) {
+    return { valid: false, platform: 'other', hostname, actor_key: null, error: 'Source URLs must be public HTTPS URLs without credentials or private hosts.' }
+  }
+
+  const inferredPlatform = hostMatches(hostname, FACEBOOK_RESEARCH_HOSTS)
+    ? 'facebook'
+    : hostname === 'youtu.be' || hostname === 'youtube.com' || hostname.endsWith('.youtube.com')
+      ? 'youtube'
+      : hostname === 'instagram.com' || hostname.endsWith('.instagram.com')
+        ? 'instagram'
+        : hostname === 'tiktok.com' || hostname.endsWith('.tiktok.com')
+          ? 'tiktok'
+          : hostname === 'x.com' || hostname === 'twitter.com'
+            ? 'x'
+            : hostname === 'linkedin.com' || hostname.endsWith('.linkedin.com')
+              ? 'linkedin'
+              : 'other' as SocialResearchPlatform
+  const explicitPlatform = typeof input.platform === 'string' && input.platform.trim() ? input.platform.trim() : null
+  const platform = explicitPlatform ? normalizeResearchPlatform(explicitPlatform) : inferredPlatform
+  if (explicitPlatform && ![...new Set([
+    'youtube', 'youtube_shorts', 'instagram', 'instagram_reels', 'tiktok', 'facebook', 'x', 'linkedin', 'other',
+  ])].includes(explicitPlatform) && inferredPlatform === 'other') {
+    return { valid: false, platform: 'other', hostname, actor_key: null, error: 'Unsupported research platform.' }
+  }
+  if (inferredPlatform !== 'other' && platform !== inferredPlatform && !(inferredPlatform === 'youtube' && platform === 'youtube_shorts') && !(inferredPlatform === 'instagram' && platform === 'instagram_reels')) {
+    return { valid: false, platform, hostname, actor_key: null, error: 'Research platform does not match the public source host.' }
+  }
+
+  const rawActorKey = typeof input.actor_key === 'string' ? input.actor_key.trim() : ''
+  if (rawActorKey && !RESEARCH_ACTOR_KEYS.has(rawActorKey as SocialResearchActorKey)) {
+    return { valid: false, platform, hostname, actor_key: null, error: 'Unsupported research actor.' }
+  }
+
+  const actorKey = normalizeResearchActorKey(input.actor_key, rawUrl)
+  if (platform === 'facebook') {
+    const validFacebookPath = hostMatches(hostname, FACEBOOK_RESEARCH_HOSTS) && (
+      /^\/[A-Za-z0-9._-]+\/posts\/(?:\d+|pfbid[A-Za-z0-9]+)\/?$/.test(parsed.pathname)
+      || /^\/reel\/(?:\d+|pfbid[A-Za-z0-9]+)\/?$/.test(parsed.pathname)
+      || (parsed.pathname === '/watch/' && parsed.searchParams.size === 1 && parsed.searchParams.has('v') && /^(?:\d+|pfbid[A-Za-z0-9]+)$/.test(parsed.searchParams.get('v') ?? ''))
+    ) && (parsed.pathname === '/watch/' || parsed.search === '') && parsed.hash === ''
+    if (!validFacebookPath) {
+      return { valid: false, platform, hostname, actor_key: actorKey, error: 'Facebook research requires a canonical public Facebook post, reel, or watch URL.' }
+    }
+    if (rawActorKey || actorKey) {
+      return { valid: false, platform, hostname, actor_key: actorKey, error: 'Facebook research is recorded-evidence only; no actor is supported.' }
+    }
+  }
+
+  return { valid: true, platform, hostname, actor_key: actorKey, error: null }
 }
 
 const CHANNEL_LABELS: Record<SocialContentIntelligenceChannel, string> = {
@@ -775,6 +874,7 @@ export function normalizeResearchPlatform(value: unknown): SocialResearchPlatfor
     || value === 'instagram'
     || value === 'instagram_reels'
     || value === 'tiktok'
+    || value === 'facebook'
     || value === 'x'
     || value === 'linkedin'
     || value === 'other'
@@ -1059,6 +1159,12 @@ export function researchPacketDraftFromRecordedEvidence(input: {
   actorLabel?: string | null
 }): SocialResearchPacketDraft {
   const evidence = input.evidence
+  const sourceValidation = validateSocialResearchSource({
+    url: evidence.source_url,
+    platform: evidence.platform,
+    actor_key: evidence.actor_key,
+  })
+  if (!sourceValidation.valid) throw new Error(sourceValidation.error ?? 'Invalid recorded research source.')
   const metrics: Record<string, unknown> = {
     ...(asRecord(evidence.metrics) ?? {}),
     retrieved_at: input.retrievedAt,
@@ -1078,7 +1184,7 @@ export function researchPacketDraftFromRecordedEvidence(input: {
     })
   return {
     source_url: evidence.source_url,
-    platform: normalizeResearchPlatform(evidence.platform),
+    platform: sourceValidation.platform,
     creator_name: evidence.creator_name ?? null,
     creator_handle: evidence.creator_handle ?? null,
     title: evidence.title ?? null,

@@ -4,6 +4,7 @@ import {
   normalizePatternStatus,
   scoreCreatorAsset,
   socialMetricsFromUnknown,
+  validateSocialResearchSource,
 } from '@/lib/social-content-intelligence'
 import { supabaseAdmin } from '@/lib/supabase'
 
@@ -15,6 +16,7 @@ const PLATFORMS = new Set([
   'instagram',
   'instagram_reels',
   'tiktok',
+  'facebook',
   'x',
   'linkedin',
   'other',
@@ -103,12 +105,16 @@ export async function POST(request: NextRequest) {
 
   const body = asRecord(await request.json().catch(() => ({})))
   const sourceUrl = asString(body.source_url)
-  const platform = asString(body.platform) || 'other'
+  const requestedPlatform = asString(body.platform) || undefined
   if (!sourceUrl) {
     return NextResponse.json({ error: 'source_url is required' }, { status: 400 })
   }
-  if (!PLATFORMS.has(platform)) {
+  if (requestedPlatform && !PLATFORMS.has(requestedPlatform)) {
     return NextResponse.json({ error: 'Invalid platform' }, { status: 400 })
+  }
+  const sourceValidation = validateSocialResearchSource({ url: sourceUrl, platform: requestedPlatform, actor_key: asRecord(body.actor_metadata).actor_key })
+  if (!sourceValidation.valid) {
+    return NextResponse.json({ error: sourceValidation.error }, { status: 400 })
   }
 
   const metrics = asRecord(body.metrics)
@@ -122,7 +128,7 @@ export async function POST(request: NextRequest) {
       .from('social_content_research_packets')
       .insert({
         source_url: sourceUrl,
-        platform,
+        platform: sourceValidation.platform,
         creator_name: asString(body.creator_name) || null,
         creator_handle: asString(body.creator_handle) || null,
         title: asString(body.title) || null,
