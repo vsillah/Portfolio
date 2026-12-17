@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { makeSyntheticFacebookEvidence } from './__fixtures__/facebook-evidence'
 import {
+  facebookAcquisitionPacketSha256,
   facebookNormalizedRecordSha256,
   qualifyFacebookAcquisition,
   type FacebookRetainedObservation,
@@ -40,20 +41,31 @@ function retainedFixture() {
   // The helper intentionally leaves the baseline receipt binding to the test's
   // exact baseline object so a changed baseline cannot be locally rehashed away.
   for (const record of records) record.trusted_provenance.baseline_receipt_sha256 = baselineReceiptSha256(base)
-  return { fixture, records, baseline: base }
+  const coverage = {
+    account_id: records[0].observation.account_id,
+    account_url: records[0].observation.account_url,
+    official_post_url: records[0].observation.object_url,
+    current_source_policy_sha256: records[0].observation.policy.approval.policy_sha256,
+    coverage_receipt_sha256: 'd'.repeat(64),
+    coverage_identity: 'portfolio-source-gates',
+  }
+  const public_signal = {
+    stored: fixture.measurement, submitted: fixture.measurement,
+    coverage_identity: 'portfolio-source-gates', official_source_url: records[0].observation.object_url,
+  }
+  return { fixture, records, baseline: base, coverage, public_signal }
 }
 
 describe('attributable Facebook redacted acquisition', () => {
   it('qualifies only a complete six-observation synthetic cohort through the existing validator', () => {
-    const { fixture, records, baseline } = retainedFixture()
-    const result = qualifyFacebookAcquisition({
+    const { records, baseline, coverage, public_signal } = retainedFixture()
+    const input = {
       candidate: records[0], comparables: records.slice(1), baselines: [baseline],
       evaluated_at: '2026-12-17T14:00:00.000Z',
-      public_signal: {
-        stored: fixture.measurement, submitted: fixture.measurement,
-        coverage_identity: 'portfolio-source-gates', official_source_url: 'https://www.facebook.com/portfolio/posts/1000',
-      },
-    })
+      coverage, public_signal,
+      existing_redacted_counts: { retained_records: 6, eligible_records: 999, zero_metric_records: 0 },
+    }
+    const result = qualifyFacebookAcquisition(input, facebookAcquisitionPacketSha256(input))
     expect(result.status).toBe('Scored')
     expect(result.counts).toMatchObject({ required_observations: 6, required_comparables: 5, supplied_observations: 6, eligible_observations: 6, eligible_comparables: 5 })
     expect(result.validator.status).toBe('Scored')
@@ -66,7 +78,7 @@ describe('attributable Facebook redacted acquisition', () => {
     const result = qualifyFacebookAcquisition({
       candidate: null, comparables: [], baselines: [], evaluated_at: '2026-12-17T14:00:00.000Z',
       existing_redacted_counts: { retained_records: 0, eligible_records: 0, zero_metric_records: 0 },
-    })
+    }, null)
     expect(result.status).toBe('Unscored')
     expect(result.qualification).toBe('missing_evidence')
     expect(result.counts).toMatchObject({ missing_observations: 6, zero_metric_observations: 0, eligible_observations: 0 })
@@ -75,22 +87,67 @@ describe('attributable Facebook redacted acquisition', () => {
   })
 
   it('rejects digest drift, URL aliases, future baselines, and malformed extras even with five valid comparables', () => {
-    const { records, baseline } = retainedFixture()
+    const { records, baseline, coverage, public_signal } = retainedFixture()
     const drifted = structuredClone(records[0])
     drifted.observation.metric.value += 1
     const aliased = structuredClone(records[1])
-    aliased.observation.object_url = `${aliased.observation.object_url}?utm_source=bad`
+    aliased.observation.object_id = records[0].observation.object_id
+    aliased.observation.object_url = aliased.observation.object_url.replace('www.facebook.com', 'facebook.com')
+    const mixedPage = structuredClone(records[2])
+    mixedPage.observation.account_url = 'https://www.facebook.com/another-page'
     const futureBaseline = { ...baseline, observed_at: '2026-12-18T14:00:00.000Z' }
-    const result = qualifyFacebookAcquisition({
-      candidate: drifted, comparables: [aliased, ...records.slice(2), null as never],
-      baselines: [futureBaseline], evaluated_at: '2026-12-17T14:00:00.000Z',
-    })
+    const input = {
+      candidate: drifted, comparables: [aliased, mixedPage, ...records.slice(3), null as never],
+      baselines: [futureBaseline], evaluated_at: '2026-12-17T14:00:00.000Z', coverage, public_signal,
+    }
+    const result = qualifyFacebookAcquisition(input, facebookAcquisitionPacketSha256({ candidate: records[0], comparables: records.slice(1), baselines: [baseline], evaluated_at: input.evaluated_at, coverage, public_signal }))
     expect(result.status).toBe('Unscored')
     expect(result.blockers).toEqual(expect.arrayContaining([
       { code: 'trusted_provenance_invalid', count: 6 },
-      { code: 'noncanonical_object', count: 1 },
+      { code: 'baseline_time_invalid', count: 6 },
+      { code: 'duplicate_object', count: 1 },
+      { code: 'account_ownership_mismatch', count: 1 },
       { code: 'malformed_record', count: 1 },
     ]))
     expect(result.validator.status).toBe('not_run')
+  })
+
+  it('requires the separate approved packet digest and rejects raw-only keys at any depth', () => {
+    const { records, baseline, coverage, public_signal } = retainedFixture()
+    const input = { candidate: records[0], comparables: records.slice(1), baselines: [baseline], evaluated_at: '2026-12-17T14:00:00.000Z', coverage, public_signal }
+    const missing = qualifyFacebookAcquisition(input)
+    expect(missing.status).toBe('Unscored')
+    expect(missing.blockers).toContainEqual({ code: 'approved_packet_digest_missing_or_mismatched', count: 1 })
+
+    const rawNested = structuredClone(input)
+    ;(rawNested.candidate.trusted_provenance as Record<string, unknown>).raw_response = { forbidden: true }
+    const rawResult = qualifyFacebookAcquisition(rawNested, facebookAcquisitionPacketSha256(input))
+    expect(rawResult.status).toBe('Unscored')
+    expect(rawResult.blockers).toContainEqual({ code: 'raw_key_present', count: 1 })
+  })
+
+  it('keeps a measured result below the existing outlier threshold Unscored', () => {
+    const { records, baseline, coverage, public_signal } = retainedFixture()
+    const candidate = structuredClone(records[0])
+    candidate.observation.metric.value = 1
+    candidate.trusted_provenance.normalized_record_sha256 = facebookNormalizedRecordSha256(candidate.observation, baseline)
+    const input = { candidate, comparables: records.slice(1), baselines: [baseline], evaluated_at: '2026-12-17T14:00:00.000Z', coverage, public_signal }
+    const result = qualifyFacebookAcquisition(input, facebookAcquisitionPacketSha256(input))
+    expect(result.status).toBe('Unscored')
+    expect(result.validator.outlier_verdict).toBe('below_threshold')
+    expect(result.blockers).toContainEqual({ code: 'outlier_below_threshold', count: 1 })
+  })
+
+  it('rejects unapproved policy fields and null baselines without throwing', () => {
+    const { records, baseline, coverage, public_signal } = retainedFixture()
+    const unapproved = structuredClone(records[0])
+    unapproved.observation.policy.approved = false
+    unapproved.trusted_provenance.normalized_record_sha256 = facebookNormalizedRecordSha256(unapproved.observation, baseline)
+    const input = { candidate: unapproved, comparables: records.slice(1), baselines: [null as never], evaluated_at: '2026-12-17T14:00:00.000Z', coverage, public_signal }
+    const result = qualifyFacebookAcquisition(input, facebookAcquisitionPacketSha256({ ...input, baselines: [baseline] }))
+    expect(result.status).toBe('Unscored')
+    expect(result.blockers).toEqual(expect.arrayContaining([
+      { code: 'trusted_provenance_invalid', count: expect.any(Number) },
+    ]))
   })
 })

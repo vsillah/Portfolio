@@ -1,11 +1,12 @@
 import {
   baselineReceiptSha256,
   evaluateAttributablePerformance,
+  OUTLIER_SCORE_THRESHOLD,
   type Baseline,
   type PerformanceObservation,
   type PerformanceReceipt,
 } from './attributable-performance-evidence'
-import { validatePublicSignalMeasurement, type PublicSignalMeasurementReceipt } from './social-public-signal-measurement'
+import { validatePublicSignalMeasurement } from './social-public-signal-measurement'
 import { createHash } from 'node:crypto'
 
 export const FACEBOOK_REQUIRED_OBSERVATIONS = 6
@@ -39,6 +40,15 @@ export type FacebookRedactedCounts = {
   zero_metric_records: number
 }
 
+export type FacebookAcquisitionCoverage = {
+  account_id: string
+  account_url: string
+  official_post_url: string
+  current_source_policy_sha256: string
+  coverage_receipt_sha256: string
+  coverage_identity: string
+}
+
 export type FacebookAcquisitionBlockerCode =
   | 'missing_candidate'
   | 'missing_comparables'
@@ -55,6 +65,11 @@ export type FacebookAcquisitionBlockerCode =
   | 'validator_blocked'
   | 'redacted_count_mismatch'
   | 'public_signal_missing_or_invalid'
+  | 'approved_packet_digest_missing_or_mismatched'
+  | 'account_ownership_mismatch'
+  | 'baseline_time_invalid'
+  | 'raw_key_present'
+  | 'outlier_below_threshold'
 
 export type FacebookAcquisitionBlocker = { code: FacebookAcquisitionBlockerCode; count: number }
 
@@ -96,9 +111,18 @@ const sha256 = (value: unknown): value is string => typeof value === 'string' &&
 const time = (value: unknown) => text(value) && Number.isFinite(Date.parse(value)) ? Date.parse(value) : null
 const record = (value: unknown): RecordValue | null => value && typeof value === 'object' && !Array.isArray(value) ? value as RecordValue : null
 
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical)
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([key, item]) => [key, canonical(item)]))
+  return value
+}
+
+function digest(value: unknown) {
+  return createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex')
+}
+
 function normalizedRecordSha256(observation: PerformanceObservation, baseline: Baseline | null) {
-  const normalized = JSON.stringify({ observation, baseline_receipt_sha256: baseline ? baselineReceiptSha256(baseline) : null })
-  return createHash('sha256').update(normalized).digest('hex')
+  return digest({ observation, baseline_receipt_sha256: baseline ? baselineReceiptSha256(baseline) : null })
 }
 
 export function facebookNormalizedRecordSha256(observation: PerformanceObservation, baseline: Baseline | null) {
@@ -114,6 +138,27 @@ function canonicalFacebookObject(observation: PerformanceObservation) {
   } catch {
     return false
   }
+}
+
+function canonicalFacebookAccount(value: string) {
+  try {
+    const parsed = new URL(value)
+    return parsed.protocol === 'https:' && parsed.hostname === 'www.facebook.com' && !parsed.port && !parsed.username && !parsed.password && !parsed.search && !parsed.hash
+      && /^\/[^/]+\/?$/.test(parsed.pathname)
+  } catch { return false }
+}
+
+function facebookOwner(value: string) {
+  try {
+    const parsed = new URL(value)
+    return parsed.pathname.split('/').filter(Boolean)[0] ?? null
+  } catch { return null }
+}
+
+function hasRawOnlyKey(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(hasRawOnlyKey)
+  if (!value || typeof value !== 'object') return false
+  return Object.entries(value).some(([key, item]) => /^(?:raw_response|raw_export|raw_bytes|access_token|accessToken|credential|secret)$/i.test(key) || hasRawOnlyKey(item))
 }
 
 function shallowObservation(value: unknown): value is PerformanceObservation {
@@ -148,22 +193,34 @@ function trusted(recordValue: FacebookRetainedObservation, baseline: Baseline | 
     && time(proof.captured_at) !== null && proof.privacy_cleared === true && proof.rights_cleared === true
 }
 
-function inspect(recordValue: unknown, baseline: Baseline | null, evaluatedAt: number, blockers: Map<FacebookAcquisitionBlockerCode, number>): PerformanceObservation | null {
+function inspect(recordValue: unknown, baseline: Baseline | null, coverage: FacebookAcquisitionCoverage | null, evaluatedAt: number, blockers: Map<FacebookAcquisitionBlockerCode, number>): PerformanceObservation | null {
   const item = record(recordValue)
-  if (item && 'raw_response' in item) { add(blockers, 'raw_export_present'); return null }
+  if (hasRawOnlyKey(item)) { add(blockers, 'raw_key_present'); return null }
   if (!item || !shallowObservation(item.observation)) { add(blockers, 'malformed_record'); return null }
   const observation = item.observation
   if (observation.platform !== 'facebook' || observation.format !== 'image') add(blockers, 'wrong_platform_or_format')
   if (!canonicalFacebookObject(observation)) add(blockers, 'noncanonical_object')
+  if (!coverage || observation.account_id !== coverage.account_id || observation.account_url !== coverage.account_url || !canonicalFacebookAccount(observation.account_url)
+    || facebookOwner(observation.account_url) !== facebookOwner(observation.object_url)) add(blockers, 'account_ownership_mismatch')
   const published = time(observation.published_at)
   const observed = time(observation.observed_at)
   const start = time(observation.observation_window.start)
   const end = time(observation.observation_window.end)
   if (published === null || start !== published || end === null || end - start !== FACEBOOK_DECISION_WINDOW_MS) add(blockers, 'window_not_exactly_seven_days')
   if (observed === null || observed < (end ?? Infinity) || observed > evaluatedAt || evaluatedAt - observed > FACEBOOK_DECISION_WINDOW_MS) add(blockers, 'observation_not_current')
+  if (baseline && (time(baseline.observed_at) === null || time(baseline.observed_at)! > evaluatedAt || time(baseline.computed_at) === null || time(baseline.computed_at)! > evaluatedAt)) add(blockers, 'baseline_time_invalid')
   if (!Number.isFinite(observation.metric.value) || observation.metric.value < 0 || !Number.isFinite(observation.metric.denominator) || observation.metric.denominator <= 0) add(blockers, 'metric_or_denominator_invalid')
   if (!Number.isFinite(observation.audience.subscribers_or_followers) || observation.audience.subscribers_or_followers < 0 || time(observation.audience.observed_at) === null) add(blockers, 'audience_not_measured')
-  if (!trusted(item as FacebookRetainedObservation, baseline)) add(blockers, 'trusted_provenance_invalid')
+  const provenance = observation.provenance as RecordValue
+  const policy = observation.policy as RecordValue
+  const rights = observation.rights as RecordValue
+  const rollback = observation.rollback as RecordValue
+  if (!text(provenance.record_id) || time(provenance.captured_at) === null || !text(provenance.method)
+    || policy.approved !== true || policy.expiry_basis !== 'approved_source_class_policy' || time(policy.issued_at) === null
+    || time(policy.expires_at) === null || time(policy.expires_at)! <= evaluatedAt
+    || rights.privacy_cleared !== true || rights.rights_cleared !== true || !text(rights.rights_basis)
+    || !text(rollback.historical_record_id) || !text(rollback.procedure)) add(blockers, 'trusted_provenance_invalid')
+  if (!trusted(item as FacebookRetainedObservation, baseline) || (time((item as FacebookRetainedObservation).trusted_provenance.captured_at) ?? Infinity) > evaluatedAt) add(blockers, 'trusted_provenance_invalid')
   return observation
 }
 
@@ -186,14 +243,16 @@ export function qualifyFacebookAcquisition(input: {
   baselines: Baseline[]
   evaluated_at: string
   existing_redacted_counts?: FacebookRedactedCounts
+  coverage?: FacebookAcquisitionCoverage
   public_signal?: {
     stored: unknown
     submitted: unknown
     coverage_identity: string
     official_source_url: string
   }
-}): FacebookAcquisitionResult {
+}, approvedPacketDigest?: string): FacebookAcquisitionResult {
   const blockers = new Map<FacebookAcquisitionBlockerCode, number>()
+  if (hasRawOnlyKey(input.baselines) || hasRawOnlyKey(input.coverage) || hasRawOnlyKey(input.public_signal)) add(blockers, 'raw_key_present')
   const evaluatedAt = time(input.evaluated_at)
   const supplied = (input.candidate ? 1 : 0) + input.comparables.length
   const missing = Math.max(0, FACEBOOK_REQUIRED_OBSERVATIONS - supplied)
@@ -201,37 +260,55 @@ export function qualifyFacebookAcquisition(input: {
   if (input.comparables.length < FACEBOOK_REQUIRED_COMPARABLES) add(blockers, 'missing_comparables', FACEBOOK_REQUIRED_COMPARABLES - input.comparables.length)
   if (evaluatedAt === null) add(blockers, 'observation_not_current')
   const seen = new Set<string>()
+  const seenObjectIds = new Set<string>()
   const baselineFor = (item: unknown) => {
     const observation = record(item)?.observation as Partial<PerformanceObservation> | undefined
-    return input.baselines.find(baseline => baseline.baseline_id === observation?.baseline_id) ?? null
+    return input.baselines.find(baseline => baseline && baseline.baseline_id === observation?.baseline_id) ?? null
   }
   const observations = [input.candidate, ...input.comparables].map((item) => {
     if (!item) { if (item !== input.candidate) add(blockers, 'malformed_record'); return null }
-    return evaluatedAt !== null ? inspect(item, baselineFor(item), evaluatedAt, blockers) : null
+    return evaluatedAt !== null ? inspect(item, baselineFor(item), input.coverage ?? null, evaluatedAt, blockers) : null
   })
   for (const observation of observations) {
     if (!observation) continue
     const key = `${observation.object_id}|${observation.object_url}`
-    if (seen.has(key)) add(blockers, 'duplicate_object')
+    if (seen.has(key) || seenObjectIds.has(observation.object_id)) add(blockers, 'duplicate_object')
     seen.add(key)
+    seenObjectIds.add(observation.object_id)
   }
   const valid = observations.filter((item): item is PerformanceObservation => item !== null)
   const zeroMetric = valid.filter(item => item.metric.value === 0).length
   const redacted = input.existing_redacted_counts
   const redactedMatches = redacted ? redacted.retained_records === supplied && redacted.zero_metric_records === zeroMetric : null
   if (redacted && !redactedMatches) add(blockers, 'redacted_count_mismatch')
+  const coverage = input.coverage ?? null
+  const coverageValid = !input.candidate || Boolean(coverage && text(coverage.account_id) && canonicalFacebookAccount(coverage.account_url)
+    && text(coverage.coverage_identity) && canonicalFacebookObject(input.candidate.observation)
+    && coverage.official_post_url === input.candidate.observation.object_url
+    && input.candidate.observation.account_id === coverage.account_id
+    && input.candidate.observation.account_url === coverage.account_url
+    && input.candidate.observation.policy.approval.policy_sha256 === coverage.current_source_policy_sha256
+    && sha256(coverage.current_source_policy_sha256) && sha256(coverage.coverage_receipt_sha256))
+  if (!coverageValid) add(blockers, 'account_ownership_mismatch')
   const publicSignal = input.public_signal
     ? validatePublicSignalMeasurement({ stored: input.public_signal.stored, submitted: input.public_signal.submitted,
       coverageIdentity: input.public_signal.coverage_identity, officialSourceUrl: input.public_signal.official_source_url,
       now: input.evaluated_at })
     : { valid: false as const, reason: 'measurement_receipt_missing_or_mismatched' }
   if (!publicSignal.valid) add(blockers, 'public_signal_missing_or_invalid')
+  if (input.public_signal && (!coverage || input.public_signal.coverage_identity !== coverage.coverage_identity || input.public_signal.official_source_url !== coverage.official_post_url)) add(blockers, 'public_signal_missing_or_invalid')
+  const packet = {
+    candidate: input.candidate, comparables: input.comparables, baselines: input.baselines,
+    coverage, public_signal: input.public_signal ?? null,
+  }
+  if (!sha256(approvedPacketDigest) || approvedPacketDigest !== digest(packet)) add(blockers, 'approved_packet_digest_missing_or_mismatched')
   let receipt: PerformanceReceipt | null = null
   if (input.candidate && valid.length === supplied && evaluatedAt !== null && blockers.size === 0) {
     receipt = evaluateAttributablePerformance({ candidate: valid[0], comparables: valid.slice(1), baselines: input.baselines, evaluated_at: input.evaluated_at })
     if (receipt.blockers.length) add(blockers, 'validator_blocked', receipt.blockers.length)
+    if (receipt.status === 'Scored' && (receipt.outlier_verdict !== 'pass' || (receipt.score ?? 0) < OUTLIER_SCORE_THRESHOLD)) add(blockers, 'outlier_below_threshold')
   }
-  const eligible = receipt?.status === 'Scored' ? valid.length : 0
+  const eligible = receipt?.status === 'Scored' ? receipt.included_record_ids.length + 1 : 0
   const resultStatus = receipt?.status === 'Scored' && publicSignal.valid && blockers.size === 0 ? 'Scored' : 'Unscored'
   return {
     status: resultStatus,
@@ -247,4 +324,15 @@ export function qualifyFacebookAcquisition(input: {
     public_signal: { provided: Boolean(input.public_signal), valid: publicSignal.valid, reason: publicSignal.valid ? null : publicSignal.reason },
     raw_response_accessed: false, external_actions_enabled: false,
   }
+}
+
+/** Computes the digest that must be approved out-of-band before Scored status. */
+export function facebookAcquisitionPacketSha256(input: {
+  candidate: FacebookRetainedObservation | null
+  comparables: FacebookRetainedObservation[]
+  baselines: Baseline[]
+  coverage?: FacebookAcquisitionCoverage
+  public_signal?: { stored: unknown; submitted: unknown; coverage_identity: string; official_source_url: string }
+}) {
+  return digest({ candidate: input.candidate, comparables: input.comparables, baselines: input.baselines, coverage: input.coverage, public_signal: input.public_signal ?? null })
 }
