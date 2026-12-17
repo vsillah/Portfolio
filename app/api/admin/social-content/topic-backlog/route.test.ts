@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   listAgentWorkItems: vi.fn(),
   updateAgentWorkItemMetadata: vi.fn(),
   runSocialTopicBacklogDiscovery: vi.fn(),
+  currentBrainReceipts: vi.fn(),
 }))
 
 vi.mock('@/lib/auth-server', () => ({
@@ -25,7 +26,7 @@ vi.mock('@/lib/supabase', () => ({
   },
 }))
 
-vi.mock('@/lib/social-open-brain', () => ({ currentBrainReceipts: async () => [] }))
+vi.mock('@/lib/social-open-brain', () => ({ currentBrainReceipts: mocks.currentBrainReceipts }))
 vi.mock('@/lib/social-topic-backlog', () => ({
   hasCurrentBrainSource: () => true,
   runSocialTopicBacklogDiscovery: mocks.runSocialTopicBacklogDiscovery,
@@ -92,6 +93,7 @@ describe('/api/admin/social-content/topic-backlog', () => {
     vi.clearAllMocks()
     mocks.verifyAdmin.mockResolvedValue({ user: { id: 'admin-1' }, isAdmin: true })
     mocks.isAuthError.mockReturnValue(false)
+    mocks.currentBrainReceipts.mockResolvedValue([])
     mocks.selectLimit.mockResolvedValue({
       data: [
         {
@@ -144,6 +146,8 @@ describe('/api/admin/social-content/topic-backlog', () => {
     })
     mocks.from.mockReturnValue({
       select: vi.fn(() => ({
+        or: vi.fn(() => ({ limit: vi.fn(async () => ({ data: [], error: null })) })),
+        contains: vi.fn(() => ({ limit: vi.fn(async () => ({ data: [], error: null })) })),
         eq: vi.fn(() => ({
           single: mocks.projectionSelectSingle,
           order: vi.fn(() => ({
@@ -187,6 +191,42 @@ describe('/api/admin/social-content/topic-backlog', () => {
     const response = await GET(new NextRequest('http://localhost/api/admin/social-content/topic-backlog'))
 
     expect(response.status).toBe(401)
+    expect(mocks.listAgentWorkItems).not.toHaveBeenCalled()
+  })
+
+  it('offers an exact-receipt, read-only Facebook teaching evaluation before intake', async () => {
+    const evaluationReceiptId = `coverage:${'1'.repeat(32)}`
+    mocks.currentBrainReceipts.mockResolvedValue([{
+      receipt_id: evaluationReceiptId,
+      source_id: 'synthetic-source',
+      product_identity: 'synthetic_product',
+      lifecycle_stage: 'insight',
+      summary_sha256: 'b'.repeat(64),
+      approved_summary: 'Synthetic approved teaching summary.', privacy_classification: 'public_safe', raw_content_included: false,
+      approved_by: 'admin-1', approved_at: '2026-12-16T18:44:38.192Z', observed_at: '2026-12-16T15:45:13.378Z',
+      metadata: { artifact_sha256: 'a'.repeat(64), scope: 'portfolio-public-social/v1' },
+    }])
+
+    const response = await GET(new NextRequest(`http://localhost/api/admin/social-content/topic-backlog?facebook_teaching_evaluation=1&receipt_id=${evaluationReceiptId}`))
+    const body = await response.json()
+
+    expect(response.status).toBe(200)
+    expect(body.source).toBe('current_brain_receipt')
+    expect(body.evaluation).toMatchObject({
+      status: 'Unscored', authority_status: 'verified_current_brain_receipt',
+      execution_enabled: false, approval_eligible: false, human_qa_eligible: false,
+      production_handoff: false, review_handoff: false,
+      brief: { source_receipt_id: evaluationReceiptId },
+    })
+    expect(body.evaluation.blockers).toContain('No qualifying Facebook performance cohort is present; measurement remains Unscored.')
+    expect(mocks.listAgentWorkItems).not.toHaveBeenCalled()
+    expect(mocks.from).toHaveBeenCalled()
+  })
+
+  it('rejects a non-exact Facebook teaching receipt opt-in', async () => {
+    const response = await GET(new NextRequest(`http://localhost/api/admin/social-content/topic-backlog?facebook_teaching_evaluation=1&receipt_id=coverage:${'2'.repeat(32)}`))
+    expect(response.status).toBe(400)
+    expect(mocks.currentBrainReceipts).not.toHaveBeenCalled()
     expect(mocks.listAgentWorkItems).not.toHaveBeenCalled()
   })
 
