@@ -5,6 +5,8 @@ import {
   assertCalendarDraftIdentity, calendarCreative, calendarQueueIds, digest, fingerprint, object, productionReference,
   REVIEW_SEQUENCE, reviewTime, timestamp, type ReviewRow,
 } from './social-calendar-five-reviews'
+import { verifyFacebookEvidence } from './social-facebook-evidence'
+import { facebookMedia, facebookSeedShape, MEDIA_REQUIRED, savedDraftPin } from './social-calendar-production-media'
 import { BRAIN_REQUIRED, brainCitation, currentBrainReceipts, publicText } from './social-open-brain'
 
 export const PRODUCTION = 'social-calendar-production/v1'
@@ -34,9 +36,7 @@ export const workerRuntime = z.enum(['n8n','hermes','opencode','codex'])
 export const reference = productionReference.extend({ run_ids: z.array(z.uuid()).max(5) })
 export type ProductionReference = z.infer<typeof reference>
 export type Scope = Awaited<ReturnType<typeof productionScope>>
-export function draftPin(calendar: ReviewRow, queue: ReviewRow) {
-  return fingerprint({ creative: calendarCreative(calendar, queue), id: queue.id, updated_at: queue.updated_at })
-}
+export const draftPin = savedDraftPin
 
 const executionFlags = ['external_execution', 'external_execution_enabled', 'publish_enabled', 'publishing_authorized',
   'upload_enabled', 'schedule_enabled', 'provider_actions_enabled', 'provider_generation_enabled', 'outreach_send_enabled',
@@ -128,12 +128,19 @@ export async function productionScope(admin: SupabaseClient, calendar: ReviewRow
   if (registry.error || registry.data?.length !== agents.length
     || new Set(agents.map(a => a.id)).size !== agents.length) throw Error(REGISTRY)
   const creative = calendarCreative(calendar, queue)
-  const base = { version: PRODUCTION, work_id: workId, work_sha256: fingerprint([workInput(work), origin ?? null]),
+  let media: Awaited<ReturnType<typeof facebookMedia>> = null
+  let facebook
+  if (channel === 'facebook') {
+    const research = digest.parse(await verifyFacebookEvidence(admin, { calendar, queue, work, receiptId, now }))
+    media = await facebookMedia(admin, calendar, queue, workId, source, research, receipts, now)
+    facebook = { research_sha256: research, seed_shape: facebookSeedShape(calendar, media?.saved ?? queue) }
+  }
+  const base = { version: PRODUCTION, ...(facebook && { facebook }), work_id: workId, work_sha256: fingerprint([workInput(work), origin ?? null]),
     calendar: creative.calendar, sources: creative.sources,
     authorization_sha256: fingerprint([handoff, metadata.authorized_by, metadata.authorized_at, metadata.open_brain_receipt_id]),
     social_content_id: queue.id, source_sha256: fingerprint(source),
     external_execution: false }
-  return { base, agents, source, calendar, queue, work, origin: origin ?? null }
+  return { base, agents, source, calendar, queue, work, origin: origin ?? null, media }
 }
 
 export async function loadProductionScope(admin: SupabaseClient, calendarId: string, receiptId: string) {
@@ -157,7 +164,14 @@ export async function loadProductionScope(admin: SupabaseClient, calendarId: str
     || object(q.rag_context).mobile_decision_review != null
     || links.error || links.data?.length !== 1 || links.data[0].id !== calendarId
     || history.error || history.data?.length !== 0 || submissions.error || submissions.data?.length !== 0) throw Error()
-  return productionScope(admin, slot.data, q, receiptId, new Date())
+  const scope = await productionScope(admin, slot.data, q, receiptId, new Date())
+  if (scope.base.facebook) {
+    const reviews = await admin.from('social_calendar_review_results').select('social_content_id')
+      .or('social_content_id.eq.' + id + ',calendar_item_id.eq.' + calendarId).limit(1)
+    if (reviews.error || reviews.data?.length !== 0 || q.reviewed_by || scope.work.approval_id
+      || scope.work.active_run_id || scope.work.status === 'ready_for_review') throw Error(WORK)
+  }
+  return scope
 }
 
 export function productionKeys() {
@@ -184,7 +198,9 @@ export type SignedResult = z.infer<typeof signedResult>
 export function stageInput(scope: Scope, ref: ProductionReference, results: SignedResult[]) {
   const i = results.length
   const { base, calendar, queue, agents } = scope
-  return { ...base, stage: STAGES[i], runtime: agents[i].runtime, agent_key: REVIEW_SEQUENCE[i], agent_registry_id: agents[i].id,
+  if (base.facebook && i >= 3 && (!scope.media || scope.media.generation !== results[2]?.run_id
+    || reviewTime(timestamp.parse(scope.media.saved.updated_at)) <= reviewTime(results[2].completed_at))) throw Error(MEDIA_REQUIRED)
+  return { ...base, ...(i >= 3 && scope.media && { media_sha256: scope.media.digest }), stage: STAGES[i], runtime: agents[i].runtime, agent_key: REVIEW_SEQUENCE[i], agent_registry_id: agents[i].id,
     ...(ref.coordination_id && { coordination_id: ref.coordination_id }),
     seed_updated_at: ref.seed_updated_at, seed_sha256: ref.seed_sha256,
     predecessor_sha256: i ? fingerprint(results[i - 1]) : null,
@@ -208,6 +224,13 @@ export function checkDraftTransition(scope: Scope, ref: ProductionReference, res
   } else if (queue.post_text !== object(results[2].output).post_text
     || reviewTime(timestamp.parse(queue.updated_at)) <= reviewTime(results[2].completed_at)) {
     throw Error('Save the exact Nefertiti output on the original Social Content draft before Amina checks it.')
+  }
+  if (scope.base.facebook && results.length >= 3) {
+    const context = object(queue.rag_context)
+    const invalidated = reviewTime(timestamp.parse(context.copy_approval_invalidated_at))
+    if ((!ref.coordination_id && context.generated_copy_provenance != null)
+      || invalidated < reviewTime(results[2].completed_at)
+      || invalidated > reviewTime(timestamp.parse((scope.media?.saved ?? queue).updated_at))) throw Error(WORK)
   }
 }
 
@@ -236,7 +259,7 @@ export async function readProduction(admin: SupabaseClient, scope: Scope, input:
       if (i === 3) {
         checkDraftTransition(scope, ref, results)
         if (reviewTime(timestamp.parse(scope.queue.updated_at)) <= previous) throw Error(PRODUCTION_REQUIRED)
-        previous = reviewTime(timestamp.parse(scope.queue.updated_at))
+        previous = scope.media?.approved ?? reviewTime(timestamp.parse(scope.queue.updated_at))
       }
       if (run?.status !== 'completed' || [run, object(run.metadata), object(run.outcome), object(handoff),
         object(handoff?.metadata), object(artifact)].some(unsafe) || run.kind !== PRODUCTION || run.subject_type !== 'agent_work_item'
@@ -261,6 +284,8 @@ export async function readProduction(admin: SupabaseClient, scope: Scope, input:
           && previous < reviewTime(result.started_at) && reviewTime(result.started_at) < reviewTime(result.completed_at)
           && reviewTime(result.completed_at) <= reviewTime(timestamp.parse(run.completed_at))
           && reviewTime(run.completed_at) <= now.getTime() * 1000)) throw Error(PRODUCTION_REQUIRED)
+      if (i === 2 && scope.media && reviewTime(timestamp.parse(scope.media.saved.updated_at)) <= reviewTime(run.completed_at))
+        throw Error(MEDIA_REQUIRED)
       stageOutput(i, result.output, scope.source)
       results.push(result)
       previous = reviewTime(run.completed_at)
@@ -272,6 +297,20 @@ export async function readProduction(admin: SupabaseClient, scope: Scope, input:
   return results
 }
 
+// Changing the image or an evidence receipt changes the operation hash. It
+// must not give an individual worker a fresh attempt on previously used work.
+export async function verifyFacebookRuns(admin: SupabaseClient, scope: Scope, ref: ProductionReference, active?: string) {
+  if (!scope.base.facebook) return
+  const { data, error } = await admin.from('agent_runs').select('id,kind,status')
+    .eq('subject_type', 'agent_work_item').eq('subject_id', scope.base.work_id).in('kind', [PRODUCTION, COORDINATION])
+  const expected = [...ref.run_ids, ...(ref.coordination_id ? [ref.coordination_id] : []), ...(active ? [active] : [])]
+  const complete = ref.run_ids.length === REVIEW_SEQUENCE.length
+  if (error || data?.length !== expected.length || new Set(data.map(row => row.id)).size !== expected.length
+    || data.some(row => !expected.includes(row.id)
+      || row.kind !== (row.id === ref.coordination_id ? COORDINATION : PRODUCTION)
+      || row.status !== (row.id === active || (!complete && row.id === ref.coordination_id) ? 'running' : 'completed'))) throw Error(WORK)
+}
+
 export async function verifyCalendarProduction(admin: SupabaseClient, calendar: ReviewRow, queue: ReviewRow,
   binding: ReviewRow, reviews: ReviewRow[], now: Date) {
   const parsed = productionReference.safeParse(binding.production)
@@ -279,17 +318,21 @@ export async function verifyCalendarProduction(admin: SupabaseClient, calendar: 
   try {
     const ref = parsed.data
     const scope = await productionScope(admin, calendar, queue, ref.receipt_id, now)
+    if (scope.base.facebook && (!scope.media || scope.media.commit !== binding.source_commit
+      || fingerprint(binding.media_sha256s) !== fingerprint([scope.media.asset])
+      || fingerprint(binding.alt_texts) !== fingerprint([scope.media.alt]))) throw Error(MEDIA_REQUIRED)
+    await verifyFacebookRuns(admin, scope, ref)
     const first = reviewTime(timestamp.parse(reviews[0].completed_at))
     const results = await readProduction(admin, scope, ref, new Date(Math.floor((first - 1) / 1000)))
     if (ref.coordination_id) {
-      await assertCoordinationTurn(admin, scope, ref, first, results)
+      await assertCoordinationTurn(admin, scope, ref, { beforeReview: first, signed: results })
       if (reviews.some(r => String(r.run_id).toLowerCase() === ref.coordination_id)) return PRODUCTION_REQUIRED
     }
     if (results.some(result => reviews.some(r => String(r.run_id).toLowerCase() === result.run_id.toLowerCase()
       || r.result_sha256 === fingerprint(result)))) return PRODUCTION_REQUIRED
     return null
   } catch (error) {
-    return error instanceof Error && [BRAIN_REQUIRED, WORK, REGISTRY].includes(error.message) ? error.message : PRODUCTION_REQUIRED
+    return error instanceof Error && [BRAIN_REQUIRED, WORK, REGISTRY, MEDIA_REQUIRED].includes(error.message) ? error.message : PRODUCTION_REQUIRED
   }
 }
 
@@ -306,12 +349,16 @@ export function stagingTarget(calendarId: unknown, receiptId: string) {
     && process.env.SOCIAL_CALENDAR_RECEIPT_ID === receiptId && /^coverage:[a-f0-9]{32}$/.test(receiptId)
 }
 
-export function coordinationState(scope: Scope, ref: ProductionReference) {
-  return { production: ref, external_execution: false, draft_sha256: draftPin(scope.calendar, scope.queue),
-    content_updated_at: scope.queue.updated_at }
+export const MEDIA_PAUSE = 'awaiting_facebook_media'
+export function coordinationState(scope: Scope, ref: ProductionReference, paused = false) {
+  const queue = paused && scope.media ? scope.media.saved : scope.queue
+  return { production: ref, external_execution: false, draft_sha256: draftPin(scope.calendar, queue),
+    content_updated_at: queue.updated_at, ...(!paused && scope.media && { media_sha256: scope.media.digest }) }
 }
 
-export async function assertCoordinationTurn(admin: SupabaseClient, scope: Scope, ref: ProductionReference, beforeReview?: number, signed?: SignedResult[]) {
+export async function assertCoordinationTurn(admin: SupabaseClient, scope: Scope, ref: ProductionReference,
+  { beforeReview, signed, paused = false }: { beforeReview?: number; signed?: SignedResult[]; paused?: boolean } = {}) {
+  if (paused && (!ref.coordination_id || !scope.base.facebook || ref.run_ids.length !== 3 || beforeReview != null)) throw Error(WORK)
   if (!ref.coordination_id) {
     if (object(scope.queue.rag_context).generated_copy_provenance != null
         || process.env.SOCIAL_CALENDAR_COORDINATION === 'staging') throw Error(WORK)
@@ -327,11 +374,13 @@ export async function assertCoordinationTurn(admin: SupabaseClient, scope: Scope
     || run.metadata?.external_execution !== false || run.metadata?.calendar_item_id !== scope.calendar.id
     || run.metadata?.social_content_id !== scope.queue.id || run.metadata?.base_sha256 !== fingerprint(scope.base)
     || run.status !== (finished ? 'completed' : 'running')
-    || run.current_step !== (finished ? 'completed' : STAGES[ref.run_ids.length])
+    || run.current_step !== (finished ? 'completed' : paused ? MEDIA_PAUSE : STAGES[ref.run_ids.length])
+    || (scope.base.facebook && !finished && (run.completed_at != null || (run.stale_after != null && reviewTime(timestamp.parse(run.stale_after)) <= Date.now() * 1000)))
     || [run, object(run.metadata), object(run.outcome)].some(unsafe)
-    || fingerprint(run.outcome) !== fingerprint(coordinationState(scope, ref))
+    || fingerprint(run.outcome) !== fingerprint(coordinationState(scope, ref, paused))
     || (finished && (!signed || signed.length !== REVIEW_SEQUENCE.length
       || !(reviewTime(timestamp.parse(run.started_at)) <= reviewTime(signed[0].started_at)
         && reviewTime(signed[signed.length - 1].completed_at) <= reviewTime(timestamp.parse(run.completed_at))
         && reviewTime(run.completed_at) < beforeReview)))) throw Error(WORK)
+  return run
 }

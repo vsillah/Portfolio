@@ -1,10 +1,12 @@
 // @vitest-environment node
+import sharp from 'sharp'
 import { PGlite } from '@electric-sql/pglite'
 import { readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createOpenBrainProposal, recordOpenBrainSource, reviewOpenBrainProposal } from './open-brain'
 import { localSocialProjection } from '../scripts/social-open-brain-store'
+import { attachAgentArtifact } from './agent-run'
 import { authorizeCalendarDraftHandoff } from './social-content-calendar-handoff'
 import { generateKeyPairSync, randomUUID } from 'node:crypto'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -14,15 +16,21 @@ import { brainCitation, brainProjection, SOCIAL_SCOPE } from './social-open-brai
 import { assessSavedCalendarReview, calendarReviewBlocker, campaignCalendarReviews, workReviewAllowed } from './social-calendar-review-gate'
 import { advanceProduction } from '../scripts/social-calendar-production-worker'
 import { POST as authorize } from '@/app/api/admin/social-content/calendar/[id]/authorize/route'
-import { coordinateAuthorizedDraft } from './social-calendar-coordination'
+import { coordinateAuthorizedDraft, resumeFacebookProduction } from './social-calendar-coordination'
 import { COORDINATION, type ProductionReference } from './social-calendar-production'
-import { prepareManualCopyUpdate, socialCopyVersion } from './social-copy-revision'
+import { FACEBOOK_MEDIA, facebookMediaBinding } from './social-calendar-production-media'
+import { prepareManualCopyUpdate, prepareSocialImageAttachment, socialCopyVersion } from './social-copy-revision'
 import { supabaseAdmin } from './supabase'
 import { GET as topics, PATCH as selectTopic } from '@/app/api/admin/social-content/topic-backlog/route'
 import { GET as scan } from '@/app/api/cron/social-topic-backlog/route'
 
-const mocks = vi.hoisted(() => ({ auth: vi.fn(), dispatch: vi.fn(), rpc: vi.fn(), from: vi.fn(), model: vi.fn(), create: vi.fn(), list: vi.fn(), get: vi.fn(), update: vi.fn() }))
-vi.mock('@/lib/supabase', () => ({ supabaseAdmin: { from: mocks.from, rpc: mocks.rpc } }))
+const mocks = vi.hoisted(() => ({ evidence: vi.fn(), download: vi.fn(), auth: vi.fn(), dispatch: vi.fn(), rpc: vi.fn(), from: vi.fn(), model: vi.fn(), create: vi.fn(), list: vi.fn(), get: vi.fn(), update: vi.fn() }))
+vi.mock('@/lib/supabase', () => ({ supabaseAdmin: { from: mocks.from, rpc: mocks.rpc,
+  storage: { from: (bucket: string) => { expect(bucket).toBe('social-content'); return { download: mocks.download } } } } }))
+vi.mock('./social-facebook-evidence', () => ({
+  verifyFacebookEvidence: mocks.evidence,
+  loadFacebookResearchEvidence: async () => ({ packet: { id: 'synthetic-packet', platform: 'facebook' } }),
+}))
 vi.mock('../scripts/social-calendar-role-model', () => ({ completeRole: mocks.model }))
 vi.mock('./social-calendar-role-transport', () => ({ dispatchCalendarRole: mocks.dispatch }))
 vi.mock('@/lib/agent-work-items', () => ({
@@ -64,6 +72,7 @@ function query(table: string) {
       filters.push(row => Object.entries(subset).every(([key,value]) => row[k]?.[key] === value))
       return q
     },
+    is: (k: string, value: null) => q.eq(k, value),
     in: (k: string, values: string[]) => { filters.push(r => values.includes(r[k])); return q },
     eq: (k: string, value: unknown) => {
       filters.push(r => k === 'outcome' ? fingerprint(r.outcome) === fingerprint(JSON.parse(String(value)))
@@ -138,8 +147,9 @@ async function produce() {
   }
   return ref!
 }
-function review(production?: ProductionReference) {
-  const binding = buildCalendarCreativeBinding(calendar, queue, { production, media_sha256s: [], alt_texts: [],
+function review(production?: ProductionReference, media?: string) {
+  const binding = buildCalendarCreativeBinding(calendar, queue, { production,
+    media_sha256s: media ? [media] : [], alt_texts: media ? [queue.rag_context.alt_text] : [],
     review_mp4_sha256: sha256('walkthrough'), source_commit: 'a'.repeat(40), source_manifest_sha256: sha256('manifest') })
   tables.social_calendar_review_results = REVIEW_SEQUENCE.map((agent_key,i) => {
     step()
@@ -594,4 +604,249 @@ it('locks the verified staging rows in PostgreSQL, rejects replay, and uses the 
     review(tables.agent_runs[0].outcome.production)
     expect(await check()).toBeNull()
   } finally { await db.close() }
+})
+
+const research = sha256('verified facebook research')
+const project = 'https://xxissfhcdjivuhxwjyhv.supabase.co'
+function facebook() {
+  calendar.channel = work.metadata.channel = queue.platform = 'facebook'
+  queue.content_format = 'single_image'
+  queue.target_platforms = ['facebook']
+  queue.rag_context.authorized_by = calendar.metadata.authorized_by
+  vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', project)
+  mocks.evidence.mockResolvedValue(research)
+}
+
+async function pauseFacebook() {
+  const { start } = stage()
+  calendar.channel = 'facebook'
+  calendar.metadata.facebook_evidence = { owner_id: queue.rag_context.authorized_by }
+  calendar.social_content_id = null
+  tables.social_content_queue = []
+  mocks.evidence.mockResolvedValue(research)
+  const result = await start()
+  expect(result.production.status).toBe('awaiting_facebook_media')
+  expect(mocks.model).toHaveBeenCalledTimes(3)
+  expect(queue.post_text).toBe(outputs[2].post_text)
+  expect(queue.content_format).toBe('single_image')
+  const control = tables.agent_runs[0]
+  expect(control.current_step).toBe('awaiting_facebook_media')
+  expect(control.outcome.content_updated_at).toBe(queue.updated_at)
+  const resume = () => resumeFacebookProduction(calendar.id, control.id, queue.updated_at)
+  return { control, resume, start, ref: control.outcome.production as ProductionReference }
+}
+
+async function attachFacebookImage(ref: ProductionReference, variant = '') {
+  const saved = structuredClone(queue)
+  step()
+  const image = sharp({ create: { width: 128, height: variant === 'rectangle' ? 64 : 128, channels: 3, background: '#098765' } })
+  const bytes = await (variant === 'metadata' ? image.withMetadata() : image).png().toBuffer()
+  const url = project + '/storage/v1/object/public/social-content/approved/image.png'
+  Object.assign(queue, prepareSocialImageAttachment({ current: queue as { id: string }, url,
+    actor: calendar.metadata.authorized_by, now: now(), storageOrigin: project,
+    expectedVersion: socialCopyVersion(queue), sourceNote: 'Owned capture' }))
+  step()
+  Object.assign(queue, prepareManualCopyUpdate({ current: queue as { id: string }, now: now(), actor: calendar.metadata.authorized_by,
+    expectedVersion: socialCopyVersion(queue), patch: { rag_context: {
+      alt_text: variant === 'internal alt' ? 'Test fixture number 17' : 'The draft lists its sources beside the owner decision.',
+      attached_image: { ...queue.rag_context.attached_image, privacy_status: variant === 'pending' ? 'pending' : 'approved' },
+    } } }))
+  step()
+  const manifest = {
+    version: FACEBOOK_MEDIA, first_party: true, rights_cleared: variant !== 'unverified rights', privacy_cleared: variant !== 'privacy',
+    claim_verified: true, accessible: variant !== 'unverified accessibility', desktop_mobile_verified: true, external_execution: false,
+    capture_source_sha256: sha256('owned original'), asset_sha256: sha256(bytes), source_commit: 'a'.repeat(40),
+    captured_at: variant === 'captured later' ? new Date(Date.now() + 1000).toISOString()
+      : variant === 'stale image' ? new Date(Date.now() - 8 * 86_400_000).toISOString() : saved.updated_at, saved_copy_at: saved.updated_at, expires_at: new Date(Date.now() + 60_000).toISOString(),
+    binding_sha256: facebookMediaBinding(calendar, queue, saved, work.id, ref.run_ids[2], source().receipt_id, research),
+  }
+  const owner = brainProjection({ label: 'Reviewed visual', scope: SOCIAL_SCOPE, approved: now(), observed: now(),
+    product: 'portfolio', approver: variant === 'other owner' ? randomUUID() : source().approved_by,
+    summary: 'The captured view shows the owner decision.', source_sha256: sha256('capture source'),
+    decision_sha256: sha256('capture review'), artifact_sha256: fingerprint(manifest) }, new Date())
+  tables.social_topic_source_receipts.push(owner)
+  const head = tables.social_open_brain_projection[0]
+  head.checked_at = now()
+  head.pins[owner.receipt_id] = fingerprint(owner)
+  const attached = await attachAgentArtifact({ runId: ref.run_ids[2], artifactType: FACEBOOK_MEDIA,
+    refType: 'social_content_queue', refId: queue.id, idempotencyKey: FACEBOOK_MEDIA + ':' + queue.id, metadata: manifest })
+  const row = tables.agent_run_artifacts.find(r => r.id === attached?.id)!
+  mocks.download.mockImplementation(async key => {
+    expect(key).toBe('approved/image.png')
+    return { data: new Blob([new Uint8Array(bytes)]) }
+  })
+  return { row, owner, manifest }
+}
+
+it('Facebook pauses the real authorization, resumes only once, and requires five later reviews including the image and MP4', async () => {
+  const { control, resume, start, ref } = await pauseFacebook()
+  expect((await start()).production).toBeUndefined()
+  expect(await resume()).toMatchObject({ status: 'blocked', blocker: expect.stringMatching(/Facebook image/) })
+  expect(mocks.dispatch).toHaveBeenCalledTimes(3)
+  const { manifest } = await attachFacebookImage(ref)
+  const finalVersion = queue.updated_at
+  expect((await resumeFacebookProduction(calendar.id, control.id, manifest.saved_copy_at)).status).toBe('blocked')
+  const results = await Promise.all([resume(), resume()])
+  expect(mocks.download.mock.calls.length).toBeGreaterThanOrEqual(3)
+  expect(results.map(r => r.status).sort()).toEqual(['awaiting_independent_reviews', 'blocked'])
+  expect((await resume()).status).toBe('blocked')
+  expect(control.status).toBe('completed')
+  expect(mocks.dispatch.mock.calls.map(([key]) => key)).toEqual(REVIEW_SEQUENCE)
+  expect(mocks.model).toHaveBeenCalledTimes(5)
+  expect(mocks.rpc).toHaveBeenCalledTimes(2)
+  expect(mocks.create).toHaveBeenCalledTimes(1)
+  expect(queue.updated_at).toBe(finalVersion)
+  expect(tables.agent_approvals).toBeUndefined()
+  expect(await check()).toBeTruthy()
+  review(control.outcome.production, manifest.asset_sha256)
+  const fifth = tables.social_calendar_review_results.pop()!
+  expect(await check()).toBeTruthy()
+  tables.social_calendar_review_results.push(fifth)
+  expect(await check()).toBeNull()
+  tables.agent_runs.push({ ...tables.agent_runs[1], id: randomUUID(), status: 'failed' })
+  expect(await check()).toBeTruthy()
+  tables.agent_runs.pop()
+  const mediaRow = tables.agent_run_artifacts.find(row => row.artifact_type === FACEBOOK_MEDIA)!
+  const original = mediaRow.metadata
+  mediaRow.metadata = { ...original, external_execution: true }
+  expect(await check()).toBeTruthy()
+  mediaRow.metadata = original
+  review(control.outcome.production, sha256('changed'))
+  expect(await check()).toBeTruthy()
+  review(control.outcome.production, manifest.asset_sha256)
+  mocks.download.mockResolvedValue({ data: new Blob(['changed']) })
+  expect(await check()).toBeTruthy()
+})
+
+async function manualFacebookCopy() {
+  facebook()
+  vi.stubEnv('SOCIAL_CALENDAR_COORDINATION', undefined)
+  let ref: ProductionReference | null = null
+  for (let i = 0; i < 3; i++) ref = await advance(ref, i)
+  step()
+  Object.assign(queue, prepareManualCopyUpdate({ current: queue as { id: string },
+    patch: { post_text: tables.agent_run_artifacts[2].metadata.output.post_text },
+    expectedVersion: socialCopyVersion(queue), actor: calendar.metadata.authorized_by, now: now() }))
+  return ref!
+}
+
+it('individual Facebook workers require the saved copy, approved image and current evidence before direction and challenge', async () => {
+  const ref = await manualFacebookCopy()
+  await expect(advance(ref, 3)).rejects.toThrow(/Facebook image/)
+  expect(mocks.model).toHaveBeenCalledTimes(3)
+  const { manifest } = await attachFacebookImage(ref)
+  const fourth = await advance(ref, 3)
+  expect(JSON.parse(mocks.model.mock.calls[3][0].userPrompt).approved_image_alt).toBe(queue.rag_context.alt_text)
+  await expect(advance(ref, 3)).rejects.toThrow()
+  mocks.evidence.mockResolvedValueOnce(sha256('other packet'))
+  await expect(advance(fourth, 4)).rejects.toThrow()
+  mocks.download.mockResolvedValueOnce({ data: new Blob(['other bytes']) })
+  await expect(advance(fourth, 4)).rejects.toThrow()
+  expect(mocks.model).toHaveBeenCalledTimes(4)
+  const fifth = await advance(fourth, 4)
+  expect(mocks.model).toHaveBeenCalledTimes(5)
+  review(fifth, manifest.asset_sha256)
+  expect(await check()).toBeNull()
+  mocks.evidence.mockRejectedValueOnce(Error('expired'))
+  expect(await check()).toBeTruthy()
+  expect(mocks.rpc).not.toHaveBeenCalled()
+})
+
+it('checks Facebook evidence before the first worker and again before generation', async () => {
+  facebook()
+  mocks.evidence.mockRejectedValueOnce(Error('no research'))
+  await expect(advance(null, 0)).rejects.toThrow()
+  expect(mocks.evidence).toHaveBeenCalledWith(supabaseAdmin, {
+    calendar, queue, work, receiptId: source().receipt_id, now: expect.any(Date),
+  })
+  expect(tables.agent_runs).toEqual([])
+  const prior = await advance(await advance(null, 0), 1)
+  mocks.evidence.mockResolvedValue(sha256('replaced packet'))
+  await expect(advance(prior, 2)).rejects.toThrow()
+  expect(mocks.model).toHaveBeenCalledTimes(2)
+})
+
+it.each(['pending', 'privacy', 'rectangle', 'metadata', 'other owner', 'no manifest', 'two manifests', 'wrong run',
+  'replaced manifest', 'no owner pin', 'expired', 'captured later', 'wrong commit', 'oversized', 'new bytes',
+  'changed URL', 'wrong project', 'other actor', 'alt', 'internal alt', 'CTA', 'copy', 'provenance', 'version',
+  'work', 'source', 'research', 'stale research', 'cancellation', 'control actor', 'hold', 'reconciliation',
+  'prior attempt', 'prior approval', 'prior review', 'other target', 'conflicting hash', 'stale image', 'unverified rights', 'unverified accessibility', 'control state', 'coordination disabled', 'preview', 'upload',
+])('blocks Facebook resume before Amina on %s without resaving or starting over', async variant => {
+  const { control, resume, ref } = await pauseFacebook()
+  // Even a fresh visual approval must not hide edits made before attachment.
+  if (variant === 'CTA') queue.cta_text = 'Changed call to action'
+  if (variant === 'copy') queue.post_text += ' Changed.'
+  if (variant === 'provenance') queue.rag_context.generated_copy_provenance.run_id = randomUUID()
+  const { row, owner, manifest } = await attachFacebookImage(ref, variant)
+  switch (variant) {
+    case 'no manifest': tables.agent_run_artifacts.pop(); break
+    case 'two manifests': tables.agent_run_artifacts.push({ ...row, id: randomUUID() }); break
+    case 'wrong run': row.run_id = ref.run_ids[1]; break
+    case 'replaced manifest': manifest.asset_sha256 = sha256('replacement'); break
+    case 'no owner pin': delete tables.social_open_brain_projection[0].pins[owner.receipt_id]; break
+    case 'expired': vi.setSystemTime(new Date(manifest.expires_at)); break
+    case 'wrong commit': calendar.metadata.source_commit = 'b'.repeat(40); break
+    case 'oversized': mocks.download.mockResolvedValue({ data: { size: 10 * 1024 * 1024 + 1 } }); break
+    case 'new bytes': mocks.download.mockResolvedValue({ data: new Blob(['replaced']) }); break
+    case 'changed URL': queue.image_url = project + '/storage/v1/object/public/social-content/other.png'; break
+    case 'wrong project': vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://example.invalid'); break
+    case 'other actor': queue.rag_context.attached_image.attached_by = randomUUID(); break
+    case 'alt': queue.rag_context.alt_text += ' Changed.'; break
+    case 'version': queue.updated_at = now(); break
+    case 'work': work.metadata.changed = true; break
+    case 'source': delete tables.social_open_brain_projection[0].pins[ref.receipt_id]; break
+    case 'research': mocks.evidence.mockResolvedValue(sha256('replaced')); break
+    case 'stale research': mocks.evidence.mockRejectedValue(Error('expired')); break
+    case 'cancellation': control.status = 'cancelled'; break
+    case 'control actor': control.triggered_by_user_id = randomUUID(); break
+    case 'hold': work.blocker_summary = 'held'; break
+    case 'reconciliation': queue.rag_context.reconciliation_required = true; break
+    case 'prior attempt': tables.agent_runs.push({ ...tables.agent_runs[1], id: randomUUID(), status: 'failed' }); break
+    case 'prior review': tables.social_calendar_review_results.push({ social_content_id: queue.id }); break
+    case 'other target': queue.target_platforms.push('linkedin'); break
+    case 'conflicting hash': queue.approved_visual_sha256 = sha256('other image'); break
+    case 'prior approval': work.approval_id = randomUUID(); break
+    case 'control state': control.outcome.draft_sha256 = sha256('substitute'); break
+    case 'coordination disabled': vi.stubEnv('SOCIAL_CALENDAR_COORDINATION', undefined); break
+    case 'preview': vi.stubEnv('VERCEL_ENV', 'preview'); break
+    case 'upload': work.metadata.upload_enabled = true; break
+  }
+  expect((await resume()).status).toBe('blocked')
+  expect(control.current_step).toBe('awaiting_facebook_media')
+  expect(mocks.dispatch).toHaveBeenCalledTimes(3)
+  expect(mocks.model).toHaveBeenCalledTimes(3)
+  expect(mocks.rpc).toHaveBeenCalledTimes(2)
+  expect(tables.agent_approvals).toBeUndefined()
+})
+
+it('blocks individual-mode substitution and preserves an ambiguous Amina call without retry', async () => {
+  const { control, resume, ref } = await pauseFacebook()
+  await attachFacebookImage(ref)
+  vi.stubEnv('SOCIAL_CALENDAR_COORDINATION', undefined)
+  await expect(advance({ ...ref, coordination_id: undefined }, 3)).rejects.toThrow()
+  vi.stubEnv('SOCIAL_CALENDAR_COORDINATION', 'staging')
+  mocks.dispatch.mockImplementationOnce(async (_role, prior) => {
+    await advance(prior, 3)
+    throw Error('lost response')
+  })
+  expect((await resume()).status).toBe('blocked')
+  expect(control.status).toBe('failed')
+  expect((await resume()).status).toBe('blocked')
+  expect(mocks.model).toHaveBeenCalledTimes(4)
+  expect(mocks.rpc).toHaveBeenCalledTimes(2)
+})
+
+it('rechecks exact Facebook storage bytes after dispatch and halts before Nzinga on replacement', async () => {
+  const { control, resume, ref } = await pauseFacebook()
+  await attachFacebookImage(ref)
+  mocks.model.mockImplementationOnce(async () => {
+    step()
+    mocks.download.mockResolvedValue({ data: new Blob(['replacement']) })
+    return { model: 'synthetic', provider: 'openai', content: JSON.stringify(outputs[3]) }
+  })
+  expect((await resume()).status).toBe('blocked')
+  expect(control.status).toBe('failed')
+  expect(tables.agent_runs[4].status).toBe('failed')
+  expect(tables.agent_handoffs).toHaveLength(3)
+  expect(mocks.model).toHaveBeenCalledTimes(4)
 })

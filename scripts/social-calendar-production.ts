@@ -2,11 +2,22 @@ import { readRoleSigner } from './social-calendar-signer'
 import { closeSync, openSync, readFileSync, writeFileSync } from 'node:fs'
 
 async function run() {
-  const [mode, calendarId, receiptId, agent, prior, output, ...extra] = process.argv.slice(2)
+  const [mode, calendarId, ...args] = process.argv.slice(2)
+  if (mode === 'resume-facebook') {
+    const [controlId, version] = args
+    if (!calendarId || !controlId || !version || args.length !== 2) throw Error()
+    const { resumeFacebookProduction } = await import('../lib/social-calendar-coordination')
+    const result = await resumeFacebookProduction(calendarId, controlId, version)
+    if (result.status !== 'awaiting_independent_reviews') throw Error()
+    console.log(JSON.stringify({ status: result.status, independent_reviews: 0, publishing: false }))
+    return
+  }
+  const [receiptId, agent, prior, output, ...extra] = args
   const { SOCIAL_AGENT_SIGNING_KEY_FILE: key, SOCIAL_PRODUCTION_MODEL: model } = process.env
   if (mode !== 'advance' || !key || !model || !output || extra.length) throw Error()
   const { advanceProduction } = await import('./social-calendar-production-worker')
   const previous = prior === '-' ? null : JSON.parse(readFileSync(prior, 'utf8'))
+  if (previous?.coordination_id) throw Error()
   const signer = readRoleSigner(key)
   // Reserve a private destination before any chargeable operation. An empty
   // file is an incomplete attempt and must never be used as a predecessor.

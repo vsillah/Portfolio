@@ -6,7 +6,7 @@ import { supabaseAdmin as admin } from '../lib/supabase'
 import { fingerprint, REVIEW_SEQUENCE, reviewTime, timestamp } from '../lib/social-calendar-five-reviews'
 import {
   assertCoordinationTurn, checkDraftTransition, draftPin, loadProductionScope, operationKey, PRODUCTION, productionKeys, readProduction,
-  stageInput, stageOutput, type ProductionReference, type Scope, type SignedResult,
+  stageInput, stageOutput, verifyFacebookRuns, type ProductionReference, type Scope, type SignedResult,
 } from '../lib/social-calendar-production'
 
 const assignments = [
@@ -31,6 +31,7 @@ function request(scope: Scope, prior: SignedResult[], runId: string, model: stri
     userPrompt: JSON.stringify({ channel: scope.calendar.channel, product: source.product_identity,
       source: { receipt_id: source.receipt_id, label: source.label, approved_summary: source.approved_summary,
         observed_at: source.observed_at, artifact_sha256: source.metadata.artifact_sha256 },
+      ...(scope.media && i >= 3 && { approved_image_alt: scope.media.alt }),
       prior: prior.map(r => ({ stage: r.stage, output: r.output })) }),
     maxTokens: 1800, temperature: 0.2,
     costContext: { agentRunId: runId, reference: { type: 'agent_work_item', id: scope.base.work_id },
@@ -46,6 +47,8 @@ export async function advanceProduction(calendarId: string, receiptId: string, p
   const prior = await readProduction(admin, scope, ref, new Date())
   const i = prior.length
   if (!model || i >= REVIEW_SEQUENCE.length) throw Error()
+  await verifyFacebookRuns(admin, scope, ref)
+  if (scope.media && i < 3) throw Error()
   const expected = stageInput(scope, ref, prior)
   if (agentKey !== expected.agent_key || expected.runtime !== process.env.SOCIAL_AGENT_RUNTIME) throw Error()
   checkDraftTransition(scope, ref, prior)
@@ -67,7 +70,9 @@ export async function advanceProduction(calendarId: string, receiptId: string, p
     const started_at = new Date().toISOString()
     if (reviewTime(started_at) <= Math.max(reviewTime(timestamp.parse(scope.queue.updated_at)),
       reviewTime(scope.source.approved_at), i ? reviewTime(prior[i-1].completed_at) : 0)) throw Error()
+    if (scope.media && reviewTime(started_at) <= scope.media.approved) throw Error()
     const claimed = await loadProductionScope(admin, calendarId, receiptId)
+    await verifyFacebookRuns(admin, claimed, ref, run.id)
     await assertCoordinationTurn(admin, claimed, ref)
     const checked = await readProduction(admin, claimed, ref, new Date())
     checkDraftTransition(claimed, ref, checked)
@@ -75,6 +80,7 @@ export async function advanceProduction(calendarId: string, receiptId: string, p
     const response = await completeRole(request(scope, prior, run.id, model), Boolean(ref.coordination_id))
     const output = stageOutput(i, JSON.parse(response.content), scope.source)
     const fresh = await loadProductionScope(admin, calendarId, receiptId)
+    await verifyFacebookRuns(admin, fresh, ref, run.id)
     await assertCoordinationTurn(admin, fresh, ref)
     const verified = await readProduction(admin, fresh, ref, new Date())
     checkDraftTransition(fresh, ref, verified)
