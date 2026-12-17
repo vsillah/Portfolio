@@ -73,6 +73,7 @@ import { readVerifiedSocialContentDecisionReceipt } from '@/lib/social-content-r
 import { persistedChannelExperimentReviewForItem } from '@/lib/channel-experiment-review'
 import { isDeepStrictEqual } from 'node:util'
 import { calendarReviewBlocker, calendarReviewConflict } from '@/lib/social-calendar-review-gate'
+import { isFacebookCalendarDraft, projectFacebookSourceProof } from '@/lib/social-facebook-source-proof'
 import { projectSocialCalendarPreparation } from '@/lib/social-calendar-preparation'
 import { isAcceleratedCampaignReviewItem } from '@/lib/social-accelerated-campaign-review'
 import { hasApprovedAcceleratedVisualLifecycleEvidence, isAcceleratedActivationId, isAcceleratedCampaignRecordId } from '@/lib/accelerated-campaign-activation'
@@ -378,6 +379,10 @@ export async function GET(
       return NextResponse.json({ error: 'Content not found' }, { status: 404 })
     }
 
+    const facebookSourceProof = isFacebookCalendarDraft(data)
+      ? await projectFacebookSourceProof(supabaseAdmin, { queue: data, ownerId: authResult.user.id, now: new Date() })
+      : null
+
     // Keep account configuration and release evidence on the server. The detail page
     // receives only a version-bound result for the three approved activation IDs.
     let acceleratedVisualLifecycle = null
@@ -502,6 +507,7 @@ export async function GET(
         schedule_recovery: scheduleRecovery,
         recorded_internal_decision_receipt: recordedInternalDecisionReceipt,
         calendar_preparation: calendarPreparation,
+        ...(facebookSourceProof ? { facebook_source_proof: facebookSourceProof } : {}),
       },
     })
   } catch (error) {
