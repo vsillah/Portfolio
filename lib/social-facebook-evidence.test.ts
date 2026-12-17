@@ -82,6 +82,8 @@ describe('Facebook evidence binding', () => {
     ['conflicting nested freshness', f => { f.packet.actor_metadata.source_freshness_receipt = {
       status: 'passed', evidence_version: f.version, expires_at: '2026-12-19T00:00:00.000Z' } }],
     ['historical hold', f => { f.calendar.metadata.cancelled_at = f.version }],
+    ['nonstandard port', f => { f.packet.source_url = 'https://www.facebook.com:8080/portfolio/posts/1000' }],
+    ['video research for a still image', f => { f.packet.source_url = 'https://www.facebook.com/reel/1000' }],
     ['noncanonical Facebook URL', f => { f.packet.source_url = 'https://www.facebook.com/share/p/1000' }],
   ] as Array<[string, (value: ReturnType<typeof fixture>) => void]>)('rejects %s', async (_, mutate) => {
     const f = fixture()

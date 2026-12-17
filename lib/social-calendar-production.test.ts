@@ -16,6 +16,10 @@ import { buildCalendarCreativeBinding, fingerprint, REVIEW_SEQUENCE, REVIEW_VERS
 import { brainCitation, brainProjection, SOCIAL_SCOPE } from './social-open-brain'
 import { assessSavedCalendarReview, calendarReviewBlocker, campaignCalendarReviews, workReviewAllowed } from './social-calendar-review-gate'
 import { advanceProduction } from '../scripts/social-calendar-production-worker'
+import { POST as recordResearch } from '@/app/api/admin/social-content/intelligence/research-packets/route'
+import { POST as reviewResearch, PATCH as inspectResearch } from '@/app/api/admin/social-content/intelligence/research-packets/[id]/review/route'
+import { POST as createSlot } from '@/app/api/admin/social-content/calendar/route'
+import { PATCH as bindSlot } from '@/app/api/admin/social-content/calendar/[id]/route'
 import { POST as authorize } from '@/app/api/admin/social-content/calendar/[id]/authorize/route'
 import { coordinateAuthorizedDraft, resumeFacebookProduction } from './social-calendar-coordination'
 import { COORDINATION, type ProductionReference } from './social-calendar-production'
@@ -26,6 +30,7 @@ import { GET as topics, PATCH as selectTopic } from '@/app/api/admin/social-cont
 import { GET as scan } from '@/app/api/cron/social-topic-backlog/route'
 
 const mocks = vi.hoisted(() => ({ loadEvidence: vi.fn(), evidence: vi.fn(), download: vi.fn(), auth: vi.fn(), dispatch: vi.fn(), rpc: vi.fn(), from: vi.fn(), model: vi.fn(), create: vi.fn(), list: vi.fn(), get: vi.fn(), update: vi.fn() }))
+vi.mock('server-only', () => ({}))
 vi.mock('@/lib/supabase', () => ({ supabaseAdmin: { from: mocks.from, rpc: mocks.rpc,
   storage: { from: (bucket: string) => { expect(bucket).toBe('social-content'); return { download: mocks.download } } } } }))
 vi.mock('./social-facebook-evidence', () => ({
@@ -622,6 +627,60 @@ function facebook() {
   mocks.evidence.mockResolvedValue(research)
 }
 
+// Exercise the route contracts in order. Only simulate database defaults and
+// trigger-assigned timestamps. Neither request knows its saved version in advance.
+async function recordFacebookIntake(fixture: ReturnType<typeof makeSyntheticFacebookEvidence>) {
+  const request = (body: Row, method = 'POST') => new NextRequest('http://localhost/', { method, body: JSON.stringify(body) })
+  const owner = source().approved_by
+  const packet = fixture.packet
+  const actor = packet.actor_metadata
+  const proof = packet.pattern_packet.facebook_evidence
+  tables.social_content_research_packets = []
+  const intake = await recordResearch(request({
+    source_url: packet.source_url, creator_name: packet.creator_name, pattern_status: packet.pattern_status,
+    actor_metadata: { public_signal_measurement_receipt: actor.public_signal_measurement_receipt,
+      facebook_performance_input: actor.facebook_performance_input },
+    pattern_packet: { ...packet.pattern_packet, facebook_evidence: { ...proof, owner_id: owner,
+      first_party_receipt_id: source().receipt_id, first_party_proof_sha256: source().metadata.artifact_sha256 } },
+    metrics: { views: 40000, followers: 4000, comments: 2000, likes: 8000, strategic_fit: 1, channel_relative_performance: 3 },
+  }))
+  expect(intake.status).toBe(200)
+  const saved = tables.social_content_research_packets[0]
+  expect(saved.platform).toBe('facebook')
+  expect(saved.status).toBeUndefined()
+  saved.status = 'review_ready'
+  const params = { params: Promise.resolve({ id: saved.id }) }
+  step()
+  const inspection = await inspectResearch(request({ updated_at: saved.updated_at, evidence: actor.practitioner_evidence }, 'PATCH'), params)
+  expect(inspection.status).toBe(200)
+  saved.updated_at = now()
+  step()
+  const review = await reviewResearch(request({ updated_at: saved.updated_at, decision: 'approved',
+    note: 'Synthetic review of structure and privacy.' }), params)
+  expect(review.status).toBe(200)
+  expect(saved.status).toBe('approved')
+  step()
+  saved.updated_at = now()
+  fixture.packet = saved
+
+  tables.social_content_calendar_items = []
+  const slot = await createSlot(request({ title: calendar.title, channel: 'facebook', campaign_phase: 'teach',
+    scheduled_for: calendar.scheduled_for, authorization_status: 'pending', due_status: 'planned',
+    metadata: { open_brain_receipt_id: source().receipt_id } }))
+  expect(slot.status).toBe(201)
+  calendar = tables.social_content_calendar_items[0]
+  const binding = { ...fixture.calendar.metadata.facebook_evidence, owner_id: owner,
+    receipt_id: source().receipt_id, calendar_item_id: calendar.id, packet_id: saved.id,
+    packet_version: saved.updated_at, source_freshness_receipt: { status: 'passed', packet_id: saved.id,
+      evidence_version: saved.updated_at, source_sha256: sha256(saved.source_url), expires_at: proof.expires_at } }
+  delete binding.queue_seed_version
+  const bound = await bindSlot(request({ metadata: { facebook_evidence: binding } }, 'PATCH'), { params: { id: calendar.id } })
+  expect(bound.status).toBe(200)
+  step()
+  calendar.updated_at = now()
+  vi.stubEnv('SOCIAL_CALENDAR_TARGET_ID', calendar.id)
+}
+
 async function pauseFacebook(fixture?: ReturnType<typeof makeSyntheticFacebookEvidence>) {
   const { start } = stage()
   calendar.channel = 'facebook'
@@ -631,17 +690,7 @@ async function pauseFacebook(fixture?: ReturnType<typeof makeSyntheticFacebookEv
     const actual = await vi.importActual<typeof import('./social-facebook-evidence')>('./social-facebook-evidence')
     mocks.loadEvidence.mockImplementation(actual.loadFacebookResearchEvidence)
     mocks.evidence.mockImplementation(actual.verifyFacebookEvidence)
-    const owner = source().approved_by
-    calendar.created_by = owner
-    calendar.metadata.facebook_evidence = { ...fixture.calendar.metadata.facebook_evidence,
-      owner_id: owner, receipt_id: source().receipt_id, calendar_item_id: calendar.id, queue_seed_version: calendar.updated_at }
-    fixture.packet.created_by = owner
-    const operatorReview = fixture.packet.actor_metadata.operator_review
-    if (operatorReview) operatorReview.reviewed_by = owner
-    Object.assign(fixture.packet.pattern_packet.facebook_evidence, {
-      owner_id: owner, first_party_receipt_id: source().receipt_id, first_party_proof_sha256: source().metadata.artifact_sha256,
-    })
-    tables.social_content_research_packets = [fixture.packet]
+    await recordFacebookIntake(fixture)
   } else {
     calendar.metadata.facebook_evidence = { owner_id: queue.rag_context.authorized_by }
     mocks.loadEvidence.mockResolvedValue({ packet: { id: 'synthetic-packet', platform: 'facebook' } })

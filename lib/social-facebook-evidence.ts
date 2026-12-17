@@ -3,6 +3,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { brainCitation, currentBrainReceipts } from './social-open-brain'
 import { evaluateAttributablePerformance, MINIMUM_MATCHED_COMPARABLES, OUTLIER_SCORE_THRESHOLD, policyApprovalSha256, type PerformanceObservation, type Baseline } from './attributable-performance-evidence'
 import { validatePublicSignalMeasurement } from './social-public-signal-measurement'
+import { validateSocialResearchSource } from './social-content-intelligence'
 import { practitionerEvidenceValidation } from './research-practitioner-evidence'
 
 type Row = Record<string, any>
@@ -21,21 +22,14 @@ const current = (value: unknown, now: Date) => {
 }
 const instant = (value: unknown) => /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(text(value))
   ? Date.parse(text(value)) : NaN
-const url = (value: unknown) => {
-  try {
-    const parsed = new URL(text(value))
-    if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.hash || parsed.search
-      || !parsed.hostname.includes('.') || parsed.hostname.endsWith('.local')) return ''
-    return parsed.toString().replace(/\/$/, '')
-  } catch { return '' }
-}
-const host = (value: string) => new URL(value).hostname.toLowerCase()
-// The shared research-source validator lands with the intake lane. Keep this
-// narrower canonical form here so this stacked branch fails closed by itself.
-const facebookHost = (value: string) => {
-  const parsed = new URL(value)
-  return ['facebook.com', 'www.facebook.com'].includes(host(value))
-    && /^\/[A-Za-z0-9._-]+\/posts\/(?:\d+|pfbid[A-Za-z0-9]+)\/?$/.test(parsed.pathname)
+// Intake also accepts video research. Only canonical post URLs can support
+// this single-image cohort. Treat www and trailing slash variants as one post.
+function imagePost(value: unknown) {
+  const raw = text(value)
+  if (!validateSocialResearchSource({ url: raw, platform: 'facebook' }).valid) return ''
+  const parsed = new URL(raw)
+  if (!parsed.pathname.includes('/posts/') || parsed.search || parsed.hash) return ''
+  return parsed.toString().replace(/\/$/, '')
 }
 const orderedMeasurement = (value: unknown) => {
   const row = object(value)
@@ -110,7 +104,7 @@ export async function loadFacebookResearchEvidence(admin: SupabaseClient, calend
     'performance_evaluated_at', 'performance_receipt_sha256', 'public_signal_measurement_receipt',
     'public_signal_measurement_receipt_id',
   ].includes(key))) fail()
-  const sourceUrl = url(packet.source_url)
+  const sourceUrl = imagePost(packet.source_url)
   const performance = object(actor.facebook_performance_input)
   const observations = Array.isArray(performance.observations) ? performance.observations as PerformanceObservation[] : []
   const baselines = Array.isArray(performance.baselines) ? performance.baselines as Baseline[] : []
@@ -139,7 +133,7 @@ export async function loadFacebookResearchEvidence(admin: SupabaseClient, calend
     .find(row => row.receipt_id === receiptId)
   if (error || packet.id !== binding.packet_id || packet.updated_at !== binding.packet_version
     || packet.platform !== 'facebook' || packet.status !== 'approved' || packet.pattern_status !== 'usable_framework'
-    || !sourceUrl || !facebookHost(sourceUrl) || !text(packet.creator_name) || !current(packet.retrieved_at, now)
+    || !sourceUrl || !text(packet.creator_name) || !current(packet.retrieved_at, now)
     || actor.actor_key != null || proof.actor_key != null
     || operator.surface !== 'content_intelligence_research' || operator.decision !== 'approved'
     || operator.reviewed_by !== binding.owner_id || operator.source_url !== packet.source_url
@@ -157,8 +151,8 @@ export async function loadFacebookResearchEvidence(admin: SupabaseClient, calend
     || observations[0]?.object_url !== sourceUrl
     || observations.some(row => row.platform !== 'facebook' || row.format !== binding.format
       || row.cohort_id !== observations[0].cohort_id
-      || !facebookHost(url(row.object_url)) || row.observed_at > now.toISOString())
-    || new Set(observations.map(row => url(row.object_url))).size !== observations.length
+      || !imagePost(row.object_url))
+    || new Set(observations.map(row => imagePost(row.object_url).split('/posts/')[1])).size !== observations.length
     || !measurement.valid
     || proof.owner_id !== binding.owner_id || proof.scope !== binding.scope
     || proof.topic_key !== binding.topic_key || !text(binding.topic_key)

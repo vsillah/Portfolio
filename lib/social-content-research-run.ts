@@ -76,14 +76,6 @@ function asString(value: unknown) {
   return typeof value === 'string' ? value.trim() : ''
 }
 
-function inferResearchPlatformFromUrl(url: string, actorKey: keyof typeof SOCIAL_RESEARCH_ACTORS | null) {
-  if (actorKey) return SOCIAL_RESEARCH_ACTORS[actorKey].platform
-  const normalized = url.toLowerCase()
-  if (normalized.includes('x.com') || normalized.includes('twitter.com')) return 'x'
-  if (normalized.includes('linkedin.com')) return 'linkedin'
-  return 'other'
-}
-
 function normalizeSource(value: SocialResearchSource): SocialResearchSource | null {
   const url = asString(value.url)
   if (!url || !/^https?:\/\//i.test(url)) return null
