@@ -93,6 +93,7 @@ describe('attributable Facebook redacted acquisition', () => {
     const aliased = structuredClone(records[1])
     aliased.observation.object_id = records[0].observation.object_id
     aliased.observation.object_url = aliased.observation.object_url.replace('www.facebook.com', 'facebook.com')
+    aliased.observation.source_url = aliased.observation.object_url
     const mixedPage = structuredClone(records[2])
     mixedPage.observation.account_url = 'https://www.facebook.com/another-page'
     const futureBaseline = { ...baseline, observed_at: '2026-12-18T14:00:00.000Z' }
@@ -103,7 +104,7 @@ describe('attributable Facebook redacted acquisition', () => {
     const result = qualifyFacebookAcquisition(input, facebookAcquisitionPacketSha256({ candidate: records[0], comparables: records.slice(1), baselines: [baseline], coverage, public_signal }))
     expect(result.status).toBe('Unscored')
     expect(result.blockers).toEqual(expect.arrayContaining([
-      { code: 'trusted_provenance_invalid', count: 6 },
+      { code: 'trusted_provenance_invalid', count: 7 },
       { code: 'baseline_time_invalid', count: 6 },
       { code: 'duplicate_object', count: 1 },
       { code: 'account_ownership_mismatch', count: 1 },

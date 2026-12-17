@@ -2,6 +2,7 @@ import {
   baselineReceiptSha256,
   evaluateAttributablePerformance,
   OUTLIER_SCORE_THRESHOLD,
+  ATTRIBUTABLE_PERFORMANCE_VERSION,
   type Baseline,
   type PerformanceObservation,
   type PerformanceReceipt,
@@ -73,6 +74,7 @@ export type FacebookAcquisitionBlockerCode =
   | 'baseline_invalid'
   | 'nonperformance_evidence'
   | 'excluded_comparable'
+  | 'duplicate_provenance'
 
 export type FacebookAcquisitionBlocker = { code: FacebookAcquisitionBlockerCode; count: number }
 
@@ -211,8 +213,8 @@ function inspect(recordValue: unknown, baseline: Baseline | null, coverage: Face
   const start = time(observation.observation_window.start)
   const end = time(observation.observation_window.end)
   if (published === null || start !== published || end === null || end - start !== FACEBOOK_DECISION_WINDOW_MS) add(blockers, 'window_not_exactly_seven_days')
-  if (observed === null || observed < (end ?? Infinity) || observed > evaluatedAt || evaluatedAt - observed > FACEBOOK_DECISION_WINDOW_MS) add(blockers, 'observation_not_current')
-  if (baseline && (time(baseline.observed_at) === null || time(baseline.observed_at)! > evaluatedAt || time(baseline.computed_at) === null || time(baseline.computed_at)! > evaluatedAt)) add(blockers, 'baseline_time_invalid')
+  if (observed === null || observed < (end ?? Infinity) || observed > evaluatedAt || evaluatedAt - observed >= FACEBOOK_DECISION_WINDOW_MS) add(blockers, 'observation_not_current')
+  if (baseline && (time(baseline.observed_at) === null || time(baseline.computed_at) === null || time(baseline.observed_at)! > time(baseline.computed_at)! || time(baseline.computed_at)! > evaluatedAt)) add(blockers, 'baseline_time_invalid')
   if (!Number.isFinite(observation.metric.value) || observation.metric.value < 0 || !Number.isFinite(observation.metric.denominator) || observation.metric.denominator <= 0) add(blockers, 'metric_or_denominator_invalid')
   if (!Number.isFinite(observation.audience.subscribers_or_followers) || observation.audience.subscribers_or_followers < 0 || time(observation.audience.observed_at) === null || time(observation.audience.observed_at)! > evaluatedAt) add(blockers, 'audience_not_measured')
   const provenance = observation.provenance as RecordValue
@@ -220,8 +222,13 @@ function inspect(recordValue: unknown, baseline: Baseline | null, coverage: Face
   const rights = observation.rights as RecordValue
   const rollback = observation.rollback as RecordValue
   if (!text(provenance.record_id) || time(provenance.captured_at) === null || !text(provenance.method)
-    || policy.approved !== true || policy.expiry_basis !== 'approved_source_class_policy' || time(policy.issued_at) === null
-    || time(policy.expires_at) === null || time(policy.expires_at)! <= evaluatedAt
+    || policy.approved !== true || policy.source_class !== 'owned_first_party' || policy.source_class !== observation.source_class
+    || policy.platform !== 'facebook' || policy.format !== 'image' || policy.object_id !== observation.object_id
+    || policy.observation_id !== provenance.record_id || policy.policy_version !== observation.source_policy_version
+    || policy.evidence_version !== observation.evidence_version || observation.scoring_version !== ATTRIBUTABLE_PERFORMANCE_VERSION
+    || !text(observation.baseline_id) || !text(observation.baseline_version) || !text(observation.evidence_version) || !text(observation.source_policy_version)
+    || policy.expiry_basis !== 'approved_source_class_policy' || time(policy.issued_at) === null
+    || time(policy.expires_at) === null || time(policy.issued_at)! > evaluatedAt || time(policy.expires_at)! <= evaluatedAt || time(policy.issued_at)! >= time(policy.expires_at)!
     || rights.privacy_cleared !== true || rights.rights_cleared !== true || !text(rights.rights_basis)
     || !text(rollback.historical_record_id) || !text(rollback.procedure)) add(blockers, 'trusted_provenance_invalid')
   if (!trusted(item as FacebookRetainedObservation, baseline)
@@ -263,7 +270,12 @@ export function qualifyFacebookAcquisition(input: {
   const evaluatedAt = time(input.evaluated_at)
   const baselineIds = new Set<string>()
   for (const baseline of input.baselines) {
-    if (!baseline || !text(baseline.baseline_id) || baselineIds.has(baseline.baseline_id)) add(blockers, 'baseline_invalid')
+    const contributions = record(baseline)?.contributions
+    const validContributions = Array.isArray(contributions) && contributions.length >= FACEBOOK_REQUIRED_COMPARABLES && contributions.every((item) => {
+      const row = record(item)
+      return Boolean(row && text(row.record_id) && sha256(row.raw_response_sha256) && text(row.account_id) && row.platform === 'facebook' && row.format === 'image' && text(row.metric_name) && text(row.denominator_name) && typeof row.metric_value === 'number' && row.metric_value >= 0 && typeof row.denominator === 'number' && row.denominator > 0)
+    })
+    if (!baseline || !text(baseline.baseline_id) || baselineIds.has(baseline.baseline_id) || !validContributions) add(blockers, 'baseline_invalid')
     else baselineIds.add(baseline.baseline_id)
   }
   const supplied = (input.candidate ? 1 : 0) + input.comparables.length
@@ -289,6 +301,12 @@ export function qualifyFacebookAcquisition(input: {
     seenObjectIds.add(observation.object_id)
   }
   const valid = observations.filter((item): item is PerformanceObservation => item !== null)
+  const provenanceIds = new Set<string>()
+  for (const observation of valid) {
+    const id = observation.provenance.record_id
+    if (provenanceIds.has(id)) add(blockers, 'duplicate_provenance')
+    provenanceIds.add(id)
+  }
   const zeroMetric = valid.filter(item => item.metric.value === 0).length
   const redacted = input.existing_redacted_counts
   const redactedMatches = redacted ? redacted.retained_records === supplied && redacted.eligible_records === valid.length && redacted.zero_metric_records === zeroMetric : null
