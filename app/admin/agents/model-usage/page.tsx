@@ -638,7 +638,7 @@ function TransactionRow({ event }: { event: ModelUsageLedgerEvent }) {
       <td className="py-3 pr-4 text-right tabular-nums">{numberFormat(event.totalTokens)}</td>
       <td className="py-3 pr-4 text-right tabular-nums text-radiant-gold">{costMissing ? 'Missing' : currency(event.costUsd)}</td>
       <td className="py-3 pr-4">
-        <span className="rounded-full border border-silicon-slate/60 px-2 py-0.5 text-[11px] capitalize text-muted-foreground">
+        <span className={`rounded-full border border-silicon-slate/60 px-2 py-0.5 text-[11px] capitalize text-muted-foreground${costMissing ? ' inline-flex whitespace-nowrap' : ''}`}>
           {costMissing ? 'No charge data' : `${event.costBasis.replace(/_/g, ' ')} · ${event.confidence}`}
         </span>
       </td>
