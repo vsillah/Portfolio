@@ -89,6 +89,7 @@ function sourcePacketFromRow(
     sourceFileKind: input.kind,
     operation: stringValue(row.operation),
     workflow_key: stringValue(row.workflow_key),
+    reasoning_effort: stringValue(row.reasoning_effort),
     artifact_type: stringValue(row.artifact_type),
   }
 

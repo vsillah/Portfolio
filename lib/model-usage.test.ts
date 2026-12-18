@@ -308,8 +308,9 @@ describe('buildModelUsageImportPlan', () => {
       runtime: 'codex',
       source_type: 'codex_session_import',
       source_id: 'codex-session-1',
-      cost_basis: 'subscription_prorated',
-      confidence: 'medium',
+      cost_basis: 'inferred',
+      pricing_snapshot: { costMissing: true },
+      confidence: 'low',
       scrubbed: true,
     })
     expect(plan.eventRows[1]).toMatchObject({

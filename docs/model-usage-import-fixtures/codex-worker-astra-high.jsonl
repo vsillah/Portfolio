@@ -1,0 +1,4 @@
+{"type": "session_meta", "payload": {"id": "00000000-0000-4000-8000-000000000002"}}
+{"type": "turn_context", "payload": {"model": "gpt-6.3-astra", "effort": "high"}}
+{"type": "event_msg", "timestamp": "2026-12-18T21:28:01Z", "payload": {"type": "token_count", "info": {"total_token_usage": {"input_tokens": 100, "output_tokens": 1, "cached_input_tokens": 0, "reasoning_output_tokens": 0, "total_tokens": 101}}}}
+{"type": "event_msg", "timestamp": "2026-12-18T21:28:03Z", "payload": {"type": "token_count", "info": {"total_token_usage": {"input_tokens": 39647, "output_tokens": 96, "cached_input_tokens": 10624, "reasoning_output_tokens": 19, "total_tokens": 39743}}}}

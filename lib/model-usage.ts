@@ -103,6 +103,7 @@ export type ModelUsageSnapshot = {
     meteredCostUsd: number
     allocatedCostUsd: number
     inferredCostUsd: number
+    missingCostEventCount?: number
     acceptedOutputCount: number
     tokensPerAcceptedOutput: number | null
     costPerAcceptedOutput: number | null
@@ -442,6 +443,7 @@ export function applySubscriptionAllocations(
         confidence: event.confidence === 'low' || matching.some((allocation) => allocation.confidence === 'low') ? 'low' : 'medium',
         pricingSnapshot: {
           ...event.pricingSnapshot,
+          costMissing: false,
           subscriptionAllocation: matching.map((allocation) => ({
             id: allocation.id,
             accountLabel: allocation.accountLabel,
@@ -470,6 +472,7 @@ export function buildModelUsageSnapshotFromEvents(input: {
   const costUsd = roundUsd(events.reduce((sum, event) => sum + event.costUsd, 0))
   const totals = {
     eventCount: events.length,
+    missingCostEventCount: events.filter((event) => event.pricingSnapshot?.costMissing === true).length,
     totalTokens,
     inputTokens: events.reduce((sum, event) => sum + event.inputTokens, 0),
     outputTokens: events.reduce((sum, event) => sum + event.outputTokens, 0),
@@ -714,6 +717,8 @@ export function modelUsageEventInputFromSourcePacket(
   const explicitCost = typeof packet.costUsd === 'number' && Number.isFinite(packet.costUsd) ? roundUsd(Math.max(0, packet.costUsd)) : null
   const hasMeteredExport = packet.kind === 'openai_usage_export' || packet.kind === 'anthropic_usage_export' || packet.kind === 'gemini_usage_export'
   const localEstimate = packet.kind === 'local_model_run' || packet.kind === 'open_weight_model_run'
+  // Codex session token totals provide no authoritative per-run dollar charge.
+  const missingCodexCost = packet.kind === 'codex_session' && explicitCost == null
 
   return {
     occurredAt: packet.occurredAt,
@@ -733,9 +738,9 @@ export function modelUsageEventInputFromSourcePacket(
     acceptedOutputCount: packet.acceptedOutputCount,
     resolvedWorkItemCount: packet.resolvedWorkItemCount,
     retryCount: packet.retryCount,
-    costUsd: explicitCost ?? computedCost.costUsd,
-    costBasis: explicitCost != null || hasMeteredExport ? 'metered' : localEstimate ? 'local_estimated' : 'subscription_prorated',
-    confidence: packet.confidence ?? (explicitCost != null || computedCost.pricingSnapshot ? 'medium' : localEstimate ? 'low' : 'medium'),
+    costUsd: missingCodexCost ? 0 : explicitCost ?? computedCost.costUsd,
+    costBasis: missingCodexCost ? 'inferred' : explicitCost != null || hasMeteredExport ? 'metered' : localEstimate ? 'local_estimated' : 'subscription_prorated',
+    confidence: missingCodexCost ? 'low' : packet.confidence ?? (explicitCost != null || computedCost.pricingSnapshot ? 'medium' : localEstimate ? 'low' : 'medium'),
     sourceTrace: {
       type: defaults.sourceType,
       id: sourceId,
@@ -744,6 +749,7 @@ export function modelUsageEventInputFromSourcePacket(
     pricingSnapshot: {
       ...(computedCost.pricingSnapshot ?? {}),
       sourcePacketKind: packet.kind,
+      ...(missingCodexCost ? { costMissing: true } : {}),
       importPacket: true,
     },
     sourceMetadata,
