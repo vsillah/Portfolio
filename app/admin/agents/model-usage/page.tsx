@@ -320,7 +320,7 @@ function ModelUsageContent() {
           <div className="space-y-5">
             <section className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
               <MetricCard icon={Zap} label="Total tokens" value={numberFormat(snapshot.totals.totalTokens)} sub={`${snapshot.totals.eventCount} transactions`} />
-              <MetricCard icon={CircleDollarSign} label="Attributed cost" value={currency(snapshot.totals.costUsd)} sub={`${currency(snapshot.totals.allocatedCostUsd)} allocated`} />
+              <MetricCard icon={CircleDollarSign} label="Attributed cost" value={currency(snapshot.totals.costUsd)} sub={`${currency(snapshot.totals.allocatedCostUsd)} allocated${snapshot.totals.missingCostEventCount ? ` · ${snapshot.totals.missingCostEventCount} missing cost` : ''}`} />
               <MetricCard icon={Gauge} label="Tokens per output" value={snapshot.totals.tokensPerAcceptedOutput ? numberFormat(snapshot.totals.tokensPerAcceptedOutput) : 'No outputs'} sub="Accepted-output denominator" />
               <MetricCard icon={Activity} label="Cost per output" value={snapshot.totals.costPerAcceptedOutput ? currency(snapshot.totals.costPerAcceptedOutput) : 'No outputs'} sub="Metered + prorated where available" />
             </section>
@@ -622,6 +622,7 @@ function GroupList({ title, rows }: { title: string; rows: Snapshot['byProvider'
 }
 
 function TransactionRow({ event }: { event: ModelUsageLedgerEvent }) {
+  const costMissing = event.pricingSnapshot?.costMissing === true
   return (
     <tr className="border-b border-silicon-slate/40 align-top">
       <td className="py-3 pr-4 text-muted-foreground">{shortDate(event.occurredAt)}</td>
@@ -635,10 +636,10 @@ function TransactionRow({ event }: { event: ModelUsageLedgerEvent }) {
       </td>
       <td className="py-3 pr-4">{event.clientLabel}</td>
       <td className="py-3 pr-4 text-right tabular-nums">{numberFormat(event.totalTokens)}</td>
-      <td className="py-3 pr-4 text-right tabular-nums text-radiant-gold">{currency(event.costUsd)}</td>
+      <td className="py-3 pr-4 text-right tabular-nums text-radiant-gold">{costMissing ? 'Missing' : currency(event.costUsd)}</td>
       <td className="py-3 pr-4">
         <span className="rounded-full border border-silicon-slate/60 px-2 py-0.5 text-[11px] capitalize text-muted-foreground">
-          {event.costBasis.replace(/_/g, ' ')} · {event.confidence}
+          {costMissing ? 'No charge data' : `${event.costBasis.replace(/_/g, ' ')} · ${event.confidence}`}
         </span>
       </td>
       <td className="py-3 pr-4">

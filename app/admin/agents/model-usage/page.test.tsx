@@ -106,4 +106,23 @@ describe('ModelUsagePage', () => {
     expect(screen.getByRole('button', { name: /Copy client-safe JSON/i })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Dry run/i })).toBeInTheDocument()
   })
+  it('shows Missing only for a transaction without charge data', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        ...snapshot,
+        totals: { ...snapshot.totals, missingCostEventCount: 1 },
+        events: [
+          { ...snapshot.events[0], costUsd: 0, costBasis: 'inferred', pricingSnapshot: { costMissing: true } },
+          { ...snapshot.events[0], id: 'metered-zero', actionLabel: 'Metered zero', costUsd: 0, costBasis: 'metered' },
+        ],
+      }),
+    })))
+    render(<ModelUsagePage />)
+    expect(await screen.findByText('Missing')).toBeInTheDocument()
+    expect(screen.getByText('No charge data')).toBeInTheDocument()
+    expect(screen.getByText(/1 missing cost/)).toBeInTheDocument()
+    expect(screen.getByText('$0.00')).toBeInTheDocument()
+  })
+
 })

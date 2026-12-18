@@ -36,6 +36,16 @@ The import path writes only normalized model-usage ledger rows and subscription 
 8. Click `Import reviewed packet` only after the packet is clean.
 9. Use `Copy client-safe JSON` when a scrubbed client projection is needed.
 
+## Local Codex worker export
+
+Run this command from Portfolio with completed worker logs that you have selected for review.
+
+```bash
+python3 scripts/export-codex-usage.py /path/to/worker-log.jsonl
+```
+
+The command writes a dry-run import packet to stdout. It keeps only session ID, usage timestamp, model, reasoning effort and final cumulative token counts. Repeated copies of the same session collapse into one row. Conflicting summaries fail the export. A Codex summary without an attributable charge displays **Missing** until an applicable subscription allocation provides an amount. The script does not upload or import the output.
+
 ## API Dry Run
 
 ```bash
