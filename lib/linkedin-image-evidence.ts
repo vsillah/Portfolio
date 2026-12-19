@@ -1,9 +1,9 @@
 import { isDeepStrictEqual as same } from 'node:util'
 import { z } from 'zod'
-import { acquireAttributableObservation, type AcquisitionFixture } from './attributable-performance-acquisition'
+import { acquireAttributableObservation } from './attributable-performance-acquisition'
 import {
   DECISION_WINDOW_DAYS, evaluateAttributablePerformance, MINIMUM_MATCHED_COMPARABLES, OUTLIER_SCORE_THRESHOLD,
-  type Baseline, type PerformanceObservation,
+  type PerformanceObservation,
 } from './attributable-performance-evidence'
 import { digest, fingerprint, reviewTime, timestamp } from './social-calendar-five-reviews'
 import { IMAGE_POLICY } from './social-calendar-preparation'
@@ -34,12 +34,35 @@ export const ownerDecision = z.strictObject({
 })
 export type OwnerDecision = z.infer<typeof ownerDecision> & { id: string; decided_by_user_id: string; decided_at: string }
 
-type History = {
-  candidate: AcquisitionFixture
-  comparables: AcquisitionFixture[]
-  baselines: Baseline[]
-  baseline_sources: AcquisitionFixture[]
-}
+// Only the minimum normalized member-export fields may enter the protected
+// artifact. Reject unknown fields at every level instead of stripping them.
+const code = z.string().regex(/^[a-zA-Z0-9._:-]{1,128}$/)
+const identifiers = { baseline_id: code, baseline_version: code, account_id: z.string().regex(/^urn:li:person:[\w-]+$/) }
+const medium = { platform: z.literal('linkedin'), format: z.literal('image') }
+const metric = { ...medium, metric_name: z.literal('engagements'), denominator_name: z.literal('impressions'),
+  metric_value: count, denominator: count.positive() }
+const observation = z.strictObject({
+  ...identifiers, channel: medium.platform, format: medium.format, account_url: z.string().regex(/^https:\/\/www\.linkedin\.com\/in\/[\w-]+\/$/),
+  observed_at: timestamp, observation_window: z.strictObject({ start: timestamp, end: timestamp }),
+  observation_grade: z.literal('decision'), raw_response: measurement, evidence_version: timestamp,
+  source_policy_version: code, cohort_id: code, collector_version: code,
+  audience: z.strictObject({ observed_at: timestamp, subscribers_or_followers: count.positive() }),
+  source_class: z.literal('owned_first_party'), source_url: z.url(),
+  provenance: z.strictObject({ record_id: code, captured_at: timestamp, method: z.literal('member_export') }),
+  rights: z.strictObject({ privacy_cleared: z.literal(true), rights_cleared: z.literal(true), rights_basis: code }),
+  rollback: z.strictObject({ historical_record_id: code, supersedes_record_id: z.null(), procedure: code }),
+  policy: z.strictObject({ ...medium, policy_id: code, policy_version: code, evidence_version: timestamp,
+    source_class: z.literal('owned_first_party'), object_id: code, observation_id: code, raw_response_sha256: digest,
+    approved: z.literal(true), expiry_basis: z.literal('approved_source_class_policy'), issued_at: timestamp, expires_at: timestamp,
+    approval: z.strictObject({ receipt_id: z.guid(), authority_id: z.guid(), authority_version: code, policy_sha256: digest }) }),
+})
+export const retainedImageHistory = z.strictObject({
+  candidate: observation, comparables: z.array(observation), baseline_sources: z.array(observation),
+  baselines: z.array(z.strictObject({ ...identifiers, ...metric, audience: count.positive(), observed_at: timestamp,
+    source_record_id: code, computation_method: z.literal('aggregate_rate'), computation_version: code,
+    computed_at: timestamp, input_sha256: digest, receipt_sha256: digest,
+    contributions: z.array(z.strictObject({ ...metric, record_id: code, raw_response_sha256: digest, account_id: identifiers.account_id })) })),
+})
 function unsupported(value: unknown): boolean {
   if (!value || typeof value !== 'object') return false
   return Object.entries(value).some(([k, v]) =>
@@ -55,7 +78,7 @@ const windowMicros = DECISION_WINDOW_DAYS.linkedin.image * 86_400_000_000
 export function measuredImageBlocker(snapshot: unknown, owner: OwnerDecision, sourceUrl: string, expectedScore: unknown) {
   try {
     if (unsupported(snapshot) || fingerprint(snapshot) !== owner.snapshot_sha256) return POLICY
-    const history = snapshot as History
+    const history = retainedImageHistory.parse(snapshot)
     const { candidate, comparables, baselines, baseline_sources: sources } = history
     if (!same(Object.keys(history).sort(), ['baseline_sources', 'baselines', 'candidate', 'comparables'])
       || !candidate || !Array.isArray(comparables) || !Array.isArray(sources) || !Array.isArray(baselines)) return ANALYTICS_REQUIRED

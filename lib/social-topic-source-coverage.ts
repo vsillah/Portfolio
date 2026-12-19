@@ -2,6 +2,7 @@ import { collectSocialTopicSignals, type SourceSignal } from '@/lib/social-topic
 import { supabaseAdmin } from '@/lib/supabase'
 import {
   buildApprovedSourceProjection,
+  repositoryReceipt,
   stableProductIdentity,
   type SocialTopicLifecycleStage,
   type SocialTopicSourceProjection,
@@ -12,7 +13,7 @@ import {
   type TrendWorkRelevanceReport,
 } from '@/lib/social-trend-work-join'
 import { collectDirectGitHubActivityProjections } from '@/lib/social-github-activity'
-import { approvedRepositoryEvidenceProjections } from '@/lib/social-repository-evidence'
+import { registeredRepositoryEvidence } from '@/lib/social-repository-evidence'
 import { collectOfficialLiveSignalPackets, persistPendingOfficialSignalPackets } from '@/lib/social-official-live-signals'
 import { persistPendingPublicSignalMeasurements } from '@/lib/social-public-signal-producer'
 
@@ -534,11 +535,11 @@ export async function collectLiveSocialTopicCoverage(options: { persist?: boolea
 
   const liveReceipts = socialResult.signals.flatMap(sourceSignalProjection)
   const workReceipts = workItemResult.error ? [] : workItemCoverageProjections((workItemResult.data ?? []) as Record<string, unknown>[], generatedAt)
-  const repositoryReceipts = approvedRepositoryEvidenceProjections(generatedAt)
+  const repository = await registeredRepositoryEvidence(supabaseAdmin, generatedAt)
+  if (repository.missing) collectorFailures.repository_documents = 'Verify missing or changed repository approvals in the protected register.'
   const collectedReceipts = [
     ...githubResult.projections,
     ...momentumResult.projections,
-    ...repositoryReceipts,
   ]
   // Intake lands in the existing research inbox before any candidate report is
   // projected. Pending packets cannot enter the approved-momentum query.
@@ -546,7 +547,7 @@ export async function collectLiveSocialTopicCoverage(options: { persist?: boolea
   const measurement = options.persist ? await persistPendingPublicSignalMeasurements(generatedAt) : undefined
   const report = buildLiveCoverage({
     generatedAt,
-    receipts: [...persisted.receipts, ...liveReceipts, ...workReceipts, ...collectedReceipts],
+    receipts: [...persisted.receipts.filter(row => !repositoryReceipt(row)), ...repository.rows, ...liveReceipts, ...workReceipts, ...collectedReceipts],
     collectorFailures,
     persistedScans: persisted.scans,
   })
@@ -558,9 +559,10 @@ export async function collectLiveSocialTopicCoverage(options: { persist?: boolea
   }
 
   if (options.persist) {
-    if (liveReceipts.length > 0 || workReceipts.length > 0 || collectedReceipts.length > 0) {
+    const writable = [...liveReceipts, ...workReceipts, ...collectedReceipts].filter(row => !repositoryReceipt(row))
+    if (writable.length) {
       const { error } = await supabaseAdmin.from('social_topic_source_receipts')
-        .upsert(dedupeReceipts([...liveReceipts, ...workReceipts, ...collectedReceipts]), { onConflict: 'receipt_id' })
+        .upsert(dedupeReceipts(writable), { onConflict: 'receipt_id' })
       if (error) throw new Error(`coverage_receipt_persist_failed:${error.message}`)
     }
     const scans = report.sources.map((source) => ({

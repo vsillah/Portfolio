@@ -11,12 +11,14 @@ import { assessSavedCalendarReview } from './social-calendar-review-gate'
 import { CALENDAR_SIDE_EFFECTS, type SocialContentCalendarItem } from './social-content-calendar'
 import { validateSocialContentFinalCopyQuality, validateSocialPublicCopyFields } from './social-content-lifecycle'
 import { validatePractitionerContentQuality } from './social-practitioner-content'
-import { sanitizeApprovedSourceSummary } from './social-topic-source-receipts'
+import { matchesRepositoryApproval, repositoryTimes } from './social-repository-evidence'
+import { type SocialTopicSourceProjection, sanitizeApprovedSourceSummary } from './social-topic-source-receipts'
+import { reminderTrace, type ReminderTrace } from './linkedin-calendar-reminders'
 import { isSocialReleaseLocked } from './social-release-safety'
 
 type Row = Record<string, any>
 type Slot = SocialContentCalendarItem
-type HeldHistory = { calendar: Row; queue: Row }
+type HeldHistory = { calendar: Row; queue: Row; reminders?: ReminderTrace[] }
 const LEGACY_SOURCE = 'approved_social_insight_linkedin_lane'
 const uuid = (value: unknown): value is string => z.guid().safeParse(value).success
 const text = (v: unknown): v is string => typeof v === 'string' && !!v.trim()
@@ -72,7 +74,7 @@ function consistentLinks(row: Row, calendar: Row, queue: Row, origin: string | n
     && (row.target_platforms == null || same(row.target_platforms, ['linkedin']))
 }
 
-function approvedLegacyLane(c: Slot, queue: Row, topic: Row) {
+export function approvedLegacyLane(c: Slot, queue: Row, topic: Row, beforeFirstImage = false) {
   const m = c.metadata, ctx = queue.rag_context, t = topic.metadata
   const lane = t.channel_lanes?.linkedin, packet = lane?.draft_packet, visual = ctx.reviewed_visual_packet
   const asset = m.visual_asset_binding as Row
@@ -84,9 +86,10 @@ function approvedLegacyLane(c: Slot, queue: Row, topic: Row) {
     && text(queue.post_text) && packet.fields?.post_text === queue.post_text
     && packet.editorial_revision_receipt?.status === 'passed' && packet.orchestration_evidence?.editorial_challenger?.status === 'passed'
     && visual?.status === 'human_review_ready' && text(visual.packet_id) && visual.packet_id === m.reviewed_visual_packet_id
-    && same(packet.asset_review_packet, visual) && !!asset
-    && [visual.asset_sha256s, visual.media_sha256s].every(hashes => hashes == null || same(hashes, asset.asset_sha256s))
-    && (visual.alt_texts == null || same(visual.alt_texts, asset.alt_texts))
+    && (lane.selected_for_content_id == null || lane.selected_for_content_id === queue.id)
+    && same(packet.asset_review_packet, visual) && (beforeFirstImage ? asset == null : !!asset)
+    && [visual.asset_sha256s, visual.media_sha256s].every(hashes => hashes == null || same(hashes, asset?.asset_sha256s))
+    && (visual.alt_texts == null || same(visual.alt_texts, asset?.alt_texts))
     && [m, t, ctx, lane, packet, packet.fields, packet.shared_source ?? {}, visual].every(row =>
       consistentLinks(row, c, queue, topic.id) && (row.source_receipts == null || same(row.source_receipts, ctx.source_receipts)))
 }
@@ -142,7 +145,7 @@ function handoffBlocker(c: Slot, queue: Row, work: Row, topic: Row | null, now: 
 
 function mediaBlocker(c: Slot, q: Row, binding?: Row) {
   const asset: Row = c.metadata.visual_asset_binding as Row
-  if (!text(q.image_url) || !/^https:\/\/[^\s?#@]+\.(png|jpe?g|webp)$/i.test(q.image_url)
+  if (!text(q.image_url) || !q.image_url.startsWith('https://amadutown.com/') || /[%\\]/.test(q.image_url) || !/^https:\/\/[^\s?#@]+\.(png|jpe?g|webp)$/i.test(q.image_url)
     || !URL.canParse(q.image_url) || new URL(q.image_url).href !== q.image_url
     || ['video_url', 'carousel_slides', 'carousel_slide_urls', 'carousel_pdf_url', 'voiceover_url'].some(k => q[k] != null)
     || asset?.kind !== 'single_image' || asset.primary_asset !== q.image_url
@@ -173,7 +176,7 @@ function researchBlocker(c: Slot, queue: Row, work: Row, topic: Row | null, r: R
     || !current(r.updated_at, now) || !(instant(f.observed_at) <= instant(r.retrieved_at) && instant(r.retrieved_at) <= instant(r.updated_at)
       && instant(f.expires_at) > instant(c.scheduled_for)
       && instant(f.expires_at) - instant(f.observed_at) <= SOCIAL_BACKLOG_POLICY.research_max_age_days * 86_400_000_000)) return RESEARCH
-  if (!currentImageRefresh(m, now) || !(instant(m.jit_refreshed_at) >= instant(f.observed_at)
+  if (!currentImageRefresh(m, now) || !(instant(m.jit_refresh_expires_at) > instant(c.scheduled_for)) || !(instant(m.jit_refreshed_at) >= instant(f.observed_at)
     && instant(m.jit_refresh_expires_at) <= instant(f.expires_at))) return 'Refresh and date the approved JIT evidence for this research version.'
   const quality = validatePractitionerContentQuality(queue as Parameters<typeof validatePractitionerContentQuality>[0])
   const application = quality.record?.framework_application
@@ -202,12 +205,18 @@ async function verifiedTopicSources(admin: SupabaseClient, q: Row, topic: Row, n
   const ids = pins.map(pin => pin?.receipt_id)
   if (new Set(ids).size !== pins.length || ids.some(id => !/^coverage:[a-f0-9]{32}$/.test(id))) return false
   const records = await rows(admin.from('social_topic_source_receipts')
-    .select('receipt_id,source_id,source_kind,product_identity,lifecycle_stage,approved_summary,summary_sha256,approval_status,privacy_classification,raw_content_included,approved_by,approved_at,observed_at,provenance,metadata->is_test_data')
+    .select('*')
     .in('receipt_id', ids).limit(ids.length + 1))
+  const repository = records.filter(row => row.source_kind?.startsWith('approved_repository_')
+    || row.source_group === 'repository_documents') as SocialTopicSourceProjection[]
+  const expected = q.rag_context.repository_approvals_sha256
+  if (repository.some(row => !matchesRepositoryApproval(row, now.toISOString()))
+    || (expected != null && repositoryTimes(repository) !== expected)) return false
   return records.length === ids.length && pins.every(pin => {
     const r = records.find(item => item.receipt_id === pin.receipt_id)
     return r && r.approval_status === 'approved' && r.privacy_classification === 'public_safe' && r.raw_content_included === false
-      && !r.is_test_data && text(r.source_id) && r.source_id === pin.source_id && r.summary_sha256 === pin.summary_sha256
+      && (!r.source_kind?.startsWith('approved_repository_') || pin.approved_at === r.approved_at)
+      && !r.is_test_data && !r.metadata?.is_test_data && text(r.source_id) && r.source_id === pin.source_id && r.summary_sha256 === pin.summary_sha256
       && text(r.approved_summary) && r.approved_summary === sanitizeApprovedSourceSummary(r.approved_summary)
       && sha256(r.approved_summary) === r.summary_sha256 && text(r.approved_by) && text(r.provenance)
       && current(r.approved_at, now) && instant(r.observed_at) <= instant(r.approved_at)
@@ -220,7 +229,7 @@ async function verifiedTopicSources(admin: SupabaseClient, q: Row, topic: Row, n
 
 // A held row is still an owner until a new protected decision covers both
 // versions. Read the original rows without joins so the pin is reproducible.
-async function heldHistory(admin: SupabaseClient, old: Row, c: Slot, q: Row, topic: Row, binding: Row, now: Date): Promise<HeldHistory | null> {
+async function heldHistory(admin: SupabaseClient, old: Row, c: Slot, q: Row, topic: Row, binding: Row, now: Date, beforeClosure: boolean): Promise<HeldHistory | null> {
   const m = old.metadata, decision = m?.operator_calendar_decision, id = old.social_content_id
   if (!uuid(old.id) || old.id !== old.id.toLowerCase() || old.id === c.id || isEvidenceRepairCanaryId(old.id, 'calendar')
     || !uuid(id) || id !== id.toLowerCase() || id === q.id || isEvidenceRepairCanaryId(id, 'queue') || old.channel !== 'linkedin'
@@ -239,15 +248,15 @@ async function heldHistory(admin: SupabaseClient, old: Row, c: Slot, q: Row, top
     ].join(',')).limit(2)),
     rows(admin.from('social_content_publishes').select('id').eq('content_id', id).limit(1)),
     rows(admin.from('social_content_platform_submission_receipts').select('id').or(`social_content_id.eq.${id},calendar_item_id.eq.${old.id}`).limit(1)),
-    rows(admin.from('agent_work_items').select('id').or([
+    rows(admin.from('agent_work_items').select('*').or([
       `source_id.eq.${old.id}`, `source_id.eq.${id}`, `metadata->>calendar_item_id.eq.${old.id}`, `metadata->>social_content_id.eq.${id}`,
       `and(source_type.eq.social_content_linkedin_draft_handoff,source_id.eq.${q.id})`,
-    ].join(',')).limit(1)),
+    ].join(',')).limit(3)),
     rows(admin.from('social_linkedin_handoff_decisions').select('id').in('social_content_id', [id, q.id]).limit(1)),
   ])
   const queue = queues[0], ctx = queue?.rag_context
   if (owners.length !== 1 || owners[0].id !== old.id || owners[0].updated_at !== old.updated_at
-    || attempts.length || submissions.length || work.length || handoffs.length || queues.length !== 1
+    || attempts.length || submissions.length || work.length > 2 || handoffs.length || queues.length !== 1
     || queue.id !== id || queue.platform !== 'linkedin' || !same(queue.target_platforms, ['linkedin'])
     || queue.status !== 'draft' || queue.scheduled_for !== null
     || !text(queue.post_text) || !(instant(queue.updated_at) <= instant(decision.decided_at))
@@ -275,10 +284,13 @@ async function heldHistory(admin: SupabaseClient, old: Row, c: Slot, q: Row, top
       ...(row.source_receipts ?? []).flatMap((pin: Row) => [pin.source_id, pin.receipt_id, pin.summary_sha256]),
     ])]
   if (priorRefs.some(ref => text(ref) && currentRefs.has(normalize(ref)))) return null
-  return { calendar: old, queue }
+  const reminders = await reminderTrace(admin, old, work, now, String(c.metadata.authorized_by),
+    beforeClosure ? 'before-closure' : 'terminal')
+  if (!reminders) return null
+  return { calendar: old, queue, ...(reminders.length ? { reminders } : {}) }
 }
 
-async function analyticsBlocker(admin: SupabaseClient, c: Slot, q: Row, work: Row, r: Row, binding: Row, topic: Row | null, now: Date, held?: HeldHistory) {
+async function analyticsBlocker(admin: SupabaseClient, c: Slot, q: Row, work: Row, r: Row, binding: Row, topic: Row | null, now: Date, lastReview: string, held?: HeldHistory) {
   // The reviewed calendar pins the snapshot under the immutable review chain. It can
   // never supply its own approval, observations, trusted path or computed score.
   const pin = (c.metadata.visual_asset_binding as Row).linkedin_image_evidence
@@ -291,13 +303,14 @@ async function analyticsBlocker(admin: SupabaseClient, c: Slot, q: Row, work: Ro
   const parsed = ownerDecision.safeParse(a?.metadata)
   if (decisions.length !== 1 || !parsed.success || a.id !== pin.approval_id || !uuid(a.run_id)
     || a.approval_type !== IMAGE_POLICY || a.status !== 'approved' || a.decided_by_user_id !== c.metadata.authorized_by
-    || !current(a.decided_at, now) || [work.updated_at, topic?.updated_at ?? work.updated_at, q.updated_at, r.updated_at].some(t => instant(t) > instant(a.decided_at))) {
+    || !(instant(a.decided_at) > instant(lastReview)) || !current(a.decided_at, now) || [work.updated_at, topic?.updated_at ?? work.updated_at, q.updated_at, r.updated_at].some(t => instant(t) > instant(a.decided_at))) {
     return ANALYTICS_REQUIRED
   }
   const p = parsed.data
   if (p.calendar_item_id !== c.id || p.social_content_id !== q.id || p.content_updated_at !== q.updated_at
     || p.work_item_id !== work.id || p.work_updated_at !== work.updated_at || p.research_packet_id !== r.id
     || p.research_updated_at !== r.updated_at || p.snapshot_sha256 !== pin.snapshot_sha256
+    || held?.reminders?.some(trace => instant(trace.disposition!.recorded_at) >= instant(a.decided_at))
     || (held && [held.calendar, held.queue].some(row => instant(row.updated_at) > instant(a.decided_at)))
     || p.scope_sha256 !== linkedInImageScope(c, q, work, r, binding, topic, held)
     || p.expires_at !== r.actor_metadata.source_freshness_receipt.expires_at || !(instant(p.expires_at) > instant(c.scheduled_for))) {
@@ -308,13 +321,17 @@ async function analyticsBlocker(admin: SupabaseClient, c: Slot, q: Row, work: Ro
     .eq('run_id', a.run_id).eq('artifact_type', IMAGE_POLICY).eq('ref_id', r.id).limit(2))
   const artifact = artifacts[0]
   if (artifacts.length !== 1 || artifact.id !== p.artifact_id || artifact.run_id !== a.run_id
-    || artifact.artifact_type !== IMAGE_POLICY || artifact.ref_id !== r.id || !(instant(artifact.created_at) <= instant(a.decided_at))) return ANALYTICS_REQUIRED
+    || artifact.artifact_type !== IMAGE_POLICY || artifact.ref_id !== r.id || !(instant(artifact.created_at) <= instant(a.decided_at))
+    || (c.metadata.proposal_manifest_sha256 != null && instant(artifact.created_at) !== instant(q.updated_at))) return ANALYTICS_REQUIRED
   return measuredImageBlocker(artifact.metadata, {
     ...p, id: a.id, decided_by_user_id: a.decided_by_user_id, decided_at: a.decided_at,
   }, r.source_url, r.outlier_score)
 }
 
-async function inspect(admin: SupabaseClient, c: Slot, now: Date) {
+// Operator staging can inspect unregistered evidence but cannot produce a ready
+// receipt. The cron and GET always use the persisted review register below.
+export async function inspectLinkedInEvidence(admin: SupabaseClient, c: Slot, now: Date,
+  staging?: { binding: Row; beforeClosure: boolean }) {
   const m: Row = c.metadata, id = c.social_content_id, wid = m.platform_draft_handoff?.work_item_id
   const deadline = preparationDeadline(c)
   const href = uuid(id) ? `/admin/social-content/${id}?step=copy`
@@ -325,6 +342,10 @@ async function inspect(admin: SupabaseClient, c: Slot, now: Date) {
     const blocker = [...new Set(reasons.filter(Boolean))].join(' ')
     return { state: 'blocked' as const, lineage: fingerprint({ inputs, blocker }), blocker, href }
   }
+  if (staging && (!standaloneLinkedInImage(c) || !uuid(c.id) || c.authorization_status !== 'authorized'
+    || isEvidenceRepairCanaryId(c.id, 'calendar') || (m.publish_preparation != null
+    && (m.publish_preparation.status !== 'blocked' || unsafe(m.publish_preparation)
+      || m.publish_preparation.invalidated_content_version != null)))) return blocked(HANDOFF)
   const missing = c.social_content_queue?.image_url ? null : MEDIA
   if (!uuid(id) || !uuid(wid) || wid !== wid.toLowerCase() || isEvidenceRepairCanaryId(id, 'queue')) return blocked(HANDOFF, missing, ANALYTICS_REQUIRED)
   // Only the explicit topic key selects topic evidence. Calendar-created drafts
@@ -363,7 +384,7 @@ async function inspect(admin: SupabaseClient, c: Slot, now: Date) {
   }
   const review = assessSavedCalendarReview(c, q, reviews, now)
   Object.assign(inputs, { queue: fingerprint(q), work: fingerprint({ work, topic }), review: review.version })
-  const binding = reviews[0]?.binding
+  const binding = staging?.binding ?? reviews[0]?.binding
   const media = mediaBlocker(c, q, binding)
   const handoff = handoffBlocker(c, q, work, topic, now)
   const packet = (topic ?? work).metadata?.research_packet_ids?.[0]
@@ -373,13 +394,13 @@ async function inspect(admin: SupabaseClient, c: Slot, now: Date) {
   if (research.length !== 1 || r.id !== packet) return blocked(handoff, media, RESEARCH, ANALYTICS_REQUIRED, review.blocker)
   inputs.research = fingerprint(r)
   const source = handoff ? null : researchBlocker(c, q, work, topic, r, now)
-  if (handoff || media || source || review.blocker || reviews.length !== 5) {
+  if (handoff || media || source || (!staging && (review.blocker || reviews.length !== 5))) {
     return blocked(handoff, media, source, ANALYTICS_REQUIRED, review.blocker ?? (reviews.length !== 5 ? REVIEW_REQUIRED : null))
   }
   if (topic && !await verifiedTopicSources(admin, q, topic, now)) {
     return blocked('Verify each original topic receipt, approved summary hash, public-use clearance and current owner approval.')
   }
-  const held = peer ? await heldHistory(admin, peer, c, q, topic, binding, now) : undefined
+  const held = peer ? await heldHistory(admin, peer, c, q, topic, binding, now, staging?.beforeClosure === true) : undefined
   if (held === null) return blocked(HISTORY)
   if (held) inputs.held_history_sha256 = fingerprint(held)
   const [images, reused] = await Promise.all([
@@ -388,7 +409,14 @@ async function inspect(admin: SupabaseClient, c: Slot, now: Date) {
       .contains('binding', { media_sha256s: binding.media_sha256s }).limit(1)),
   ])
   if (images.length || reused.length) return blocked(HISTORY)
-  const reason = await analyticsBlocker(admin, c, q, work, r, binding, topic, now, held)
+  return { state: 'inspected' as const, inputs, href, q, work, r, binding, topic, held, reviews, wid, id, blocked }
+}
+
+export async function inspectLinkedInQualification(admin: SupabaseClient, c: Slot, now: Date) {
+  const result = await inspectLinkedInEvidence(admin, c, now)
+  if (result.state === 'blocked') return result
+  const { inputs, href, q, work, r, binding, topic, held, reviews, wid, id, blocked } = result
+  const reason = await analyticsBlocker(admin, c, q, work, r, binding, topic, now, reviews[4].review.completed_at, held)
   if (reason) return blocked(reason)
   return { state: 'ready' as const, lineage: fingerprint(inputs), href, content_version: binding.creative_sha256 as string,
     work_item_id: wid, social_content_id: id, content_updated_at: q.updated_at as string,
@@ -404,7 +432,7 @@ export async function verifiedImageLineage(admin: SupabaseClient, c: Slot, now: 
       || p.external_execution_enabled !== false || unsafe(p) || !standaloneLinkedInImage(c)
       || c.authorization_status !== 'authorized' || !uuid(c.id) || !timestamp.safeParse(c.scheduled_for).success
       || isEvidenceRepairCanaryId(c.id, 'calendar')) return null
-    const result = await inspect(admin, c, now)
+    const result = await inspectLinkedInQualification(admin, c, now)
     return result.state === 'ready' && result.lineage === p.evidence_version && result.lineage === p.source_lineage
       && result.work_item_id === p.work_item_id && result.social_content_id === p.social_content_id
       && result.content_updated_at === p.content_updated_at && result.content_version === p.content_version
@@ -424,7 +452,7 @@ export async function prepareStandaloneLinkedInImage(admin: SupabaseClient, c: S
       && !(previous.status === 'ready' && previous.kind === IMAGE_POLICY))))) return null
   const conflict = { state: 'blocked' as const, blocker: UNAVAILABLE, href: `/admin/agents/content-intelligence?section=calendar&calendar_item=${c.id}#content-calendar-gate` }
   try {
-    const result = await inspect(admin, c, now)
+    const result = await inspectLinkedInQualification(admin, c, now)
     const { lineage, state } = result
     if (previous?.kind === IMAGE_POLICY && previous.evidence_version === lineage && previous.status === state) return null
     if (state === 'ready' && previous?.invalidated_content_version === result.content_version) return conflict
@@ -432,7 +460,7 @@ export async function prepareStandaloneLinkedInImage(admin: SupabaseClient, c: S
     if (!attempt.shouldCheck) return null
     // A second independent read detects changed related rows before promotion.
     // The final conditional write owns just the existing calendar version.
-    if (state === 'ready' && !same(result, await inspect(admin, c, now))) return conflict
+    if (state === 'ready' && !same(result, await inspectLinkedInQualification(admin, c, now))) return conflict
     const preparation = {
       kind: IMAGE_POLICY, status: state, trigger_at: deadline, preparation_deadline: deadline,
       scheduled_for: c.scheduled_for, social_content_id: c.social_content_id, content_updated_at: c.social_content_queue?.updated_at,
