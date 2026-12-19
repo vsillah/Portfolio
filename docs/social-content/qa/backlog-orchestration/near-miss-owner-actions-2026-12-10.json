@@ -1,0 +1,55 @@
+{
+  "version": "social_backlog_near_miss_owner_actions_v1",
+  "created_at": "2026-12-11T01:33:38Z",
+  "scope": "Internal Social Content evidence triage only. Private repository contents and raw Claude history were not read or copied into this receipt.",
+  "blockers": [
+    {
+      "project": "Toastmasters",
+      "status": "blocked_privacy",
+      "missing_condition": "The source repository is private. Merged PR metadata alone has no artifact-specific public-safe or shareable approval, durable approved artifact hash, or bounded public claim.",
+      "owner_action": "Provide an owner-approved, sanitized public-safe packet naming the exact shareable artifact, its SHA-256, the merged implementation receipt, and a claim boundary. Review the packet before any Social Content proposal."
+    },
+    {
+      "project": "KinFlo",
+      "status": "blocked_shareability_and_local_source_parity",
+      "public_source_identity": {
+        "repository_origin": "https://github.com/vsillah/JuliesFamily",
+        "repository_visibility": "public",
+        "merged_pr": "https://github.com/vsillah/JuliesFamily/pull/127",
+        "merge_commit_sha": "e47dcd0fe9f30a8bfd9a9a2bf1a856fd1271cb5e",
+        "github_main_sha": "e47dcd0fe9f30a8bfd9a9a2bf1a856fd1271cb5e",
+        "local_origin_main_sha_at_check": "450b6048b5d04058dc749f48a9b7a9356b09de4a"
+      },
+      "missing_condition": "The GitHub merge and main identity are reconciled, but the local tracking ref is stale. No artifact-specific public-safe/shareable approval or refreshed local artifact hash is recorded.",
+      "owner_action": "Approve a specific public-safe KinFlo artifact and claim boundary, then refresh the local tracking ref and produce a source packet with the exact current-main artifact SHA-256."
+    },
+    {
+      "project": "Commons",
+      "status": "blocked_privacy_and_source_approval",
+      "missing_condition": "The source repository is private and no explicitly public-safe or shareable artifact receipt is present. Any Claude-derived work also lacks an approved structured export or connector receipt.",
+      "owner_action": "Provide an owner-approved sanitized artifact packet with exact hash and claim boundary. For Claude-derived work, provide an explicitly approved structured export or connector receipt first."
+    },
+    {
+      "project": "Trumpet Trainer",
+      "status": "blocked_privacy",
+      "missing_condition": "The source repository is private and no explicitly public-safe or shareable artifact or release receipt is present. Merged metadata does not prove a public claim or live activation.",
+      "owner_action": "Provide an owner-approved sanitized artifact or release packet with exact hash, merged implementation proof, and claim boundary. Keep live passkey and provider activation claims out unless separately proven."
+    },
+    {
+      "project": "Claude-derived sources",
+      "status": "blocked_source_absence",
+      "missing_condition": "No approved structured Claude export or connector receipt is available to this Social Content lane.",
+      "owner_action": "Approve and provide a structured export or connector receipt with source attribution and privacy classification, or continue excluding Claude work."
+    }
+  ],
+  "no_live_action_boundary": {
+    "backlog_or_calendar_rows_created": false,
+    "social_provider_calls": false,
+    "uploads": false,
+    "external_scheduling": false,
+    "publication": false,
+    "notifications": false,
+    "production_configuration_changed": false
+  },
+  "side_effects_performed": []
+}
