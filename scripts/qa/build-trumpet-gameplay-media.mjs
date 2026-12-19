@@ -7,6 +7,7 @@ import path from 'node:path'
 
 const commit = 'c19989a3b156ce97326e35b335e169014ca076f3'
 const short = commit.slice(0, 8)
+const slidesOnly = process.argv.includes('--slides-only')
 const source = path.resolve('docs/qa/trumpet-trainer-gameplay/source')
 const publicDir = path.resolve(`public/showcases/trumpet-trainer/${short}`)
 const slidesDir = path.resolve('docs/qa/trumpet-trainer-gameplay/social')
@@ -14,13 +15,13 @@ const logo = path.resolve('public/amadutown-logo-upscaled.png')
 await Promise.all([mkdir(publicDir, { recursive: true }), mkdir(slidesDir, { recursive: true })])
 
 const scenes = [
-  { file: '01-home', heading: ['A place to', 'begin'], body: ['A beginner sees the next', 'practice step before', 'choosing a song.'], caption: 'The home screen puts the next beginner step in view.' },
-  { file: '02-journey-map', heading: ['A path, one', 'step at a time'], body: ['The journey has 28 steps.', 'The next stop is visible', 'without opening every lesson.'], caption: 'A 28-step journey shows what comes next.' },
-  { file: '03-first-lesson', heading: ['The first note', 'has a cue'], body: ['Meet G explains the note', 'and the fingering before', 'practice begins.'], caption: 'The first lesson explains the note and fingering.' },
-  { file: '04-no-rush-wait', heading: ['No Rush waits', 'for the learner'], body: ['The note stays in place', 'until the learner is ready', 'to play.'], caption: 'No Rush holds the note while the learner gets ready.' },
-  { file: '05-gameplay-guidance', heading: ['Guidance while', 'playing'], body: ['Toot, the note highway,', 'and the fingering cue', 'stay on screen together.'], caption: 'Toot and the fingering cue stay visible during play.' },
-  { file: '06-results', heading: ['A next step', 'after practice'], body: ['The result shows what', 'happened in this synthetic', 'test run.'], caption: 'The result shows the score and next step for this synthetic run.' },
-  { file: '07-song-builder', heading: ['Build a tune', 'note by note'], body: ['An adult can explore the', 'pilot concept and share', 'non-binding interest.'], caption: 'The song builder lets a player add notes; adults can review pilot interest.' },
+  { file: '01-home', heading: ['A place to', 'begin'], body: ['A beginner sees the', 'next practice step', 'before choosing a song.'], caption: 'The home screen puts the next beginner step in view.' },
+  { file: '02-journey-map', heading: ['A path, one', 'step at a time'], body: ['A 28-step journey', 'shows the next stop', 'on the map.'], caption: 'A 28-step journey shows what comes next.' },
+  { file: '03-first-lesson', heading: ['The first note', 'has a cue'], body: ['Meet G explains the', 'note and fingering', 'before practice.'], caption: 'The first lesson explains the note and fingering.' },
+  { file: '04-no-rush-wait', heading: ['No Rush waits', 'for the learner'], body: ['The note stays in place', 'until the learner is', 'ready to play.'], caption: 'No Rush holds the note while the learner gets ready.' },
+  { file: '05-gameplay-guidance', heading: ['Guidance while', 'playing'], body: ['Toot and the note', 'highway stay in view', 'with fingering.'], caption: 'Toot and the fingering cue stay visible during play.' },
+  { file: '06-results', heading: ['Demo result', 'and next step'], body: ['Test audio produced', 'this demo score. The', 'next note is in view.'], caption: 'Test audio produces the demo score; the screen shows the next note.' },
+  { file: '07-song-builder', heading: ['Build a tune', 'note by note'], body: ['Add notes to a tune.', 'Choose how long each', 'note lasts.'], caption: 'The song builder shows note and length controls.' },
 ]
 
 const xml = (text) => String(text).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
@@ -34,25 +35,27 @@ const run = (name, args) => {
 const logoBuffer = await sharp(logo).resize({ height: 96 }).png().toBuffer()
 const imageHashes = {}
 const pdf = await PDFDocument.create()
+const sourceCaptureDate = new Date('2026-11-05T00:00:00.000Z')
+pdf.setCreationDate(sourceCaptureDate)
+pdf.setModificationDate(sourceCaptureDate)
 
 for (const [index, scene] of scenes.entries()) {
   const input = path.join(source, `${scene.file}.png`)
   const webp = path.join(publicDir, `${scene.file}.webp`)
-  await sharp(input).webp({ quality: 88 }).toFile(webp)
+  if (!slidesOnly) await sharp(input).webp({ quality: 88 }).toFile(webp)
   imageHashes[scene.file] = await sha(input)
 
   const screenshot = await sharp(input).resize(590, 1232, { fit: 'fill' }).png().toBuffer()
   const title = scene.heading.map((line, i) => `<text x="58" y="${340 + i * 67}" fill="#f7f5ef" font-family="Georgia" font-size="54">${xml(line)}</text>`).join('')
-  const body = scene.body.map((line, i) => `<text x="58" y="${600 + i * 39}" fill="#d7dfeb" font-family="Arial" font-size="27">${xml(line)}</text>`).join('')
+  const body = scene.body.map((line, i) => `<text x="58" y="${600 + i * 44}" fill="#d7dfeb" font-family="Arial" font-size="34">${xml(line)}</text>`).join('')
   const footer = index === scenes.length - 1
-    ? `<text x="58" y="1030" fill="#f5d060" font-family="Arial" font-size="27" font-weight="bold">Adult tester interest</text><text x="58" y="1070" fill="#f5d060" font-family="Arial" font-size="23">amadutown.com/work/</text><text x="58" y="1104" fill="#f5d060" font-family="Arial" font-size="23">trumpet-trainer</text>`
+    ? `<text x="58" y="1018" fill="#f5d060" font-family="Arial" font-size="36" font-weight="bold">Explore</text><text x="58" y="1062" fill="#f5d060" font-family="Arial" font-size="36" font-weight="bold">Trumpet Trainer</text><text x="58" y="1120" fill="#f5d060" font-family="Arial" font-size="32">https://trumpet-trainer-</text><text x="58" y="1164" fill="#f5d060" font-family="Arial" font-size="32">zeta.vercel.app/</text>`
     : `<text x="58" y="1030" fill="#f5d060" font-family="Arial" font-size="25">${String(index + 1).padStart(2, '0')} / 07</text>`
   const svg = `<svg width="1080" height="1350" xmlns="http://www.w3.org/2000/svg">
     <rect width="1080" height="1350" fill="#121e31"/>
     <rect x="440" y="32" width="630" height="1272" rx="30" fill="#d4af37"/>
     <text x="58" y="207" fill="#d4af37" font-family="Arial" font-size="22" font-weight="bold" letter-spacing="4">TRUMPET TRAINER</text>
     ${title}${body}${footer}
-    <text x="58" y="1250" fill="#b9c7d9" font-family="Arial" font-size="18">Captured from product · synthetic test input</text>
   </svg>`
   const slide = await sharp(Buffer.from(svg)).composite([
     { input: screenshot, left: 456, top: 52 },
@@ -65,6 +68,7 @@ for (const [index, scene] of scenes.entries()) {
   page.drawImage(embedded, { x: 0, y: 0, width: 1080, height: 1350 })
 }
 await writeFile(path.join(slidesDir, 'trumpet-trainer-carousel.pdf'), await pdf.save())
+if (slidesOnly) process.exit(0)
 
 const nativeWebm = path.join(source, 'native-gameplay.webm')
 const nativeMp4 = path.join(source, 'native-gameplay.mp4')
