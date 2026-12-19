@@ -1,4 +1,5 @@
 import { ATAS_DARK_BLUE, ATAS_GOLD } from '@/lib/email/branding'
+import { normalizeTrackingUrl } from '@/lib/tracking'
 
 export interface ShipmentEmailInput {
   clientName: string | null
@@ -11,14 +12,15 @@ export interface ShipmentEmailInput {
 
 export function buildShipmentEmail(input: ShipmentEmailInput): { subject: string; html: string; text: string } {
   const carrierName = input.carrier || 'our shipping partner'
-  const trackingLine = input.trackingUrl
-    ? `Track your package: ${input.trackingUrl}`
+  const safeTrackingUrl = normalizeTrackingUrl(input.trackingUrl)
+  const trackingLine = safeTrackingUrl
+    ? `Track your package: ${safeTrackingUrl}`
     : input.trackingNumber
       ? `Tracking number: ${input.trackingNumber}`
       : ''
 
-  const trackingHtml = input.trackingUrl
-    ? `<a href="${input.trackingUrl}" style="background:${ATAS_GOLD};color:${ATAS_DARK_BLUE};padding:14px 28px;text-decoration:none;border-radius:8px;font-weight:700;display:inline-block;">Track Your Package</a>`
+  const trackingHtml = safeTrackingUrl
+    ? `<a href="${safeTrackingUrl}" style="background:${ATAS_GOLD};color:${ATAS_DARK_BLUE};padding:14px 28px;text-decoration:none;border-radius:8px;font-weight:700;display:inline-block;">Track Your Package</a>`
     : input.trackingNumber
       ? `<p style="font-size:14px;">Tracking number: <strong>${input.trackingNumber}</strong></p>`
       : ''
