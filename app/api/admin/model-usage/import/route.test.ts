@@ -4,6 +4,9 @@ const mocks = vi.hoisted(() => ({
   verifyAdmin: vi.fn(),
   isAuthError: vi.fn(),
   fromMock: vi.fn(),
+  select: vi.fn(),
+  eq: vi.fn(),
+  inIds: vi.fn(),
   insertMock: vi.fn(),
 }))
 
@@ -18,6 +21,8 @@ vi.mock('@/lib/supabase', () => ({
   },
 }))
 
+import { buildModelUsageImportPlan } from '@/lib/model-usage'
+import { buildModelUsageImportPacketFromRequest } from '@/lib/model-usage-source-readers'
 import { POST } from './route'
 
 function request(body: unknown) {
@@ -47,22 +52,25 @@ const packet = {
     periodStart: '2026-06-01T00:00:00.000Z',
     periodEnd: '2026-06-30T23:59:59.999Z',
   }],
-}
+} as const
 
 describe('POST /api/admin/model-usage/import', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.verifyAdmin.mockResolvedValue({ user: { id: 'admin-user' } })
     mocks.isAuthError.mockReturnValue(false)
-    mocks.fromMock.mockReturnValue({ insert: mocks.insertMock })
+    mocks.fromMock.mockReturnValue({ insert: mocks.insertMock, select: mocks.select })
+    mocks.select.mockReturnValue({ eq: mocks.eq })
+    mocks.eq.mockReturnValue({ in: mocks.inIds })
+    mocks.inIds.mockResolvedValue({ data: [], error: null })
     mocks.insertMock.mockResolvedValue({ error: null })
   })
 
-  it('requires admin auth', async () => {
+  it.each([true, false])('requires admin auth before database access (dryRun=%s)', async dryRun => {
     mocks.verifyAdmin.mockResolvedValue({ error: 'Unauthorized', status: 401 })
     mocks.isAuthError.mockReturnValue(true)
 
-    const response = await POST(request(packet) as never)
+    const response = await POST(request({ ...packet, dryRun }) as never)
 
     expect(response.status).toBe(401)
     expect(await response.json()).toEqual({ error: 'Unauthorized' })
@@ -80,7 +88,54 @@ describe('POST /api/admin/model-usage/import', () => {
       eventCount: 1,
       subscriptionAllocationCount: 1,
     })
-    expect(mocks.fromMock).not.toHaveBeenCalled()
+    expect(body.warnings).toEqual([])
+    expect(mocks.inIds).toHaveBeenCalledWith('source_id', ['session-1'])
+    expect(mocks.insertMock).not.toHaveBeenCalled()
+  })
+
+  it('warns once per imported Codex session while preserving mixed packet counts and missing cost', async () => {
+    const sessions = [
+      { session_id: 'sol-low', model: 'gpt-6.2-sol', reasoning_effort: 'low', total_tokens: 167744 },
+      { session_id: 'astra-high', model: 'gpt-6.3-astra', reasoning_effort: 'high', total_tokens: 215829 },
+    ]
+    const input = {
+      dryRun: true,
+      events: [
+        { ...packet.events[0], sourceTrace: { type: 'codex_session_import', id: ' sol-low ' } },
+        { ...packet.events[0], sourceTrace: { type: 'manual_model_usage_import', id: 'manual' } },
+      ],
+      sourceFiles: [{ kind: 'codex_session_json' as const, text: JSON.stringify({ sessions }) }],
+    }
+    const plan = buildModelUsageImportPlan(buildModelUsageImportPacketFromRequest(input))
+    expect(plan.eventRows.slice(2)).toMatchObject(sessions.map(session => ({
+      model: session.model,
+      total_tokens: session.total_tokens,
+      raw_metadata: { reasoning_effort: session.reasoning_effort },
+      pricing_snapshot: { costMissing: true },
+    })))
+    mocks.inIds.mockResolvedValueOnce({ data: [{ source_id: 'sol-low' }], error: null })
+
+    const response = await POST(request(input) as never)
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({
+      ok: true, dryRun: true, eventCount: 4, subscriptionAllocationCount: 0,
+      warnings: ['Codex session sol-low already imported; remove before importing.'],
+    })
+    expect(mocks.fromMock).toHaveBeenCalledExactlyOnceWith('model_usage_events')
+    expect(mocks.select).toHaveBeenCalledExactlyOnceWith('source_id')
+    expect(mocks.eq).toHaveBeenCalledExactlyOnceWith('source_type', 'codex_session_import')
+    expect(mocks.inIds).toHaveBeenCalledExactlyOnceWith('source_id', ['sol-low', 'astra-high'])
+    expect(mocks.insertMock).not.toHaveBeenCalled()
+  })
+
+  it('fails the dry run without exposing lookup errors or writing rows', async () => {
+    mocks.inIds.mockResolvedValueOnce({ data: null, error: { message: 'internal database detail' } })
+    const response = await POST(request({ ...packet, dryRun: true }) as never)
+    expect(response.status).toBe(503)
+    expect(await response.json()).toEqual({
+      error: 'Could not check for previously imported Codex sessions. Retry the dry run before importing.',
+    })
+    expect(mocks.insertMock).not.toHaveBeenCalled()
   })
 
   it('inserts reviewed event and allocation rows', async () => {
@@ -94,6 +149,7 @@ describe('POST /api/admin/model-usage/import', () => {
       insertedEvents: 1,
       insertedSubscriptionAllocations: 1,
     })
+    expect(mocks.select).not.toHaveBeenCalled()
     expect(mocks.fromMock).toHaveBeenCalledWith('model_usage_events')
     expect(mocks.fromMock).toHaveBeenCalledWith('model_usage_subscription_allocations')
     expect(mocks.insertMock).toHaveBeenNthCalledWith(1, [
@@ -179,6 +235,7 @@ describe('POST /api/admin/model-usage/import', () => {
       warnings: [],
     })
     expect(mocks.fromMock).toHaveBeenCalledTimes(1)
+    expect(mocks.select).not.toHaveBeenCalled()
     expect(mocks.fromMock).toHaveBeenCalledWith('model_usage_events')
     expect(mocks.insertMock).toHaveBeenCalledTimes(1)
     expect(mocks.insertMock).toHaveBeenCalledWith([
