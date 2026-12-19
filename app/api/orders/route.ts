@@ -28,6 +28,7 @@ export async function GET(request: NextRequest) {
             type,
             file_path,
             asset_url,
+            image_url,
             instructions_file_path
           ),
           services (

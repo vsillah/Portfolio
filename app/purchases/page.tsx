@@ -14,6 +14,7 @@ import DownloadManager from '@/components/DownloadManager'
 import SocialShare from '@/components/SocialShare'
 import ReferralProgram from '@/components/ReferralProgram'
 import { AuditEmailPdfButton } from '@/components/audit/AuditEmailPdfButton'
+import { PURCHASE_SHARE_QA_FIXTURE } from '@/lib/purchase-share-qa-fixture'
 // generateInvoicePDFBlob is dynamically imported on click to avoid bundling @react-pdf/renderer (~400KB) on page load
 
 const FULFILLMENT_LABELS: Record<string, string> = {
@@ -76,6 +77,7 @@ interface Order {
       type: string
       file_path: string | null
       asset_url?: string | null
+      image_url?: string | null
       instructions_file_path?: string | null
     } | null
     services: {
@@ -99,6 +101,7 @@ function PurchasesContent() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const orderIdParam = searchParams.get('orderId')
+  const isPurchaseShareFixture = searchParams.get('qa_fixture') === PURCHASE_SHARE_QA_FIXTURE
 
   const [orders, setOrders] = useState<Order[]>([])
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null)
@@ -198,12 +201,23 @@ function PurchasesContent() {
   }, [selectedOrder])
 
   useEffect(() => {
+    if (isPurchaseShareFixture) {
+      fetch(`/api/qa/purchase-share?fixture=${encodeURIComponent(PURCHASE_SHARE_QA_FIXTURE)}`)
+        .then((response) => {
+          if (!response.ok) throw new Error('Synthetic purchase-share fixture unavailable')
+          return response.json()
+        })
+        .then((data) => setSelectedOrder(data.order as Order))
+        .catch((error) => console.error('Synthetic purchase-share fixture unavailable:', error))
+        .finally(() => setLoading(false))
+      return
+    }
     if (orderIdParam) {
       fetchOrder(parseInt(orderIdParam))
     } else {
       fetchOrders()
     }
-  }, [orderIdParam, fetchOrders, fetchOrder])
+  }, [isPurchaseShareFixture, orderIdParam, fetchOrders, fetchOrder])
 
   if (!user && !orderIdParam) {
     return (
@@ -238,6 +252,11 @@ function PurchasesContent() {
       <div className="min-h-screen bg-background text-foreground pt-24 pb-12 px-4">
         <Navigation />
         <div className="max-w-4xl mx-auto">
+          {isPurchaseShareFixture && (
+            <div role="status" className="mb-4 rounded-lg border border-amber-400/40 bg-amber-400/10 px-4 py-3 text-sm text-amber-100">
+              Synthetic development fixture · No production order, customer, payment, or provider data is used.
+            </div>
+          )}
           <Breadcrumbs items={[{ label: 'Store', href: '/store' }, { label: 'My library', href: '/purchases' }, { label: `Order #${selectedOrder.id}` }]} />
           <motion.div
             initial={{ opacity: 0, y: -20 }}
@@ -433,9 +452,15 @@ function PurchasesContent() {
 
                 <SocialShare
                   orderId={selectedOrder.id}
+                  returnPath={isPurchaseShareFixture
+                    ? `/purchases?orderId=${selectedOrder.id}&qa_fixture=${PURCHASE_SHARE_QA_FIXTURE}`
+                    : undefined}
                   productTitles={selectedOrder.order_items
                     .map((i) => i.products?.title ?? i.services?.title)
                     .filter((t): t is string => Boolean(t))}
+                  productImages={selectedOrder.order_items
+                    .map((i) => i.products?.image_url)
+                    .filter((url): url is string => Boolean(url))}
                 />
                 
                 {user && (
