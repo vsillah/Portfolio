@@ -1,3 +1,4 @@
+import { brainLike, BRAIN_REQUIRED } from './social-open-brain'
 import { collectSocialTopicSignals, type SourceSignal } from '@/lib/social-topic-backlog'
 import { supabaseAdmin } from '@/lib/supabase'
 import {
@@ -93,7 +94,7 @@ const SOURCE_LABELS: Record<CoverageSourceKey, string> = {
 
 const RECOVERY_ACTIONS: Record<CoverageSourceKey, string> = {
   public_momentum: 'Add an approved public-news or social-trend receipt with an HTTPS source, stable topic and product identities, reviewer, and timestamp. Never copy raw private conversations or feeds.',
-  codex_insights: 'Approve a privacy-safe Open Brain proposal, then project the approved summary into social_topic_source_receipts. Never copy raw Codex conversations.',
+  codex_insights: 'Approve a privacy-safe Open Brain proposal, then refresh the owner-verified social projection. Never copy raw Codex conversations.',
   repository_documents: 'Review the repository evidence manifest and its approved summaries; never project raw private files, secrets, or unapproved inference.',
   github_development: 'Add a canonical public GitHub repository URL to the app prototype record and restore read-only GitHub API access. Development activity never proves deployment or release.',
   vercel_deployments: 'Record the preview or production deployment receipt on the canonical Agent Ops work item; do not infer deployment from a merged PR.',
@@ -151,20 +152,19 @@ function freshness(lastSuccess: string | null, now: string): CoverageSourceHealt
 }
 
 export function sourceSignalProjection(signal: SourceSignal): SocialTopicSourceProjection[] {
+  if (signal.type === 'open_brain' || signal.kind.startsWith('open_brain')) return []
   const stage: SocialTopicLifecycleStage = signal.kind === 'app_prototype'
     ? signal.lifecycle_stage ?? 'preview_deployed'
     : signal.kind === 'amadutown_product' || signal.kind === 'amadutown_book' || signal.kind === 'amadutown_site_material'
       ? 'publicly_cataloged'
       : 'insight'
-  const sourceGroup: CoverageSourceKey = signal.kind === 'open_brain_conversation_proposal'
-    ? 'codex_insights'
-    : signal.kind === 'meeting_summary'
-      ? 'meeting_summaries'
-      : signal.kind === 'owned_media_summary'
-        ? 'owned_media_summaries'
-        : signal.kind === 'app_prototype'
-          ? 'app_prototypes'
-          : 'public_catalog'
+  const sourceGroup: CoverageSourceKey = signal.kind === 'meeting_summary'
+    ? 'meeting_summaries'
+    : signal.kind === 'owned_media_summary'
+      ? 'owned_media_summaries'
+      : signal.kind === 'app_prototype'
+        ? 'app_prototypes'
+        : 'public_catalog'
   const productIds = signal.product_ids.length > 0
     ? signal.product_ids
     : [stableProductIdentity(signal.label, signal.summary)]
@@ -409,15 +409,16 @@ function productCoverage(receipts: SocialTopicSourceProjection[]): ProductLifecy
 export function buildLiveCoverage(input: {
   generatedAt: string
   receipts: SocialTopicSourceProjection[]
+  brainReceipts?: SocialTopicSourceProjection[]
   collectorFailures?: Partial<Record<CoverageSourceKey, string>>
   persistedScans?: Array<Record<string, unknown>>
 }): SocialTopicLiveCoverage {
-  const receipts = dedupeReceipts(input.receipts)
+  const receipts = dedupeReceipts([...input.receipts.filter(row => !brainLike(row)), ...(input.brainReceipts ?? [])])
   const persisted = new Map((input.persistedScans ?? []).map((scan) => [asString(scan.source_group), scan]))
   const sources = (Object.keys(SOURCE_LABELS) as CoverageSourceKey[]).map((key): CoverageSourceHealth => {
     const matching = receipts.filter((receipt) => receipt.source_group === key)
     const prior = persisted.get(key)
-    const failure = input.collectorFailures?.[key] ?? null
+    const failure = input.collectorFailures?.[key] ?? (key === 'codex_insights' && !matching.length ? BRAIN_REQUIRED : null)
     const latestEvidence = matching.map((item) => item.observed_at).sort().at(-1) ?? null
     const lastSuccess = failure
       ? asString(prior?.last_successful_scan_at) || null
@@ -426,7 +427,7 @@ export function buildLiveCoverage(input: {
       key,
       label: SOURCE_LABELS[key],
       status: failure ? 'blocked' : 'ready',
-      freshness: freshness(lastSuccess || latestEvidence, input.generatedAt),
+      freshness: freshness(key === 'codex_insights' ? latestEvidence : lastSuccess || latestEvidence, input.generatedAt),
       last_successful_scan: lastSuccess || latestEvidence,
       scanned_at: input.generatedAt,
       receipt_count: matching.length,
@@ -545,6 +546,7 @@ export async function collectLiveSocialTopicCoverage(options: { persist?: boolea
   if (options.persist) await persistPendingOfficialSignalPackets(officialResult.packets)
   const measurement = options.persist ? await persistPendingPublicSignalMeasurements(generatedAt) : undefined
   const report = buildLiveCoverage({
+    brainReceipts: 'brainReceipts' in socialResult ? socialResult.brainReceipts : [],
     generatedAt,
     receipts: [...persisted.receipts, ...liveReceipts, ...workReceipts, ...collectedReceipts],
     collectorFailures,

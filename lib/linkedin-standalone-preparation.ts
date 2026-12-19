@@ -361,7 +361,7 @@ async function inspect(admin: SupabaseClient, c: Slot, now: Date) {
     || (peer && (!topic || q.rag_context?.source !== LEGACY_SOURCE))) {
     return blocked(HISTORY, missing, ANALYTICS_REQUIRED)
   }
-  const review = assessSavedCalendarReview(c, q, reviews, now)
+  const review = await assessSavedCalendarReview(admin, c, q, reviews, now)
   Object.assign(inputs, { queue: fingerprint(q), work: fingerprint({ work, topic }), review: review.version })
   const binding = reviews[0]?.binding
   const media = mediaBlocker(c, q, binding)

@@ -20,7 +20,7 @@ const inventory: CredentialInventory = {
   },
   providers: {
     infisical: {
-      projectSlug: 'portfolio',
+      projectSlug: 'portfolio-wv8u',
       projectId: 'project-id',
       secretPath: '/portfolio',
       envMap: { dev: 'dev', staging: 'staging', prod: 'prod' },
@@ -117,7 +117,7 @@ describe('credential report', () => {
       providerPending: 1,
     })
     expect(report.providerContext).toEqual({
-      infisicalProject: 'portfolio',
+      infisicalProject: 'portfolio-wv8u',
       infisicalPath: '/portfolio',
       onePasswordVault: 'Portfolio / staging',
     })

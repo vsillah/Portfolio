@@ -3069,6 +3069,26 @@ function SocialContentDetailPage() {
     .map(p => PLATFORMS.find(pl => pl.value === p)?.label || p)
     .join(', ')
   const ragContext = asRecord(item.rag_context)
+  const protectedFacebookCalendarDraft = item.platform === 'facebook' && (
+    ragContext?.source === 'social_content_calendar_authorization'
+    || Object.hasOwn(ragContext ?? {}, 'facebook_evidence_seed_version')
+    || Boolean(asString(ragContext?.calendar_item_id))
+    || Object.hasOwn(asRecord(ragContext?.calendar_metadata) ?? {}, 'facebook_evidence')
+  )
+  const facebookSourceProof = asRecord((item as unknown as Record<string, unknown>).facebook_source_proof)
+  const facebookSourceVerified = protectedFacebookCalendarDraft
+    && facebookSourceProof?.status === 'verified'
+    && asString(facebookSourceProof.saved_version) === item.updated_at
+    && !hasUnsavedCopyChanges
+    && Boolean(asString(facebookSourceProof.source_label) && asString(facebookSourceProof.source_summary))
+  const facebookSourcePending = protectedFacebookCalendarDraft
+    && facebookSourceProof?.status === 'pending'
+    && asString(facebookSourceProof.saved_version) === item.updated_at
+  const facebookSourceNextAction = hasUnsavedCopyChanges
+    ? 'Save this draft, then recheck its current source evidence.'
+    : facebookSourcePending
+      ? 'Finish the existing owner authorization and source review before using this draft.'
+      : 'Refresh the owner-approved Open Brain source and Facebook research evidence for this saved draft, then reopen its calendar review.'
   const qaFixture = asRecord(ragContext?.qa_fixture)
   const previewFixtureReadOnly = qaFixture?.read_only === true
   const previewFixtureInteractive = qaFixture?.interactive === true
@@ -3531,16 +3551,16 @@ function SocialContentDetailPage() {
         : isEditable
           ? 'in_review'
           : gateStateFromRawStatus(item.status)
-  const contextSourcePacketPath = asString(ragContext?.launch_packet_path)
+  const contextSourcePacketPath = protectedFacebookCalendarDraft ? '' : (asString(ragContext?.launch_packet_path)
     || asString(ragContext?.source_packet_path)
     || asString(ragContext?.source_packet)
-    || asString(ragContext?.approved_packet_path)
-  const contextSourceLineage = asStringArray(ragContext?.source_lineage)
+    || asString(ragContext?.approved_packet_path))
+  const contextSourceLineage = protectedFacebookCalendarDraft ? [] : asStringArray(ragContext?.source_lineage)
   const contextProvenanceEntries = Array.from(new Set([
-    ...agentPilotProvenance,
+    ...(protectedFacebookCalendarDraft ? [] : agentPilotProvenance),
     ...contextSourceLineage,
   ]))
-  const contextSourceRecorded = Boolean(
+  const contextSourceRecorded = protectedFacebookCalendarDraft ? facebookSourceVerified : Boolean(
     (readOnlySocialVisualBacklogQaFixture && previewFixtureReadOnly && qaFixture?.source_context_present === true && qaFixture?.saved_copy_approved === true && item.status === 'approved')
     || contextSourcePacketPath
     || agentPilotPacketId
@@ -3568,7 +3588,9 @@ function SocialContentDetailPage() {
   )
   const contextRecorded = contextSourceRecorded && (contextCalibrationRecorded || contextClaimsRecorded || agentPilotPassToHuman)
   const contextMissingAfterCopyApproval = copyGateRawState === 'approved' && !contextRecorded
-  const contextSourceState: GateState = contextSourceRecorded
+  const contextSourceState: GateState = protectedFacebookCalendarDraft && !facebookSourceVerified
+    ? facebookSourcePending ? 'pending' : 'blocked'
+    : contextSourceRecorded
     ? 'approved'
     : contextMissingAfterCopyApproval
       ? 'blocked'
@@ -4578,7 +4600,9 @@ function SocialContentDetailPage() {
 	                <p className="admin-console-eyebrow">Source basis</p>
 	                <h2 className="mt-2 text-lg font-semibold text-foreground">Recorded context and source basis</h2>
 	                <p className="mt-1 max-w-3xl text-sm leading-6 text-muted-foreground">
-	                  This record is bound to the approved campaign packet and attributable source receipts below.
+	                  {protectedFacebookCalendarDraft
+	                    ? 'Source proof is checked against the current calendar, research, owner, and saved draft before it appears here.'
+	                    : 'This record is bound to the approved campaign packet and attributable source receipts below.'}
 	                </p>
 	              </div>
 	              <span className={`w-fit rounded-full border px-2 py-0.5 text-[10px] font-semibold ${GATE_STATE_CONFIG[supportingContextGateState].className}`}>
@@ -4589,6 +4613,23 @@ function SocialContentDetailPage() {
 	            <div className="mt-4 grid gap-3 lg:grid-cols-[minmax(0,1.4fr)_minmax(16rem,0.6fr)]">
 	              <div className="rounded-lg border border-border bg-muted/35 p-4">
 	                <p className="text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">Provenance</p>
+	                {protectedFacebookCalendarDraft ? (
+	                  <div className="mt-3 space-y-2 text-sm leading-6 text-foreground" role="status">
+	                    {facebookSourceVerified ? (
+	                      <>
+	                        <p className="font-semibold text-emerald-700 dark:text-emerald-200">Verified Open Brain source for this saved draft</p>
+	                        <p className="font-medium">{asString(facebookSourceProof?.source_label)}</p>
+	                        <p>{asString(facebookSourceProof?.source_summary)}</p>
+	                      </>
+	                    ) : (
+	                      <>
+	                        <p className="font-semibold text-amber-700 dark:text-amber-200">Source evidence {facebookSourcePending ? 'pending' : 'blocked'}</p>
+	                        <p>{facebookSourceNextAction}</p>
+	                      </>
+	                    )}
+	                  </div>
+	                ) : (
+	                <>
 	                {contextSourcePacketPath && (
 	                  <p className="mt-2 break-all rounded-md border border-border bg-background/45 px-3 py-2 text-xs text-foreground">
 	                    Source packet: {contextSourcePacketPath}
@@ -4614,6 +4655,8 @@ function SocialContentDetailPage() {
 	                    <li className="text-muted-foreground">No attributable source receipts attached.</li>
 	                  )}
 	                </ul>
+	                </>
+	                )}
 	              </div>
 
 	              <div className="rounded-lg border border-border bg-muted/35 p-4">
@@ -4813,6 +4856,14 @@ function SocialContentDetailPage() {
               <div className="grid gap-3 border-t border-silicon-slate/70 p-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(18rem,0.8fr)]">
                 <div className="rounded-lg border border-silicon-slate/80 bg-imperial-navy/35 p-4">
                   <p className="text-xs font-semibold uppercase tracking-[0.14em] text-gray-500">Provenance</p>
+                  {protectedFacebookCalendarDraft ? (
+                    <p className={`mt-3 text-sm leading-6 ${facebookSourceVerified ? 'text-emerald-200' : 'text-amber-200'}`}>
+                      {facebookSourceVerified
+                        ? `${asString(facebookSourceProof?.source_label)}: ${asString(facebookSourceProof?.source_summary)}`
+                        : facebookSourceNextAction}
+                    </p>
+                  ) : (
+                  <>
                   {contextSourcePacketPath && (
                     <p className="mt-2 truncate rounded-md border border-silicon-slate/70 bg-background/35 px-2 py-1 text-xs text-radiant-gold" title={contextSourcePacketPath}>
                       Source packet: {contextSourcePacketPath}
@@ -4829,6 +4880,8 @@ function SocialContentDetailPage() {
                       <li className="text-gray-500">No provenance checklist attached.</li>
                     )}
                   </ul>
+                  </>
+                  )}
                 </div>
                 <div className="rounded-lg border border-silicon-slate/80 bg-imperial-navy/35 p-4">
                   <p className="text-xs font-semibold uppercase tracking-[0.14em] text-gray-500">Review Checklist</p>

@@ -35,6 +35,8 @@ function prepare(options: { partial?: boolean; change?: Record<string, unknown>;
   }
   for (let i = 0; i < 10; i++) hashes['source/build-' + i] = save('source/build-' + i, String(i))
   const manifest_sha256 = save('manifest.json', {
+    production: { receipt_id: 'coverage:' + '1'.repeat(32), seed_updated_at: queue.updated_at, seed_sha256: sha256('seed'),
+      run_ids: REVIEW_SEQUENCE.map(() => randomUUID()), chain_sha256: sha256('chain') },
     snapshot_sha256: reviewedSnapshot(calendar, queue), source_commit: 'a'.repeat(40), verified_file_hashes: hashes,
     media: [{ path: 'review/image.png', url: queue.image_url, alt_path: 'review/alt.txt' }],
   })

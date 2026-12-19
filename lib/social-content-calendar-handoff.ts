@@ -1,3 +1,8 @@
+import { z } from 'zod'
+import { assertCalendarBudget } from '../scripts/social-calendar-budget'
+import { stagingTarget } from './social-calendar-production'
+import { fingerprint, timestamp } from './social-calendar-five-reviews'
+import { brainCitation, BRAIN_REQUIRED, currentBrainReceipts } from './social-open-brain'
 import { createAgentWorkItem } from '@/lib/agent-work-items'
 import { supabaseAdmin } from '@/lib/supabase'
 import {
@@ -13,6 +18,7 @@ import {
 import type { ContentFormat, SocialPlatform } from '@/lib/social-content'
 import { buildPractitionerContentQualityScaffold } from '@/lib/social-practitioner-content'
 import { carouselFields, reviewedCalendarFields, verifiedCarouselPackage } from '@/lib/agentified-instagram-carousel'
+import { loadFacebookResearchEvidence, verifyFacebookEvidence } from '@/lib/social-facebook-evidence'
 
 type CalendarActionAuth = {
   user: {
@@ -32,6 +38,7 @@ type HandoffResult = {
     | 'x_social_content_draft'
     | 'channel_planning_handoff'
   alreadyAuthorized?: boolean
+  production?: { status: string; blocker?: string; run_id?: string; content_updated_at?: unknown }
 }
 
 function calendarSelect() {
@@ -219,7 +226,11 @@ function buildDraftRagContext(item: SocialContentCalendarItem, auth: CalendarAct
     platform_submission_orchestration: platformOrchestrationForCalendarItem(item),
     ...(youtubeRelease ? { youtube_release: youtubeRelease } : {}),
     linked_agent_work_item_id: item.agent_work_item_id,
-    calendar_metadata: metadata,
+    calendar_metadata: item.channel === 'facebook'
+      ? { open_brain_receipt_id: metadata.open_brain_receipt_id,
+          facebook_evidence: metadata.facebook_evidence }
+      : metadata,
+    ...(item.channel === 'facebook' && { facebook_evidence_seed_version: parseMetadata(metadata.facebook_evidence).queue_seed_version }),
     practitioner_content_quality: practitionerQuality.practitioner_content_quality,
     content_calibration: {
       ...parseMetadata(metadata.content_calibration),
@@ -267,6 +278,9 @@ async function createSocialContentDraftForCalendarItem(item: SocialContentCalend
       || item.authorization_status !== 'pending' || item.due_status !== 'planned'
       || item.campaign_id !== pack.binding.campaign_id || Date.parse(item.scheduled_for) <= Date.now())) {
     throw new Error('Recheck the current approved carousel, calendar and duplicate history before authorizing.')
+  }
+  if (item.channel === 'facebook' && existingId) {
+    throw Error('Reconcile the existing Facebook draft before a new authorization.')
   }
   if (existingId) return existingId
 
@@ -350,6 +364,7 @@ async function createDraftHandoffWorkItem(input: {
   socialContentId: string | null
   auth: CalendarActionAuth
   research?: Record<string, any>
+  citation?: ReturnType<typeof brainCitation>
 }) {
   const { item, socialContentId, auth, research } = input
   const channelLabel = CALENDAR_CHANNEL_LABELS[item.channel]
@@ -386,11 +401,14 @@ async function createDraftHandoffWorkItem(input: {
           suggested_hook: item.title, source_type: 'social_content_calendar_authorization',
           source_ids: [item.id, item.campaign_id], approved_research_patterns: [{
             packet_id: research.id, platform: research.platform, source_url: research.source_url, pattern_status: research.pattern_status,
-            privacy_notes: research.privacy_notes, pattern_packet: research.pattern_packet, outlier_score: research.outlier_score,
+            privacy_notes: research.privacy_notes,
+            ...(item.channel !== 'facebook' && { pattern_packet: research.pattern_packet }),
+            outlier_score: research.outlier_score,
             title: research.title, creator_name: research.creator_name, creator_handle: research.creator_handle, retrieved_at: research.retrieved_at,
           }],
         },
       }),
+      ...(input.citation && { source_receipts: [input.citation] }),
       calendar_item_id: item.id,
       campaign_id: item.campaign_id,
       campaign_name: campaignName(item),
@@ -418,6 +436,11 @@ export async function authorizeCalendarDraftHandoff(
   id: string,
   auth: CalendarActionAuth,
 ): Promise<HandoffResult> {
+  const coordinated = process.env.SOCIAL_CALENDAR_COORDINATION === 'staging'
+    && process.env.SOCIAL_CALENDAR_TARGET_ID === id
+  const receiptId = process.env.SOCIAL_CALENDAR_RECEIPT_ID || ''
+  if (coordinated && (!stagingTarget(id, receiptId) || process.env.SOCIAL_AGENT_SIGNING_KEY_FILE
+    || !z.uuid().safeParse(auth.user.id).success)) throw Error('Check the isolated staging host, operator, project and receipt before authorization.')
   const item = await readCalendarItem(id)
   const metadata = parseMetadata(item.metadata)
   const existingPlatformDraftHandoff = parseMetadata(metadata.platform_draft_handoff)
@@ -438,8 +461,49 @@ export async function authorizeCalendarDraftHandoff(
     }
   }
 
+  // Preserve the one-shot authorization when automatic production cannot run.
+  if (coordinated) assertCalendarBudget()
+
+  // A planning record can select a receipt id. Only a fresh protected
+  // lookup may supply evidence to the actual authorization work item.
+  if (coordinated && (item.id !== id || item.authorization_status !== 'pending'
+    || !['planned','due_soon','due_now','past_due'].includes(item.due_status)
+    || !timestamp.safeParse(item.updated_at).success || !supportsSocialContentDraft(item)
+    || metadata.authorized_at || metadata.authorized_by || metadata.cancelled_at || metadata.superseded_at
+    || metadata.superseded_by || metadata.superseded_by_agentified_packet || metadata.platform_draft_handoff
+    || (metadata.open_brain_receipt_id != null && metadata.open_brain_receipt_id !== receiptId))) {
+    throw Error('Reconcile the pending staging calendar and its selected receipt before authorization.')
+  }
+  let citation: ReturnType<typeof brainCitation> | undefined
+  if (metadata.open_brain_receipt_id != null || coordinated) {
+    const current = await currentBrainReceipts(supabaseAdmin, new Date()).catch(() => [])
+    const receipt = current.find(row => row.receipt_id === (metadata.open_brain_receipt_id ?? receiptId))
+    if (!receipt) throw Error(BRAIN_REQUIRED)
+    citation = brainCitation(receipt)
+    if (coordinated && metadata.open_brain_receipt_id == null) {
+      const origin = item.agent_work_item_id ?? metadata.source_work_item_id
+      if (!z.uuid().safeParse(origin).success) throw Error(BRAIN_REQUIRED)
+      const { data, error } = await supabaseAdmin.from('agent_work_items').select('*').eq('id', origin).single()
+      const refs = data?.metadata?.source_receipts
+      if (error || data?.id !== origin || data.source_type !== 'social_topic_trigger' || data.metadata?.coverage_report?.status !== 'ready'
+        || !Array.isArray(refs) || !refs.some(row => fingerprint(row) === fingerprint(citation))) throw Error(BRAIN_REQUIRED)
+    }
+  }
   let research: Record<string, any> | undefined
   let review = {}
+  let facebookBinding: Record<string, any> | undefined
+  if (item.channel === 'facebook') {
+    if (!citation || auth.user.id !== parseMetadata(metadata.facebook_evidence).owner_id
+      || existingSocialContentId || item.authorization_status !== 'pending') {
+      throw Error('Recheck the Facebook owner, approved source and duplicate draft history before authorizing.')
+    }
+    const source = await loadFacebookResearchEvidence(supabaseAdmin, item, citation.receipt_id, new Date())
+    research = source.packet
+    facebookBinding = source.binding
+    const { data: orphan, error: orphanError } = await supabaseAdmin.from('agent_work_items')
+      .select('id').eq('idempotency_key', `social-content-calendar-draft-handoff:${item.id}`).maybeSingle()
+    if (orphanError || orphan) throw Error('Reconcile the existing Facebook work handoff before creating another draft.')
+  }
   if (metadata.instagram_carousel != null) {
     const pack = verifiedCarouselPackage(metadata.instagram_carousel)
     if (!pack || item.channel !== 'instagram' || item.due_status !== 'planned' || existingSocialContentId) throw new Error('Verify the pending Instagram intake before handoff.')
@@ -454,19 +518,23 @@ export async function authorizeCalendarDraftHandoff(
     research = data
     review = checked
   }
+  const handoffItem = facebookBinding
+    ? { ...item, metadata: { ...metadata, facebook_evidence: facebookBinding } }
+    : item
   const socialContentId = supportsSocialContentDraft(item)
-    ? await createSocialContentDraftForCalendarItem(item, auth, research)
+    ? await createSocialContentDraftForCalendarItem(handoffItem, auth, research)
     : item.social_content_id
 
   const handoffWorkItem = await createDraftHandoffWorkItem({
-    item,
+    item: handoffItem,
     socialContentId,
     auth,
     research,
+    citation,
   })
 
   const nextMetadata = {
-    ...metadata,
+    ...parseMetadata(handoffItem.metadata),
     ...review,
     authorized_at: new Date().toISOString(),
     authorized_by: auth.user.id,
@@ -478,11 +546,23 @@ export async function authorizeCalendarDraftHandoff(
       work_item_id: handoffWorkItem.id,
       social_content_id: socialContentId,
       created_at: new Date().toISOString(),
+      ...(item.channel === 'facebook' && { seed_version: item.updated_at }),
     },
     platform_submission_orchestration: platformOrchestrationForCalendarItem({
       ...item,
       social_content_id: socialContentId,
     }),
+  }
+
+  if (item.channel === 'facebook') {
+    const { data: queue, error: queueError } = await supabaseAdmin.from('social_content_queue')
+      .select('*').eq('id', socialContentId).single()
+    if (queueError || !queue) throw Error('Recheck the saved Facebook draft before authorization.')
+    const evidenceDigest = await verifyFacebookEvidence(supabaseAdmin, {
+      calendar: { ...item, social_content_id: socialContentId, metadata: nextMetadata },
+      queue, work: handoffWorkItem, receiptId: citation!.receipt_id, now: new Date(),
+    })
+    Object.assign(nextMetadata, { facebook_evidence_digest: evidenceDigest })
   }
 
   let authorization = supabaseAdmin
@@ -493,15 +573,24 @@ export async function authorizeCalendarDraftHandoff(
       metadata: nextMetadata,
     })
     .eq('id', id)
+  if (coordinated) authorization = authorization.eq('authorization_status', 'pending')
+    .eq('updated_at', item.updated_at).eq('due_status', item.due_status)
   if (metadata.instagram_carousel != null) authorization = authorization.eq('authorization_status', 'pending')
     .eq('due_status', 'planned').eq('updated_at', item.updated_at).is('social_content_id', null)
+  if (item.channel === 'facebook') authorization = authorization.eq('authorization_status', 'pending')
+    .eq('updated_at', item.updated_at).is('social_content_id', null)
   const { data, error } = await authorization.select(calendarSelect()).single()
 
   if (error || !data) {
     throw new Error(error?.message ?? 'Failed to authorize calendar draft handoff')
   }
 
+  const production = coordinated
+    ? await (await import('./social-calendar-coordination')).coordinateAuthorizedDraft({
+      calendarId: id, actor: auth.user.id, workId: handoffWorkItem.id, draftId: socialContentId, seed: buildDraftSeed(item),
+    }) : null
   return {
+    ...(production && { production }),
     calendarItem: data as SocialContentCalendarItem,
     socialContentId,
     handoffWorkItemId: handoffWorkItem.id,

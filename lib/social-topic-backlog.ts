@@ -1,3 +1,5 @@
+import { BRAIN_KIND, BRAIN_REQUIRED, brainLike, currentBrainReceipts } from './social-open-brain'
+import { fingerprint } from './social-calendar-five-reviews'
 import { createHash } from 'crypto'
 import { generateJsonCompletion } from '@/lib/llm-dispatch'
 import { createAgentWorkItem } from '@/lib/agent-work-items'
@@ -56,6 +58,7 @@ export type SocialTopicSourceKind =
   | 'convex_approved_product_record'
   | 'supabase_approved_product_record'
   | 'open_brain_conversation_proposal'
+  | 'open_brain_approved_projection'
   | 'meeting_summary'
   | 'owned_media_summary'
   | 'app_prototype'
@@ -362,6 +365,9 @@ export function buildSocialTopicCoverageReport(
   for (const signal of signals) {
     sourceKindCounts[signal.kind] = (sourceKindCounts[signal.kind] ?? 0) + 1
   }
+  if (!signals.some(s => s.kind === BRAIN_KIND && s.type === 'open_brain') && !blockers.includes(BRAIN_REQUIRED)) {
+    blockers.push(BRAIN_REQUIRED)
+  }
   const products = REQUIRED_SOCIAL_TOPIC_PRODUCTS.map((productId): ProductCoverageReceipt => {
     const matching = signals.filter((signal) => signal.product_ids.includes(productId))
     const blocker = matching.length > 0
@@ -576,13 +582,14 @@ function normalizeCandidates(parsed: DiscoveryResponse, signals: SourceSignal[])
       const record = asRecord(item)
       if (!record) return null
       const sourceType = normalizeSourceType(record.source_type)
-      const sourceIds = asStringArray(record.source_ids).filter((id) => sourceIdSet.has(id)).slice(0, 6)
-      if (sourceIds.length === 0) return null
+      const sourceIds = asStringArray(record.source_ids)
+      if (!sourceIds.length || sourceIds.length > 6 || new Set(sourceIds).size !== sourceIds.length
+        || sourceIds.some(id => !sourceIdSet.has(id))) return null
       const sourceReceipts = sourceIds
         .map((id) => signalsById.get(id)?.receipt)
         .filter((receipt): receipt is SocialTopicSourceReceipt => Boolean(receipt))
       if (sourceReceipts.length !== sourceIds.length) return null
-      const productIds = Array.from(new Set(sourceIds.flatMap((id) => signalsById.get(id)?.product_ids ?? []))) as RequiredSocialTopicProduct[]
+      const productIds = Array.from(new Set(sourceIds.flatMap((id) => signalsById.get(id)?.product_ids ?? [])))
       const sensitivity = sourceReceipts.some((receipt) => receipt.privacy_classification === 'client_safe_summary')
         ? 'client_safe_summary'
         : normalizeTopicSensitivity(record.sensitivity, 'public_safe')
@@ -620,53 +627,6 @@ function normalizeCandidates(parsed: DiscoveryResponse, signals: SourceSignal[])
     .slice(0, 8)
 }
 
-function ensureRequiredProductCandidates(
-  candidates: TopicTriggerCandidate[],
-  signals: SourceSignal[],
-): TopicTriggerCandidate[] {
-  const next = [...candidates]
-  for (const productId of REQUIRED_SOCIAL_TOPIC_PRODUCTS) {
-    if (next.some((candidate) => candidate.product_ids.includes(productId))) continue
-    const signal = signals.find((item) => item.product_ids.includes(productId))
-    if (!signal) continue
-    const title = `${PRODUCT_LABELS[productId]}: the operating lesson behind the product`
-    const fingerprint = candidateFingerprint({ title, sourceIds: [signal.id], productIds: [productId] })
-    const priority = candidatePriority({
-      receipts: [signal.receipt],
-      productIds: [productId],
-      sensitivity: signal.sensitivity,
-    })
-    next.push({
-      id: `required-coverage-${productId}`,
-      title,
-      triggering_event: signal.summary,
-      source_type: signal.type,
-      source_label: signal.label,
-      source_ids: [signal.id],
-      why_vambah_can_speak: `This review-only angle is grounded in the approved ${signal.label} source receipt rather than inferred from private material.`,
-      brand_goal: `Maintain recurring, evidence-backed coverage for ${PRODUCT_LABELS[productId]}.`,
-      content_angle: `Explain the practical system, constraint, or operating choice behind ${PRODUCT_LABELS[productId]}.`,
-      suggested_hook: `${PRODUCT_LABELS[productId]} started with a practical constraint, not a feature list.`,
-      audience: 'Operators, builders, and leaders evaluating practical AI and product systems',
-      sensitivity: signal.sensitivity,
-      evidence_summary: signal.summary,
-      claim_boundaries: [
-        'Use only the approved summary and source receipt.',
-        'Verify any performance or customer claim before drafting.',
-      ],
-      source_receipts: [signal.receipt],
-      product_ids: [productId],
-      priority_score: priority.priorityScore,
-      priority_tier: priority.priorityTier,
-      priority_reasons: [...priority.priorityReasons, 'Required recurring product coverage'],
-      dedupe_fingerprint: fingerprint,
-    })
-  }
-  return next
-    .sort((a, b) => b.priority_score - a.priority_score || a.dedupe_fingerprint.localeCompare(b.dedupe_fingerprint))
-    .slice(0, 12)
-}
-
 function buildDiscoveryPrompt(row: SocialContentTopicContext | null, signals: SourceSignal[]) {
   const ragContext = asRecord(row?.rag_context) ?? {}
   const currentDraft = row ? {
@@ -681,10 +641,7 @@ function buildDiscoveryPrompt(row: SocialContentTopicContext | null, signals: So
       source: ragContext.source,
       goal_id: ragContext.goal_id,
       content_packet_id: ragContext.content_packet_id,
-      open_brain_references: ragContext.open_brain_references,
       chronicle_packet_status: ragContext.chronicle_packet_status,
-      chronicle_evidence_notes: ragContext.chronicle_evidence_notes,
-      source_provenance_checklist: ragContext.source_provenance_checklist,
     },
   } : {
     mode: 'standing_social_topic_backlog',
@@ -721,9 +678,9 @@ Return JSON only:
 
 Rules:
 - Do not quote raw private chats, raw Chronicle notes, raw meeting transcripts, emails, phone numbers, account IDs, or private URLs.
-- Use only the sanitized summaries and approved receipt fields below. Every candidate must cite at least one provided source id.
+- Use only the sanitized summaries and approved receipt fields below. Every candidate must cite an applicable open-brain: source id. Omit unsupported topics.
 - Prefer concrete triggers: a meeting theme, shipped feature, client-safe project pattern, approved Open Brain reference, or recent Portfolio work.
-- Include at least one candidate for each required product with an approved receipt: Dark Castle Chess, Accelerated, and Agentified.
+- Cover Dark Castle Chess, Accelerated and Agentified where approved Open Brain evidence supports the topic.
 - Never infer from a raw conversation, raw transcript, private URL, contact detail, or unapproved source. Those inputs are absent by design.
 - Mark client-safe summaries as client_safe_summary. Final privacy review remains required.
 - These candidates are review-only. Do not publish, schedule, send, call providers, or create drafts outside this packet.
@@ -786,34 +743,29 @@ async function fetchRecentMeetingSignals(): Promise<SourceSignal[]> {
   }).filter((signal: SourceSignal | null): signal is SourceSignal => Boolean(signal))
 }
 
-async function fetchApprovedOpenBrainSignals(): Promise<SourceSignal[]> {
-  const { data, error } = await supabaseAdmin
-    .from('social_topic_source_receipts')
-    .select('receipt_id, source_id, source_kind, product_identity, label, approved_summary, privacy_classification, provenance, approved_at, approved_by, observed_at')
-    .eq('source_group', 'codex_insights')
-    .eq('approval_status', 'approved')
-    .eq('raw_content_included', false)
-    .order('observed_at', { ascending: false })
-    .limit(24)
+function brainSignals(receipts: SocialTopicSourceProjection[]): SourceSignal[] {
+  return receipts.map(row => ({
+    id: row.source_id, type: 'open_brain', kind: BRAIN_KIND, label: row.label, summary: row.approved_summary,
+    date: row.observed_at, sensitivity: 'public_safe', receipt: projectionReceipt(row),
+    product_ids: [row.product_identity],
+  }))
+}
 
-  if (error) throw new Error('open_brain_approved_projection_read_failed')
+// Re-read the protected pins at every write and selection boundary. A prior
+// coverage report, model label or client-provided receipt is never authority.
+export function hasCurrentBrainSource(receipts: SocialTopicSourceReceipt[], current: SocialTopicSourceProjection[]) {
+  if (receipts.some(row => !row || typeof row.source_kind !== 'string' || typeof row.source_id !== 'string')) return false
+  const cited = receipts.filter(row => /^open[_-]brain/i.test(row.source_kind) || /^open[_-]brain/i.test(row.source_id))
+  return cited.length > 0 && new Set(cited.map(row => row.receipt_id)).size === cited.length
+    && cited.every(row => current.some(proof => fingerprint(projectionReceipt(proof)) === fingerprint(row)))
+}
 
-  return (data ?? [])
-    .map((projection: Record<string, unknown>) => signalFromApprovedSummary({
-      id: `open_brain_projection:${asString(projection.receipt_id)}`,
-      type: 'open_brain',
-      kind: 'open_brain_conversation_proposal',
-      label: asString(projection.label),
-      summary: asString(projection.approved_summary),
-      date: asString(projection.observed_at) || asString(projection.approved_at),
-      privacyClassification: projection.privacy_classification,
-      provenance: asString(projection.provenance),
-      approvedAt: projection.approved_at,
-      approvedBy: projection.approved_by,
-      productIds: [asString(projection.product_identity)],
-    }))
-    .filter((signal: SourceSignal | null): signal is SourceSignal => Boolean(signal))
-    .slice(0, 12)
+async function assertCurrentPacket(packet: TopicTriggerPacket) {
+  const current = await currentBrainReceipts(supabaseAdmin, new Date()).catch(() => [])
+  if (packet.coverage_report.status !== 'ready' || !packet.candidates.length
+    || !packet.candidates.every(c => hasCurrentBrainSource(c.source_receipts, current))) {
+    throw new SocialTopicCoverageError({ ...packet.coverage_report, status: 'blocked', blockers: [BRAIN_REQUIRED] })
+  }
 }
 
 async function fetchOwnedMediaSummarySignals(): Promise<SourceSignal[]> {
@@ -929,13 +881,18 @@ async function fetchAmaduTownCatalogSignals(): Promise<SourceSignal[]> {
 export async function collectSocialTopicSignals(currentId?: string): Promise<{
   signals: SourceSignal[]
   sourceCollections: SourceCollectionReceipt[]
+  brainReceipts: SocialTopicSourceProjection[]
 }> {
   void currentId
+  let brainReceipts: SocialTopicSourceProjection[] = []
   const collectors: Array<{
     sourceGroup: SocialTopicSourceGroup
     run: () => Promise<SourceSignal[]>
   }> = [
-    { sourceGroup: 'open_brain', run: fetchApprovedOpenBrainSignals },
+    { sourceGroup: 'open_brain', run: async () => {
+      brainReceipts = await currentBrainReceipts(supabaseAdmin, new Date())
+      return brainSignals(brainReceipts).slice(0, 12)
+    } },
     { sourceGroup: 'meeting_summaries', run: fetchRecentMeetingSignals },
     { sourceGroup: 'owned_media_summaries', run: fetchOwnedMediaSummarySignals },
     { sourceGroup: 'app_prototypes', run: fetchAppPrototypeSignals },
@@ -945,6 +902,9 @@ export async function collectSocialTopicSignals(currentId?: string): Promise<{
   const signals: SourceSignal[] = []
   const sourceCollections = results.map((result, index): SourceCollectionReceipt => {
     const sourceGroup = collectors[index].sourceGroup
+    if (sourceGroup === 'open_brain' && (result.status === 'rejected' || !result.value.length)) {
+      return { source_group: sourceGroup, status: 'blocked', receipt_count: 0, blocker: BRAIN_REQUIRED }
+    }
     if (result.status === 'rejected') {
       return {
         source_group: sourceGroup,
@@ -963,7 +923,7 @@ export async function collectSocialTopicSignals(currentId?: string): Promise<{
   })
 
   return {
-    signals: signals.slice(0, 60),
+    signals: signals.slice(0, 60), brainReceipts,
     sourceCollections,
   }
 }
@@ -973,7 +933,7 @@ export async function discoverSocialTopicCandidates(options: {
   actorId?: string | null
   operation?: string
 }) {
-  const { signals, sourceCollections } = await collectSocialTopicSignals(options.row?.id)
+  const { signals, sourceCollections, brainReceipts } = await collectSocialTopicSignals(options.row?.id)
   const coverageReport = buildSocialTopicCoverageReport(signals, new Date().toISOString(), sourceCollections)
   if (coverageReport.status !== 'ready') {
     throw new SocialTopicCoverageError(coverageReport)
@@ -1005,7 +965,7 @@ export async function discoverSocialTopicCandidates(options: {
   if (trendReceipts.length !== trendReceiptIds.length) {
     throw new Error('Trend/work candidate receipts were incomplete; backlog reconciliation stopped before candidate creation')
   }
-  await persistApprovedSourceProjections(trendReceipts)
+  await persistApprovedSourceProjections(trendReceipts.filter(row => !brainLike(row)))
 
   const model = process.env.SOCIAL_TOPIC_DISCOVERY_MODEL || 'gpt-4o-mini'
   const aiResponse = await generateJsonCompletion({
@@ -1036,12 +996,14 @@ export async function discoverSocialTopicCandidates(options: {
   const joinedCandidates = trendWorkResult.candidates
     .map((candidate) => topicCandidateFromTrendWorkJoin(candidate, trendReceipts))
     .filter((candidate): candidate is TopicTriggerCandidate => Boolean(candidate))
-  const candidates = ensureRequiredProductCandidates([
+  const candidates = [
     ...normalizeCandidates(parsed, signals),
     ...joinedCandidates,
-  ], signals)
+  ].filter(candidate => hasCurrentBrainSource(candidate.source_receipts, brainReceipts))
+    .sort((a, b) => b.priority_score - a.priority_score || a.dedupe_fingerprint.localeCompare(b.dedupe_fingerprint))
+    .slice(0, 12)
   if (candidates.length === 0) {
-    throw new Error('Topic discovery did not return usable candidates')
+    throw new SocialTopicCoverageError({ ...coverageReport, status: 'blocked', blockers: ['Ask Shaka to cite an applicable current Open Brain source for each candidate.'] })
   }
 
   const packet: TopicTriggerPacket = {
@@ -1068,6 +1030,7 @@ export async function saveTopicTriggerPacketToSocialContent(
   row: SocialContentTopicContext,
   packet: TopicTriggerPacket,
 ) {
+  await assertCurrentPacket(packet)
   const ragContext = asRecord(row.rag_context) ?? {}
   const existingCalibration = asRecord(ragContext.content_calibration) ?? {}
   const nextRagContext = {
@@ -1099,6 +1062,7 @@ export function candidateKey(candidate: TopicTriggerCandidate) {
 
 export async function upsertSocialTopicBacklog(packet: TopicTriggerPacket, triggerSource: string) {
   const now = new Date().toISOString()
+  await assertCurrentPacket(packet)
   const workItems = []
   const projectionRows = []
 

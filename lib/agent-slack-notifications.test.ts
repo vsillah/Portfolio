@@ -407,6 +407,31 @@ describe('Agent Ops Slack notifications', () => {
     expect(await buildAgentSlackNotificationPayload({ kind: 'social_calendar_approval_due' })).toMatchObject({ itemCount: 0 })
   })
 
+  it('omits scoped Facebook approval rows even with stale or malformed evidence and keeps ordinary reminders', async () => {
+    const scheduled_for = new Date(Date.now() + 3600000).toISOString()
+    mocks.from.mockReturnValueOnce(queryResult({ data: [
+      { id: 'facebook-pending', channel: 'facebook', title: 'Scoped pending',
+        scheduled_for, authorization_status: 'pending', due_status: 'planned',
+        metadata: { facebook_evidence: { packet_id: 'stale' } } },
+      { id: 'facebook-blocked', channel: 'facebook', title: 'Scoped blocked',
+        scheduled_for, authorization_status: 'authorized', due_status: 'planned',
+        metadata: { facebook_evidence_digest: 'retained' } },
+      { id: 'facebook-ordinary', channel: 'facebook', title: 'Ordinary reminder',
+        scheduled_for, authorization_status: 'pending', due_status: 'planned', metadata: {} },
+    ], error: null }))
+    const payload = await buildAgentSlackNotificationPayload({ kind: 'social_calendar_approval_due' })
+    expect(payload.itemCount).toBe(1)
+    expect(payload.renderedCalendarItemIds).toEqual(['facebook-ordinary'])
+    expect(JSON.stringify(payload.blocks)).not.toContain('Scoped')
+    mocks.from.mockReturnValueOnce(queryResult({ data: [
+      { id: 'facebook-only', channel: 'facebook', title: 'Scoped only',
+        scheduled_for, authorization_status: 'pending', due_status: 'planned',
+        metadata: { facebook_evidence_digest: null } },
+    ], error: null }))
+    expect(await buildAgentSlackNotificationPayload({ kind: 'social_calendar_approval_due' }))
+      .toMatchObject({ itemCount: 0 })
+  })
+
   it('keeps governed calendar media gates link-only with exact gate links', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-08-15T12:00:00.000Z'))
@@ -1177,6 +1202,34 @@ describe('Agent Ops Slack notifications', () => {
         calendarBlockerReceipt: { blockedAt, evidenceVersion: 'evidence-v1' } })
       expect(payload.itemCount).toBe(0)
     }
+  })
+
+  it('omits scoped Facebook preparation payloads before ready or blocked receipt handling', async () => {
+    vi.useFakeTimers(); vi.setSystemTime(new Date('2026-11-25T12:00:00.000Z'))
+    const row: Record<string, any> = { ...preparationRow(), channel: 'facebook' }
+    mocks.from.mockReturnValue({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: row, error: null }) }) }) })
+    for (const marker of [{ facebook_evidence: null }, { facebook_evidence_digest: 'stale' }]) {
+      for (const status of ['ready', 'blocked']) {
+        row.metadata = { ...preparationRow().metadata, ...marker,
+          publish_preparation: { ...preparationRow().metadata.publish_preparation, status,
+            blocked_at: '2026-11-25T11:59:00.000Z', blocker: 'Stale proof' } }
+        const payload = await buildAgentSlackNotificationPayload({ kind: 'social_calendar_preparation',
+          calendarItemIds: [row.id], calendarBlockerReceipt: {
+            blockedAt: '2026-11-25T11:59:00.000Z', evidenceVersion: 'evidence-v1',
+          } })
+        expect(payload.itemCount).toBe(0)
+        expect(payload.renderedCalendarItemIds).toEqual([])
+      }
+    }
+    expect(mocks.getCampaignReviewBacklog).not.toHaveBeenCalled()
+    row.metadata = { ...preparationRow().metadata,
+      publish_preparation: { ...preparationRow().metadata.publish_preparation,
+        status: 'blocked', blocked_at: '2026-11-25T11:59:00.000Z', blocker: 'Ordinary recovery' } }
+    const ordinary = await buildAgentSlackNotificationPayload({ kind: 'social_calendar_preparation',
+      calendarItemIds: [row.id], calendarBlockerReceipt: {
+        blockedAt: '2026-11-25T11:59:00.000Z', evidenceVersion: 'evidence-v1',
+      } })
+    expect(ordinary).toMatchObject({ itemCount: 1, renderedCalendarItemIds: [row.id] })
   })
 
   it('builds exact ready and blocker links from persisted preparation receipts only', async () => {

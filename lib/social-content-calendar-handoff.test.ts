@@ -3,6 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   from: vi.fn(),
   createAgentWorkItem: vi.fn(),
+  currentBrainReceipts: vi.fn(),
+  loadFacebookResearchEvidence: vi.fn(),
+  verifyFacebookEvidence: vi.fn(),
 }))
 
 vi.mock('@/lib/supabase', () => ({
@@ -11,6 +14,16 @@ vi.mock('@/lib/supabase', () => ({
 
 vi.mock('@/lib/agent-work-items', () => ({
   createAgentWorkItem: mocks.createAgentWorkItem,
+}))
+vi.mock('./social-open-brain', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./social-open-brain')>(),
+  currentBrainReceipts: mocks.currentBrainReceipts,
+  brainCitation: (row: { receipt_id: string }) => ({ receipt_id: row.receipt_id }),
+  BRAIN_REQUIRED: 'Approved Open Brain evidence required',
+}))
+vi.mock('./social-facebook-evidence', () => ({
+  loadFacebookResearchEvidence: mocks.loadFacebookResearchEvidence,
+  verifyFacebookEvidence: mocks.verifyFacebookEvidence,
 }))
 
 import {
@@ -81,7 +94,8 @@ function mockDraftInsert(id = 'social-draft-1') {
 function mockCalendarUpdate(data: Record<string, unknown>) {
   const single = vi.fn(async () => ({ data, error: null }))
   const select = vi.fn(() => ({ single }))
-  const eq = vi.fn(() => ({ select, eq }))
+  const is = vi.fn(() => ({ select, eq }))
+  const eq = vi.fn(() => ({ select, eq, is }))
   const update = vi.fn(() => ({ eq }))
   mocks.from.mockReturnValueOnce({ update })
   return { update, eq, select, single }
@@ -468,15 +482,26 @@ describe('social-content-calendar-handoff', () => {
     })
   })
 
-  it('authorizes Facebook calendar items by creating a gated Facebook Social Content draft', async () => {
+  it('authorizes only a source-bound Facebook handoff and checks its saved queue before calendar CAS', async () => {
+    const receiptId = 'coverage:' + '7'.repeat(32)
     const item = baseCalendarItem({
       channel: 'facebook',
       social_content_id: null,
+      metadata: { open_brain_receipt_id: receiptId, facebook_evidence: { owner_id: auth.user.id } },
     })
+    mocks.currentBrainReceipts.mockResolvedValue([{ receipt_id: receiptId }])
+    mocks.loadFacebookResearchEvidence.mockResolvedValue({ packet: { id: 'research-1', platform: 'facebook' },
+      binding: { owner_id: auth.user.id, queue_seed_version: item.updated_at } })
+    mocks.verifyFacebookEvidence.mockResolvedValue('a'.repeat(64))
     mockReadCalendarItem(item)
+    mocks.from.mockReturnValueOnce({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }) })
     mockExistingDraftLookup(null)
     const draftInsert = mockDraftInsert('facebook-draft-1')
-    mockCalendarUpdate({
+    mocks.createAgentWorkItem.mockResolvedValue({ id: 'work-handoff-1', metadata: {} })
+    mocks.from.mockReturnValueOnce({ select: () => ({ eq: () => ({ single: async () => ({
+      data: { id: 'facebook-draft-1', platform: 'facebook' }, error: null,
+    }) }) }) })
+    const calendarUpdate = mockCalendarUpdate({
       ...item,
       authorization_status: 'authorized',
       social_content_id: 'facebook-draft-1',
@@ -490,6 +515,7 @@ describe('social-content-calendar-handoff', () => {
       target_platforms: ['facebook'],
       scheduled_for: null,
       rag_context: expect.objectContaining({
+        facebook_evidence_seed_version: item.updated_at,
         publish_gate: 'platform_review_gated',
         external_execution_enabled: false,
         platform_submission_orchestration: expect.objectContaining({
@@ -506,6 +532,28 @@ describe('social-content-calendar-handoff', () => {
       socialContentId: 'facebook-draft-1',
       handoffKind: 'facebook_social_content_draft',
     })
+    expect(mocks.verifyFacebookEvidence).toHaveBeenCalledOnce()
+    expect(calendarUpdate.update).toHaveBeenCalledWith(expect.objectContaining({
+      metadata: expect.objectContaining({ facebook_evidence_digest: 'a'.repeat(64) }),
+    }))
+  })
+
+  it('blocks Facebook without a selected protected source before creating a draft', async () => {
+    mockReadCalendarItem(baseCalendarItem({ channel: 'facebook' }))
+    await expect(authorizeCalendarDraftHandoff('calendar-1', auth)).rejects.toThrow()
+    expect(mocks.createAgentWorkItem).not.toHaveBeenCalled()
+  })
+
+  it('does not adopt an orphan Facebook work item', async () => {
+    const receiptId = 'coverage:' + '7'.repeat(32)
+    mockReadCalendarItem(baseCalendarItem({ channel: 'facebook', metadata: {
+      open_brain_receipt_id: receiptId, facebook_evidence: { owner_id: auth.user.id },
+    } }))
+    mocks.currentBrainReceipts.mockResolvedValue([{ receipt_id: receiptId }])
+    mocks.loadFacebookResearchEvidence.mockResolvedValue({ packet: { id: 'research-1' } })
+    mocks.from.mockReturnValueOnce({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { id: 'orphan-1' }, error: null }) }) }) })
+    await expect(authorizeCalendarDraftHandoff('calendar-1', auth)).rejects.toThrow('existing Facebook work handoff')
+    expect(mocks.createAgentWorkItem).not.toHaveBeenCalled()
   })
 
   it('keeps unsupported channels as planning-only handoffs without social queue inserts', async () => {

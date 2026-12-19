@@ -87,6 +87,56 @@ describe('/api/admin/social-content/intelligence/research-runs', () => {
     })
   })
 
+  it('accepts Facebook only as a public recorded-evidence source', async () => {
+    const response = await POST(new NextRequest('http://localhost/api/admin/social-content/intelligence/research-runs', {
+      method: 'POST',
+      body: JSON.stringify({
+        mode: 'recorded_evidence',
+        evidence_items: [{
+          source_url: 'https://www.facebook.com/amadutown/posts/123',
+          platform: 'facebook',
+          title: 'Public Facebook pattern',
+        }],
+      }),
+    }))
+
+    expect(response.status).toBe(200)
+    expect(mocks.runSocialContentResearchCollection).toHaveBeenCalledWith(expect.objectContaining({
+      evidenceItems: [expect.objectContaining({
+        source_url: 'https://www.facebook.com/amadutown/posts/123',
+        platform: 'facebook',
+      })],
+    }))
+  })
+
+  it('infers Facebook from a canonical public URL when platform is omitted', async () => {
+    const response = await POST(new NextRequest('http://localhost/api/admin/social-content/intelligence/research-runs', {
+      method: 'POST',
+      body: JSON.stringify({
+        mode: 'recorded_evidence',
+        evidence_items: [{ source_url: 'https://www.facebook.com/amadutown/posts/pfbid123' }],
+      }),
+    }))
+
+    expect(response.status).toBe(200)
+    expect(mocks.runSocialContentResearchCollection).toHaveBeenCalledWith(expect.objectContaining({
+      evidenceItems: [expect.objectContaining({ platform: 'facebook' })],
+    }))
+  })
+
+  it('rejects a Facebook source that is not a public Facebook HTTPS URL', async () => {
+    const response = await POST(new NextRequest('http://localhost/api/admin/social-content/intelligence/research-runs', {
+      method: 'POST',
+      body: JSON.stringify({
+        mode: 'recorded_evidence',
+        evidence_items: [{ source_url: 'https://example.com/post', platform: 'facebook' }],
+      }),
+    }))
+
+    expect(response.status).toBe(400)
+    expect(mocks.runSocialContentResearchCollection).not.toHaveBeenCalled()
+  })
+
   it('normalizes recorded evidence fields before invoking the collector', async () => {
     const response = await POST(new NextRequest('http://localhost/api/admin/social-content/intelligence/research-runs', {
       method: 'POST',

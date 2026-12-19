@@ -12,6 +12,9 @@ import { SOCIAL_CONTENT_CALENDAR_CHANNELS } from './social-content-calendar'
 const double = vi.hoisted(() => ({
   from: vi.fn(), rpc: vi.fn(), work: vi.fn(), update: vi.fn(), list: vi.fn(),
 }))
+// Isolate the existing formal review and release controls. Full production
+// signatures and database reads are exercised in social-calendar-production.test.ts.
+vi.mock('@/lib/social-calendar-production', () => ({ verifyCalendarProduction: async () => null }))
 vi.mock('@/lib/supabase', () => ({ supabaseAdmin: { from: double.from, rpc: double.rpc } }))
 vi.mock('@/lib/auth-server', () => ({ verifyAdmin: async () => ({ user: { id: 'operator' } }), isAuthError: () => false }))
 vi.mock('@/lib/agent-work-items', () => ({

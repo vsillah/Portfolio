@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   selectLimit: vi.fn(),
   selectEq: vi.fn(),
   insertSingle: vi.fn(),
+  insert: vi.fn(),
 }))
 
 vi.mock('@/lib/auth-server', () => ({
@@ -54,17 +55,16 @@ describe('/api/admin/social-content/intelligence/research-packets', () => {
       order: vi.fn(() => selectChain),
       limit: mocks.selectLimit,
     }
+    mocks.insert.mockImplementation(() => ({
+      select: vi.fn(() => ({ single: mocks.insertSingle })),
+    }))
     mocks.from.mockReturnValue({
       select: vi.fn(() => ({
         eq: selectChain.eq,
         order: selectChain.order,
         limit: mocks.selectLimit,
       })),
-      insert: vi.fn(() => ({
-        select: vi.fn(() => ({
-          single: mocks.insertSingle,
-        })),
-      })),
+      insert: mocks.insert,
     })
   })
 
@@ -130,6 +130,43 @@ describe('/api/admin/social-content/intelligence/research-packets', () => {
         external_post: false,
       },
     })
+  })
+
+  it('stores a Facebook packet without relabeling it as other', async () => {
+    const response = await POST(new NextRequest('http://localhost/api/admin/social-content/intelligence/research-packets', {
+      method: 'POST',
+      body: JSON.stringify({
+        source_url: 'https://www.facebook.com/amadutown/posts/123',
+        platform: 'facebook',
+        title: 'Public Facebook pattern',
+      }),
+    }))
+
+    expect(response.status).toBe(200)
+    expect(mocks.insertSingle).toHaveBeenCalled()
+    expect(mocks.from).toHaveBeenCalledWith('social_content_research_packets')
+    expect(mocks.insert.mock.calls.at(-1)?.[0]).toMatchObject({ platform: 'facebook' })
+  })
+
+  it('infers Facebook for a canonical public URL when platform is omitted', async () => {
+    const response = await POST(new NextRequest('http://localhost/api/admin/social-content/intelligence/research-packets', {
+      method: 'POST',
+      body: JSON.stringify({ source_url: 'https://www.facebook.com/amadutown/posts/pfbid123' }),
+    }))
+
+    expect(response.status).toBe(200)
+    expect(mocks.insertSingle).toHaveBeenCalled()
+    expect(mocks.insert.mock.calls.at(-1)?.[0]).toMatchObject({ platform: 'facebook' })
+  })
+
+  it('rejects a Facebook packet with a misleading public URL', async () => {
+    const response = await POST(new NextRequest('http://localhost/api/admin/social-content/intelligence/research-packets', {
+      method: 'POST',
+      body: JSON.stringify({ source_url: 'https://example.com/post', platform: 'facebook' }),
+    }))
+
+    expect(response.status).toBe(400)
+    expect(mocks.insertSingle).not.toHaveBeenCalled()
   })
 
   it('rejects invalid platform values', async () => {

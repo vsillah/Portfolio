@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { fingerprint, sha256 } from '@/lib/social-calendar-five-reviews'
+import { brainProjection, SOCIAL_SCOPE } from '@/lib/social-open-brain'
 import { NextRequest } from 'next/server'
 
 const mocks = vi.hoisted(() => ({
@@ -16,7 +18,7 @@ const mocks = vi.hoisted(() => ({
   update: vi.fn(),
   backlogUpsert: vi.fn(),
   backlogSelect: vi.fn(),
-  getOpenBrainSnapshot: vi.fn(),
+  head: vi.fn(),
   ownedMediaLimit: vi.fn(),
   prototypesLimit: vi.fn(),
   productsLimit: vi.fn(),
@@ -37,8 +39,8 @@ vi.mock('@/lib/agent-work-items', () => ({
   createAgentWorkItem: mocks.createAgentWorkItem,
 }))
 
-vi.mock('@/lib/open-brain', () => ({
-  getOpenBrainSnapshot: mocks.getOpenBrainSnapshot,
+vi.mock('@/lib/social-github-activity', () => ({
+  collectDirectGitHubActivityProjections: async () => ({ projections: [], blockers: [] }),
 }))
 
 vi.mock('@/lib/supabase', () => ({
@@ -164,7 +166,11 @@ describe('POST /api/admin/social-content/[id]/discover-topic-triggers', () => {
     vi.clearAllMocks()
     mocks.verifyAdmin.mockResolvedValue({ user: { id: 'admin-1' }, isAdmin: true })
     mocks.isAuthError.mockReturnValue(false)
-    mocks.getOpenBrainSnapshot.mockResolvedValue({ proposals: [] })
+    const at = new Date().toISOString()
+    const proof = brainProjection({ scope: SOCIAL_SCOPE, product: 'portfolio', summary: 'Approval gates need owners.',
+      label: 'Portfolio', approver: '00000000-0000-4000-8000-000000000001', approved: at, observed: at,
+      decision_sha256: sha256('decision'), artifact_sha256: sha256('asset'), source_sha256: sha256('source') }, new Date())
+    mocks.head.mockResolvedValue({ data: { checked_at: at, pins: { [proof.receipt_id]: fingerprint(proof) } } })
     mocks.currentSingle.mockResolvedValue({
       data: {
         id: 'social-1',
@@ -295,7 +301,7 @@ describe('POST /api/admin/social-content/[id]/discover-topic-triggers', () => {
             triggering_event: 'A recent Agent Ops review exposed where AI-generated work needed clearer ownership before publishing.',
             source_type: 'meeting',
             source_label: 'Agent Ops review',
-            source_ids: ['meeting:meeting-1'],
+            source_ids: ['meeting:meeting-1', proof.source_id],
             why_vambah_can_speak: 'Vambah is building the Portfolio Agent Ops workflow and personally reviewed the approval path.',
             brand_goal: 'Show AmaduTown builds governed AI systems, not loose demos.',
             content_angle: 'AI needs accountable operating gates.',
@@ -345,6 +351,8 @@ describe('POST /api/admin/social-content/[id]/discover-topic-triggers', () => {
       select: mocks.backlogSelect,
     })
     mocks.from.mockImplementation((table: string) => {
+      if (table === 'social_open_brain_projection') return { select: () => ({ eq: () => ({ single: mocks.head }) }) }
+      if (table === 'social_topic_source_receipts') return { select: () => ({ in: async () => ({ data: [proof] }) }) }
       if (table === 'social_content_queue') return socialContentTable()
       if (table === 'social_topic_backlog') return socialTopicBacklogTable()
       if (table === 'meeting_records') return limitTable(mocks.meetingsLimit)
@@ -383,7 +391,7 @@ describe('POST /api/admin/social-content/[id]/discover-topic-triggers', () => {
         expect.objectContaining({
           id: 'approval-gates-review',
           title: 'Approval gates create trust',
-          source_ids: ['meeting:meeting-1'],
+          source_ids: ['meeting:meeting-1', expect.stringMatching(/^open-brain:/)],
           sensitivity: 'client_safe_summary',
         }),
       ]),
@@ -464,6 +472,7 @@ describe('POST /api/admin/social-content/[id]/discover-topic-triggers', () => {
   })
 
   it('fails closed before model use when only raw or unapproved summaries are available', async () => {
+    mocks.head.mockResolvedValueOnce({ data: null, error: {} })
     mocks.meetingsLimit.mockResolvedValueOnce({
       data: [{
         id: 'meeting-private',

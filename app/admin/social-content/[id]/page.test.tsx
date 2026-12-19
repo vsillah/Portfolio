@@ -4741,4 +4741,53 @@ describe('SocialContentDetailRoute visual production review', () => {
     expect(fetchMock.mock.calls.every(([, init]) => !init?.method || init.method === 'GET')).toBe(true)
   })
 
+  it('shows only the verified Facebook calendar citation for the current saved draft', async () => {
+    const current = { ...baseItem, platform: 'facebook', target_platforms: ['facebook'], status: 'draft',
+      post_text: 'Synthetic saved draft.', content_format: 'single_image',
+      rag_context: { source: 'social_content_calendar_authorization', calendar_item_id: 'synthetic-calendar',
+        channel: 'facebook', source_lineage: ['unverified lineage'], source_packet_path: 'private/source.txt',
+        calendar_metadata: { open_brain_receipt_id: 'synthetic-receipt', facebook_evidence: {} },
+        approval_boundary: 'Internal draft handoff only.', qa_fixture: { read_only: true } },
+      facebook_source_proof: { status: 'verified', saved_version: baseItem.updated_at,
+        source_label: 'Reviewed Portfolio source', source_summary: 'A source summary can accompany a draft.' } }
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ item: current }) } as Response)))
+    renderAtStep('context')
+    const section = await screen.findByRole('region', { name: 'Recorded context and source basis' })
+    expect(within(section).getByText('Verified Open Brain source for this saved draft')).toBeVisible()
+    expect(within(section).getByText('Reviewed Portfolio source')).toBeVisible()
+    expect(within(section).getByText('A source summary can accompany a draft.')).toBeVisible()
+    expect(section.textContent).not.toContain('unverified lineage')
+    expect(section.textContent).not.toContain('private/source.txt')
+    expect(section.textContent).not.toContain('synthetic-receipt')
+  })
+
+  it.each(['blocked', 'stale', 'missing'] as const)('blocks %s Facebook calendar proof without raw metadata fallback', async state => {
+    const current = { ...baseItem, platform: 'facebook', target_platforms: ['facebook'], status: 'draft',
+      content_format: 'single_image', rag_context: {
+        source: 'social_content_calendar_authorization', calendar_item_id: 'synthetic-calendar', channel: 'facebook',
+        source_lineage: ['unverified lineage'], source_packet_path: 'private/source.txt',
+        calendar_metadata: { open_brain_receipt_id: 'synthetic-receipt', facebook_evidence: {} },
+        approval_boundary: 'Internal draft handoff only.', qa_fixture: { read_only: true } },
+      ...(state !== 'missing' && { facebook_source_proof: state === 'stale'
+        ? { status: 'verified', saved_version: '2026-01-01T00:00:00.000Z', source_label: 'Stale source', source_summary: 'Stale summary.' }
+        : { status: 'blocked', saved_version: baseItem.updated_at, next_action: 'Retry the source review.' } }) }
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ item: current }) } as Response)))
+    renderAtStep('context')
+    const section = await screen.findByRole('region', { name: 'Recorded context and source basis' })
+    expect(within(section).getByText('Source evidence blocked')).toBeVisible()
+    expect(section.textContent).not.toContain('unverified lineage')
+    expect(section.textContent).not.toContain('private/source.txt')
+    expect(section.textContent).not.toContain('synthetic-receipt')
+    expect(section.textContent).not.toContain('Stale summary.')
+  })
+
+  it('preserves ordinary Facebook source context outside the calendar lane', async () => {
+    const current = { ...baseItem, platform: 'facebook', target_platforms: ['facebook'], status: 'draft',
+      rag_context: { source: 'manual', source_packet_path: 'synthetic/legacy-packet.txt', channel: 'facebook' } }
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ item: current }) } as Response)))
+    renderAtStep('context')
+    const section = await screen.findByRole('region', { name: 'Recorded context and source basis' })
+    expect(section.textContent).toContain('synthetic/legacy-packet.txt')
+  })
+
 })

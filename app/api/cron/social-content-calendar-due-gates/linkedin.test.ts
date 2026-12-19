@@ -17,6 +17,9 @@ import { practitionerContentQaFixture } from '@/lib/social-practitioner-content-
 
 const mocks = vi.hoisted(() => ({ from: vi.fn(), slack: vi.fn(), create: vi.fn(), campaign: vi.fn() }))
 vi.mock('server-only', () => ({}))
+// Isolate the existing formal review and release controls. Full production
+// signatures and database reads are exercised in social-calendar-production.test.ts.
+vi.mock('@/lib/social-calendar-production', () => ({ verifyCalendarProduction: async () => null }))
 vi.mock('@/lib/supabase', () => ({ supabaseAdmin: { from: mocks.from } }))
 vi.mock('@/lib/auth-server', () => ({ verifyAdmin: async () => ({ user: { id: 'operator' } }), isAuthError: () => false }))
 vi.mock('@/lib/agent-slack-notification-sweep', () => ({ runAgentSlackNotificationSweep: mocks.slack }))

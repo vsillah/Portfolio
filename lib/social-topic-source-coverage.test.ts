@@ -65,7 +65,7 @@ describe('dynamic Social Content source coverage', () => {
     const report = buildLiveCoverage({
       generatedAt: at,
       receipts: [
-        receipt('insight', 'codex_insights'),
+        receipt('insight', 'meeting_summaries'),
         receipt('in_development', 'github_development'),
         receipt('preview_deployed', 'vercel_deployments'),
         receipt('production_deployed', 'operational_records'),
@@ -121,7 +121,7 @@ describe('dynamic Social Content source coverage', () => {
   })
 
   it('uses the three seeded priorities only when no approved priority metadata exists', () => {
-    const report = buildLiveCoverage({ generatedAt: at, receipts: [receipt('insight', 'codex_insights')] })
+    const report = buildLiveCoverage({ generatedAt: at, receipts: [receipt('insight', 'meeting_summaries')] })
     expect(report.products.filter((product) => product.priority).map((product) => product.product_identity)).toEqual([
       'dark_castle_chess', 'accelerated', 'agentified',
     ])
@@ -131,7 +131,7 @@ describe('dynamic Social Content source coverage', () => {
   it('does not treat a preview as production or public release', () => {
     const report = buildLiveCoverage({
       generatedAt: at,
-      receipts: [receipt('insight', 'codex_insights'), receipt('preview_deployed', 'vercel_deployments')],
+      receipts: [receipt('insight', 'meeting_summaries'), receipt('preview_deployed', 'vercel_deployments')],
     })
     const product = report.products[0]
     expect(product.current_stage).toBe('preview_deployed')
@@ -146,7 +146,7 @@ describe('dynamic Social Content source coverage', () => {
   it('preserves last successful scan and actionable recovery for failed collectors', () => {
     const report = buildLiveCoverage({
       generatedAt: '2026-10-10T16:00:00.000Z',
-      receipts: [receipt('insight', 'codex_insights')],
+      receipts: [receipt('insight', 'meeting_summaries')],
       collectorFailures: { codex_insights: 'projection read failed' },
       persistedScans: [{
         source_group: 'codex_insights',

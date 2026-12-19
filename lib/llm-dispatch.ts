@@ -33,6 +33,8 @@ export interface LlmJsonRequest {
   userPrompt: string
   temperature?: number
   maxTokens?: number
+  /** For non-replayable work. No retries, redirects or raw provider error logs. */
+  singleAttempt?: boolean
   /** When provided, the dispatcher will fire-and-forget a `cost_events` row. */
   costContext?: LlmCostContext
 }
@@ -61,6 +63,11 @@ export async function generateJsonCompletion(
   return callOpenAI(req)
 }
 
+function send(req: LlmJsonRequest, provider: LlmProvider, url: string, init: RequestInit) {
+  if (!req.singleAttempt) return fetchProviderWithRetry(provider, url, init)
+  return fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(60_000) })
+}
+
 async function callOpenAI(req: LlmJsonRequest): Promise<LlmJsonResponse> {
   const apiKey = process.env.OPENAI_API_KEY
   if (!apiKey) {
@@ -78,7 +85,7 @@ async function callOpenAI(req: LlmJsonRequest): Promise<LlmJsonResponse> {
     response_format: { type: 'json_object' as const },
   }
 
-  const response = await fetchProviderWithRetry('openai', 'https://api.openai.com/v1/chat/completions', {
+  const response = await send(req, 'openai', 'https://api.openai.com/v1/chat/completions', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -88,6 +95,7 @@ async function callOpenAI(req: LlmJsonRequest): Promise<LlmJsonResponse> {
   })
 
   if (!response.ok) {
+    if (req.singleAttempt) throw Error('Provider request failed. Reconcile before continuing.')
     const errText = await response.text().catch(() => '')
     console.error('[llm-dispatch] OpenAI error:', response.status, errText.slice(0, 400))
     throw new Error(`OpenAI request failed: ${response.status}`)
@@ -134,7 +142,7 @@ async function callAnthropic(req: LlmJsonRequest): Promise<LlmJsonResponse> {
     ],
   }
 
-  const response = await fetchProviderWithRetry('anthropic', 'https://api.anthropic.com/v1/messages', {
+  const response = await send(req, 'anthropic', 'https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -145,6 +153,7 @@ async function callAnthropic(req: LlmJsonRequest): Promise<LlmJsonResponse> {
   })
 
   if (!response.ok) {
+    if (req.singleAttempt) throw Error('Provider request failed. Reconcile before continuing.')
     const errText = await response.text().catch(() => '')
     console.error(
       '[llm-dispatch] Anthropic error:',
