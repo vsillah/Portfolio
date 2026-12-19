@@ -75,7 +75,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { calendarReviewBlocker, calendarReviewConflict } from '@/lib/social-calendar-review-gate'
 import { projectSocialCalendarPreparation } from '@/lib/social-calendar-preparation'
 import { isAcceleratedCampaignReviewItem } from '@/lib/social-accelerated-campaign-review'
-import { hasApprovedAcceleratedVisualLifecycleEvidence, isAcceleratedActivationId, isAcceleratedCampaignRecordId } from '@/lib/accelerated-campaign-activation'
+import { hasApprovedAcceleratedVisualLifecycleEvidence, hasCurrentAminaVisualReviewProjection, isAcceleratedActivationId, isAcceleratedCampaignRecordId } from '@/lib/accelerated-campaign-activation'
 import { SOCIAL_LIFECYCLE_RECONCILIATION_QA_FIXTURE, SOCIAL_LIFECYCLE_RECONCILIATION_QA_ID, socialLifecycleReconciliationQaFixture } from '@/lib/social-lifecycle-reconciliation-qa-fixture'
 import { INSTAGRAM_COPY_GATE_QA_FIXTURE, INSTAGRAM_COPY_GATE_QA_ID, instagramCopyGateQaFixture, type InstagramCopyGateQaState } from '@/lib/social-instagram-copy-gate-qa-fixture'
 import {
@@ -397,7 +397,8 @@ export async function GET(
       acceleratedVisualLifecycle = {
         content_id: id,
         content_updated_at: data.updated_at,
-        approved: !configError && hasApprovedAcceleratedVisualLifecycleEvidence(data, config),
+        approved: hasCurrentAminaVisualReviewProjection(data)
+          || (!configError && hasApprovedAcceleratedVisualLifecycleEvidence(data, config)),
       }
     }
 

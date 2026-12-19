@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest'
 import {
   ACCELERATED_ACTIVATION_ITEMS, ACCELERATED_ACTIVATION_SCOPE, ACCELERATED_CAMPAIGN_ID,
   ACCELERATED_EXCLUDED_X_ID, approvedMediaBinding, approvedRasterHashes, approvedRasterUrls,
-  hasApprovedAcceleratedVisualLifecycleEvidence,
+  CURRENT_AMINA_CONTENT_ID, CURRENT_AMINA_CONTENT_UPDATED_AT, CURRENT_AMINA_NEXT_GATE,
+  CURRENT_AMINA_SOURCE_PACKET_ID, CURRENT_AMINA_VISUAL_PACKET_ID,
+  hasApprovedAcceleratedVisualLifecycleEvidence, hasCurrentAminaVisualReviewProjection,
 } from './accelerated-campaign-activation'
 import { hasSocialContentVisualPrerequisites, deriveSocialContentLifecycleProjection } from './social-content-lifecycle'
 import { hasCurrentSocialReleaseApproval, socialReleaseFingerprint } from './social-release-evidence'
@@ -112,3 +114,69 @@ describe('Accelerated raster lifecycle recognition', () => {
 function expectedIso(id: keyof typeof ACCELERATED_ACTIVATION_ITEMS) {
   return ACCELERATED_ACTIVATION_ITEMS[id].scheduledFor!.replace('.000Z', '+00:00')
 }
+
+function currentAminaFixture() {
+  const assets = approvedRasterHashes(8)
+  const receipt = (key: string, payload: Record<string, unknown> = {}) => ({
+    receipt_id: `instagram:${CURRENT_AMINA_CONTENT_ID}:${key}:${CURRENT_AMINA_VISUAL_PACKET_ID}`,
+    status: 'approved',
+    content_updated_at: CURRENT_AMINA_CONTENT_UPDATED_AT,
+    receipt_payload: {
+      packet_id: CURRENT_AMINA_SOURCE_PACKET_ID,
+      readiness_packet_id: CURRENT_AMINA_VISUAL_PACKET_ID,
+      content_updated_at: CURRENT_AMINA_CONTENT_UPDATED_AT,
+      external_execution: false,
+      source_manifest_sha256: manifest,
+      ...payload,
+    },
+  })
+  return {
+    id: CURRENT_AMINA_CONTENT_ID,
+    status: 'approved',
+    platform: 'instagram',
+    target_platforms: ['instagram'],
+    scheduled_for: null,
+    updated_at: CURRENT_AMINA_CONTENT_UPDATED_AT,
+    rag_context: {
+      external_execution_enabled: false,
+      mobile_decision_review: {
+        packet_id: CURRENT_AMINA_VISUAL_PACKET_ID,
+        source_packet_id: CURRENT_AMINA_SOURCE_PACKET_ID,
+        content_id: CURRENT_AMINA_CONTENT_ID,
+        content_updated_at: CURRENT_AMINA_CONTENT_UPDATED_AT,
+        current_gate: 'platform_submission',
+        next_gate: CURRENT_AMINA_NEXT_GATE,
+        external_execution: false,
+        source_manifest_sha256: manifest,
+        asset_sha256s: assets,
+        receipts: {
+          source: receipt('source'),
+          voice: receipt('voice'),
+          framework: receipt('framework'),
+          privacy: receipt('privacy'),
+          visual: receipt('visual', { asset_count: 8, carousel_asset_count: 8, asset_sha256s: assets }),
+          challenger: receipt('challenger'),
+        },
+      },
+    },
+  } as Record<string, any>
+}
+
+describe('Current Amina visual projection recognition', () => {
+  it('recognizes the current replacement packet without requiring execution configuration', () => {
+    expect(hasCurrentAminaVisualReviewProjection(currentAminaFixture())).toBe(true)
+  })
+
+  it.each([
+    ['stale content version', (item: Record<string, any>) => { item.updated_at = '2026-12-14T12:59:00Z' }],
+    ['wrong packet', (item: Record<string, any>) => { item.rag_context.mobile_decision_review.packet_id = 'old-packet' }],
+    ['wrong manifest', (item: Record<string, any>) => { item.rag_context.mobile_decision_review.source_manifest_sha256 = 'wrong' }],
+    ['changed asset hash', (item: Record<string, any>) => { item.rag_context.mobile_decision_review.receipts.visual.receipt_payload.asset_sha256s[0] = 'wrong' }],
+    ['execution enabled', (item: Record<string, any>) => { item.rag_context.external_execution_enabled = true }],
+    ['scheduled item', (item: Record<string, any>) => { item.scheduled_for = '2026-12-15T15:00:00Z' }],
+  ])('fails closed on %s', (_label, mutate) => {
+    const item = currentAminaFixture()
+    mutate(item)
+    expect(hasCurrentAminaVisualReviewProjection(item)).toBe(false)
+  })
+})

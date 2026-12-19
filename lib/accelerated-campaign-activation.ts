@@ -28,6 +28,11 @@ const ASSET_HASHES = [
   '124e035d3f96fcde39d09f27d88c6270fcec4c1fa7d7da302d4f432d14fb9ddb',
   '5bd2270ab2460b67d69b6de0f905c5715039a5a4981e007d19585cd9ba920b1f',
 ]
+export const CURRENT_AMINA_VISUAL_PACKET_ID = '03697ce0-ff31-4ff0-bcca-d61a8769c53e'
+export const CURRENT_AMINA_SOURCE_PACKET_ID = '142f3153-995c-46b9-80da-c01706aef28b'
+export const CURRENT_AMINA_CONTENT_ID = '34471e82-2cb4-4e06-b3ec-d48f9739bb0f'
+export const CURRENT_AMINA_CONTENT_UPDATED_AT = '2026-12-14T13:00:14.320477+00:00'
+export const CURRENT_AMINA_NEXT_GATE = 'final_platform_submission_readiness'
 export function approvedRasterHashes(count: number): string[] { return ASSET_HASHES.slice(0, count) }
 
 export const ACCELERATED_ACTIVATION_ITEMS = {
@@ -63,6 +68,12 @@ function mediaUrls(item: Record<string, any>, count: number): string[] {
   return count === 1 ? [item.image_url] : Array.isArray(item.carousel_slide_urls) ? item.carousel_slide_urls : []
 }
 
+function matchesCurrentAminaVersion(value: unknown): boolean {
+  if (typeof value !== 'string') return false
+  const normalized = value.trim().replace(' ', 'T').replace(/Z$/, '+00:00').replace(/\+00$/, '+00:00')
+  return normalized === CURRENT_AMINA_CONTENT_UPDATED_AT
+}
+
 export function configuredAmaduTownAccount(config: Record<string, any> | null, channel: 'linkedin' | 'x' | 'instagram') {
   const settings = rec(config?.settings), credentials = rec(config?.credentials)
   if (config?.platform !== channel || config.is_active !== true || !credentials.access_token) return false
@@ -71,6 +82,51 @@ export function configuredAmaduTownAccount(config: Record<string, any> | null, c
   if (channel === 'x') return settings.connected_account === '@amadutown' && settings.profile_handle === 'amadutown' && scope.includes('tweet.write')
   return settings.instagram_username === 'amadutown' && Boolean(credentials.ig_user_id || credentials.instagram_user_id)
     && settings.instagram_content_publish_permission === true && scope.includes('instagram_content_publish')
+}
+
+/**
+ * Recognizes the current replacement packet for the Amina Visuals projection only.
+ * This is deliberately separate from the scheduled activation predicate so a current
+ * review packet can make the admin projection accurate without making it executable.
+ */
+export function hasCurrentAminaVisualReviewProjection(item: Record<string, any>): boolean {
+  if (String(item.id ?? '') !== CURRENT_AMINA_CONTENT_ID
+    || item.status !== 'approved'
+    || item.platform !== 'instagram'
+    || JSON.stringify(item.target_platforms) !== JSON.stringify(['instagram'])
+    || item.scheduled_for != null
+    || !matchesCurrentAminaVersion(item.updated_at)) return false
+
+  const context = rec(item.rag_context)
+  const packet = rec(context.mobile_decision_review)
+  const receipts = rec(packet.receipts)
+  const expectedAssets = approvedRasterHashes(8)
+  if (context.external_execution_enabled !== false
+    || packet.packet_id !== CURRENT_AMINA_VISUAL_PACKET_ID
+    || packet.source_packet_id !== CURRENT_AMINA_SOURCE_PACKET_ID
+    || packet.content_id !== CURRENT_AMINA_CONTENT_ID
+    || !matchesCurrentAminaVersion(packet.content_updated_at)
+    || packet.current_gate !== 'platform_submission'
+    || packet.next_gate !== CURRENT_AMINA_NEXT_GATE
+    || packet.external_execution !== false
+    || packet.source_manifest_sha256 !== MANIFEST_HASH
+    || JSON.stringify(packet.asset_sha256s) !== JSON.stringify(expectedAssets)) return false
+
+  for (const key of ['source', 'voice', 'framework', 'privacy', 'visual', 'challenger']) {
+    const receipt = rec(receipts[key]), payload = rec(receipt.receipt_payload)
+    if (!receipt.receipt_id || receipt.status !== 'approved'
+      || !matchesCurrentAminaVersion(receipt.content_updated_at)
+      || payload.packet_id !== CURRENT_AMINA_SOURCE_PACKET_ID
+      || payload.readiness_packet_id !== CURRENT_AMINA_VISUAL_PACKET_ID
+      || !matchesCurrentAminaVersion(payload.content_updated_at)
+      || payload.external_execution !== false
+      || payload.source_manifest_sha256 !== MANIFEST_HASH) return false
+  }
+
+  const visualPayload = rec(receipts.visual?.receipt_payload)
+  return visualPayload.asset_count === 8
+    && visualPayload.carousel_asset_count === 8
+    && JSON.stringify(visualPayload.asset_sha256s) === JSON.stringify(expectedAssets)
 }
 
 export function verifiedZeroFeePath(config: Record<string, any> | null) {
