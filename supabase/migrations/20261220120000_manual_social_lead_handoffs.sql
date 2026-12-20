@@ -23,9 +23,11 @@ CREATE INDEX manual_social_lead_handoffs_contact_idx
 CREATE INDEX manual_social_lead_handoffs_key_idx ON public.manual_social_lead_handoffs(handoff_key, created_at DESC);
 
 ALTER TABLE public.manual_social_lead_handoffs ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON public.manual_social_lead_handoffs FROM PUBLIC, anon, authenticated;
+-- Remove inherited default grants before granting the runtime role what it uses.
+REVOKE ALL ON public.manual_social_lead_handoffs FROM PUBLIC, anon, authenticated, service_role;
 GRANT SELECT, INSERT ON public.manual_social_lead_handoffs TO service_role;
-GRANT USAGE, SELECT ON SEQUENCE public.manual_social_lead_handoffs_id_seq TO service_role;
+-- Identity inserts do not require direct sequence access.
+REVOKE ALL ON SEQUENCE public.manual_social_lead_handoffs_id_seq FROM PUBLIC, anon, authenticated, service_role;
 
 CREATE FUNCTION public.record_manual_social_lead_handoff(
   p_fingerprint TEXT,
@@ -38,8 +40,8 @@ CREATE FUNCTION public.record_manual_social_lead_handoff(
   p_identity_verified BOOLEAN,
   p_follow_up_intent BOOLEAN
 ) RETURNS JSONB
-LANGUAGE plpgsql SECURITY DEFINER
-SET search_path = public, pg_temp
+LANGUAGE plpgsql SECURITY INVOKER
+SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   v_prior public.manual_social_lead_handoffs%ROWTYPE;
@@ -149,5 +151,6 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.record_manual_social_lead_handoff(TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,BOOLEAN,BOOLEAN) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.record_manual_social_lead_handoff(TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,BOOLEAN,BOOLEAN)
+  FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.record_manual_social_lead_handoff(TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,TEXT,BOOLEAN,BOOLEAN) TO service_role;

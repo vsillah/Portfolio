@@ -5,17 +5,24 @@ import { parseManualSocialHandoff } from './manual-social-lead-handoff'
 
 const migration = readFileSync('supabase/migrations/20261220120000_manual_social_lead_handoffs.sql', 'utf8')
 const schema = `
-  CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role;
+  CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role BYPASSRLS;
+  GRANT USAGE, CREATE ON SCHEMA public TO PUBLIC;
+  ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO anon;
+  ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO authenticated;
+  ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO service_role;
+  ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE ON SEQUENCES TO authenticated;
+  ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO service_role;
   CREATE TABLE public.contact_submissions (
-    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    name TEXT NOT NULL, email TEXT, message TEXT, lead_source TEXT,
+    id BIGSERIAL PRIMARY KEY,
+    name TEXT NOT NULL, email TEXT, company TEXT, message TEXT, lead_source TEXT,
     outreach_status TEXT DEFAULT 'not_contacted', relationship_strength TEXT,
     linkedin_url TEXT, facebook_profile_url TEXT, warm_source_detail TEXT,
     owner_id TEXT, do_not_contact BOOLEAN DEFAULT false, removed_at TIMESTAMPTZ,
     CONSTRAINT contact_submissions_lead_source_check CHECK (lead_source IN ('warm_linkedin', 'other'))
   );
+  ALTER TABLE public.contact_submissions ENABLE ROW LEVEL SECURITY;
   CREATE UNIQUE INDEX idx_contact_submissions_name_source_unique
-    ON public.contact_submissions(lower(name), COALESCE(lead_source, ''), COALESCE(lower(owner_id), ''))
+    ON public.contact_submissions(lower(name), COALESCE(lead_source, ''), COALESCE(lower(company), ''))
     WHERE email IS NULL OR email = '';
   CREATE TABLE public.outreach_queue (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, contact_submission_id BIGINT);
   CREATE TABLE public.webhook_calls (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY);
@@ -44,6 +51,39 @@ const lead = (profileUrl = 'https://www.linkedin.com/in/amina') => ({
 })
 
 describe('manual social lead handoff on isolated Postgres', () => {
+  it('narrows staging default grants and records a handoff with invoker privileges', async () => {
+    const db = await fixture()
+    try {
+      const permissions = await db.query(`
+        SELECT r.role,
+          ARRAY(SELECT p FROM unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER','MAINTAIN']) AS p
+            WHERE has_table_privilege(r.role, 'public.manual_social_lead_handoffs', p)) AS receipt_access,
+          ARRAY(SELECT p FROM unnest(ARRAY['USAGE','SELECT','UPDATE']) AS p
+            WHERE has_sequence_privilege(r.role, 'public.manual_social_lead_handoffs_id_seq', p)) AS sequence_access,
+          has_function_privilege(r.role,
+            'public.record_manual_social_lead_handoff(text,text,text,text,text,text,text,boolean,boolean)', 'EXECUTE') AS can_execute
+        FROM unnest(ARRAY['anon','authenticated','service_role']) AS r(role)
+        ORDER BY r.role
+      `)
+      expect(permissions.rows).toEqual([
+        { role: 'anon', receipt_access: [], sequence_access: [], can_execute: false },
+        { role: 'authenticated', receipt_access: [], sequence_access: [], can_execute: false },
+        { role: 'service_role', receipt_access: ['SELECT', 'INSERT'], sequence_access: [], can_execute: true },
+      ])
+      const rpc = await db.query(`
+        SELECT prosecdef, proconfig FROM pg_proc
+        WHERE oid = 'public.record_manual_social_lead_handoff(text,text,text,text,text,text,text,boolean,boolean)'::regprocedure
+      `)
+      expect(rpc.rows).toEqual([{ prosecdef: false, proconfig: ['search_path=pg_catalog, pg_temp'] }])
+
+      await db.exec('SET ROLE service_role')
+      expect(await record(db, lead())).toMatchObject({ disposition: 'created' })
+      expect(await record(db, lead())).toMatchObject({ replayed: true })
+    } finally {
+      await db.close()
+    }
+  })
+
   it('creates once, starts Not contacted, and never creates outreach or webhook work', async () => {
     const db = await fixture()
     const first = await record(db, lead())
