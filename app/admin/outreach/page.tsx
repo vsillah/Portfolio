@@ -1888,6 +1888,7 @@ function OutreachContent() {
             </div>
           )}
           <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:justify-end" aria-label="Outreach workroom actions">
+            {activeTab === 'leads' && <Link href="/admin/outreach/social-lead-handoff" className="admin-console-button-secondary">Social lead handoff</Link>}
             {activeTab === 'leads' && leadView === 'list' && (
               <button
                 type="button"

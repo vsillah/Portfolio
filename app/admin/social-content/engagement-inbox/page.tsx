@@ -909,7 +909,7 @@ export default function SocialCommentInboxPage() {
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <p className="text-xs font-semibold uppercase tracking-[0.14em] text-blue-100">Inbound comment</p>
                         {comment.providerPermalink && (
-                          <a
+                          <div className="flex flex-wrap items-center gap-2"><a
                             href={comment.providerPermalink}
                             target="_blank"
                             rel="noreferrer"
@@ -918,6 +918,10 @@ export default function SocialCommentInboxPage() {
                             Provider
                             <ExternalLink className="h-3.5 w-3.5" />
                           </a>
+                          {(comment.platform === 'linkedin' || comment.platform === 'facebook') && <Link
+                            href="/admin/outreach/social-lead-handoff"
+                            className="inline-flex min-h-8 items-center rounded-lg border border-border px-2.5 py-1.5 text-xs font-semibold text-foreground hover:bg-muted"
+                          >Consider lead handoff</Link>}</div>
                         )}
                       </div>
                       <p className="mt-1 text-xs font-semibold text-blue-100">{comment.authorDisplayName}</p>
