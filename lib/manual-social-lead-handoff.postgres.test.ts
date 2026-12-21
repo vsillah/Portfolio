@@ -4,6 +4,10 @@ import { describe, expect, it } from 'vitest'
 import { parseManualSocialHandoff } from './manual-social-lead-handoff'
 
 const migration = readFileSync('supabase/migrations/20261220120000_manual_social_lead_handoffs.sql', 'utf8')
+const ambiguousMatchMigration = readFileSync(
+  'supabase/migrations/20261221134923_clear_ambiguous_social_lead_handoff_contact.sql',
+  'utf8',
+)
 const schema = `
   CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role BYPASSRLS;
   GRANT USAGE, CREATE ON SCHEMA public TO PUBLIC;
@@ -32,6 +36,7 @@ async function fixture() {
   const db = new PGlite()
   await db.exec(schema)
   await db.exec(migration)
+  await db.exec(ambiguousMatchMigration)
   return db
 }
 
@@ -122,9 +127,19 @@ describe('manual social lead handoff on isolated Postgres', () => {
     await db.exec(`INSERT INTO contact_submissions(name,email,lead_source,linkedin_url)
       VALUES ('One','one@example.test','warm_linkedin','https://linkedin.com/in/amina'),
              ('Two','two@example.test','warm_linkedin','https://www.linkedin.com/in/amina/')`)
-    expect((await record(db, lead())).disposition).toBe('needs_review')
+    const ambiguous = await record(db, lead())
+    expect(ambiguous).toMatchObject({ disposition: 'needs_review', contact_id: null })
+    expect((await db.query(
+      'SELECT disposition, contact_submission_id FROM public.manual_social_lead_handoffs WHERE id = $1',
+      [ambiguous.id],
+    )).rows).toEqual([{ disposition: 'needs_review', contact_submission_id: null }])
+    expect(await record(db, lead())).toMatchObject({
+      id: ambiguous.id, disposition: 'needs_review', contact_id: null, replayed: true,
+    })
     await db.exec(`INSERT INTO contact_submissions(name,lead_source) VALUES ('Amina Example','warm_linkedin')`)
-    expect((await record(db, lead('https://linkedin.com/in/another'))).disposition).toBe('needs_review')
+    expect(await record(db, lead('https://linkedin.com/in/another'))).toMatchObject({
+      disposition: 'needs_review', contact_id: null,
+    })
     await db.close()
   })
 
